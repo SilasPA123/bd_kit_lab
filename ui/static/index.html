@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="plain-token" content="__TOKEN__">
+<title>plain</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a console. Header with identity and queue, two tabs, runs as a table with a log drawer beside it. */
+:root{
+  --bg:#f2f5f7; --panel:#ffffff; --ink:#15212b; --muted:#58697a; --line:#d2dae1; --soft:#e8edf1;
+  --accent:#2c5b8a; --accent-bg:#e6eff7; --code:#0f1a22; --code-ink:#d7e2ea;
+  --run:#1a6aa3; --run-bg:#e1eff9; --pend:#9a5b00; --pend-bg:#fbeed8;
+  --ok:#13705e; --ok-bg:#dff2ec; --bad:#a3271e; --bad-bg:#fae5e2; --off:#5f7080; --off-bg:#e7ecf0;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0e161c; --panel:#16222b; --ink:#e3eaef; --muted:#93a5b3; --line:#2b3f4d; --soft:#1d2d38;
+  --accent:#7db2e3; --accent-bg:#17293a; --code:#0a1116; --code-ink:#cbd8e1;
+  --run:#6fb3e6; --run-bg:#15293a; --pend:#e8a54f; --pend-bg:#35270f;
+  --ok:#4fc2a9; --ok-bg:#10302a; --bad:#f08a80; --bad-bg:#3a1a17; --off:#92a3b0; --off-bg:#212f39;
+  color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);min-height:100vh}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1500px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-left)) 40px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px 0}
+.brand{font-size:20px;font-weight:600;letter-spacing:-.01em}
+.brand small{font-weight:400;color:var(--muted);font-size:13px;margin-left:8px}
+.spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:13px;white-space:nowrap}
+.pill b{font-weight:600}
+.mono{font-family:var(--mono);font-size:12.5px}
+.ro{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:5px 12px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.btn:disabled{opacity:.5;cursor:default}
+nav{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px}
+nav button{border:0;background:none;padding:9px 14px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;font-weight:500}
+nav button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.banner{border:1px solid var(--bad);background:var(--bad-bg);color:var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px}
+.banner b{display:block}
+.banner span{color:var(--ink)}
+.counts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.count{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:6px 12px;cursor:pointer;display:flex;gap:8px;align-items:baseline}
+.count b{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.count span{color:var(--muted);font-size:12.5px}
+.count[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.filters input,.filters select{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 10px}
+.filters input{min-width:240px;flex:1;max-width:380px}
+.split{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+.split.open{grid-template-columns:minmax(0,1fr) minmax(0,560px)}
+@media (max-width:1100px){.split.open{grid-template-columns:minmax(0,1fr)}}
+@media (min-width:1101px){.split.open th:nth-child(5),.split.open td:nth-child(5){display:none}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.tscroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600;text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--soft);vertical-align:middle;white-space:nowrap}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--soft)}
+tbody tr[aria-selected="true"]{background:var(--accent-bg)}
+tbody tr:last-child td{border-bottom:0}
+td.tcell b{font-weight:600}
+td.tcell .lab{color:var(--muted);margin-left:6px}
+td.num{font-variant-numeric:tabular-nums}
+td.dim,.dim{color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:5px;font-size:12px;font-weight:500;border:1px solid transparent;white-space:nowrap}
+.chip::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.s-run{color:var(--run);background:var(--run-bg)} .s-run::before{animation:pulse 1.6s ease-in-out infinite}
+.s-pend{color:var(--pend);background:var(--pend-bg)} .s-pend::before{background:none;border:1.5px solid currentColor}
+.s-ok{color:var(--ok);background:var(--ok-bg)}
+.s-bad{color:var(--bad);background:var(--bad-bg)} .s-bad::before{border-radius:1px;transform:rotate(45deg)}
+.s-off{color:var(--off);background:var(--off-bg)} .s-off::before{opacity:.6}
+@keyframes pulse{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.s-run::before{animation:none}}
+.empty{padding:36px 16px;text-align:center;color:var(--muted)}
+.detail{padding:0;display:flex;flex-direction:column;max-height:calc(100vh - 150px);position:sticky;top:12px}
+.dhead{display:flex;gap:10px;align-items:flex-start;padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+.dhead h2{margin:0;font-size:15px;font-weight:600;word-break:break-all}
+.dhead .x{margin-left:auto}
+.meta{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;padding:10px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.meta dt{color:var(--muted)} .meta dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.tabs{display:flex;gap:4px;padding:8px 12px 0;align-items:center}
+.tabs button{border:0;background:none;padding:6px 10px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.tabs .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--code-ink);border-radius:6px;overflow:auto;flex:1;min-height:160px;font:12px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all}
+.groups{display:grid;gap:18px}
+.group h3{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.tgrid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+.tool{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:6px;min-width:0}
+.tool:hover,.tool[aria-expanded="true"]{border-color:var(--accent)}
+.tool .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tool .nm{font-family:var(--mono);font-weight:500}
+.tool .sum{color:var(--muted);font-size:12.5px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.tool.full{grid-column:1/-1}
+.tool .more{margin-top:4px;border-top:1px solid var(--soft);padding-top:8px;font-size:13px;cursor:auto;display:grid;gap:8px}
+.tool dl{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:3px 14px;margin:0}
+.tool dt{font-family:var(--mono);font-size:12px} .tool dd{margin:0;color:var(--muted)}
+.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+.note{color:var(--muted);font-size:13px;margin:0 0 12px;max-width:80ch}
+.loading{color:var(--muted);padding:24px 16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">plain<small id="sub">protein design toolbox</small></div>
+    <span class="pill ro" title="This server cannot submit, cancel or write on the cluster">read-only</span>
+    <span class="spacer"></span>
+    <span class="pill" id="who">connecting</span>
+    <span class="pill" id="queue" title="Jobs on the shared GPU partition right now">queue</span>
+    <span class="dim" id="age"></span>
+    <button class="btn" id="refresh">Refresh</button>
+  </header>
+  <div id="error"></div>
+  <nav role="tablist" aria-label="Views">
+    <button role="tab" id="tab-runs" aria-selected="true">Runs</button>
+    <button role="tab" id="tab-tools" aria-selected="false">Tools</button>
+  </nav>
+
+  <section id="view-runs">
+    <div class="counts" id="counts"></div>
+    <div class="filters">
+      <input id="q" type="search" placeholder="Filter by tool, label or run id" aria-label="Filter runs">
+      <select id="days" aria-label="Time window">
+        <option value="3">last 3 days</option><option value="14" selected>last 14 days</option>
+        <option value="30">last 30 days</option><option value="90">last 90 days</option>
+      </select>
+      <span class="dim" id="trunc"></span>
+    </div>
+    <div class="split" id="split">
+      <div class="card tscroll" id="runs"><div class="loading">Reading runs from the cluster</div></div>
+      <aside class="card detail" id="detail" hidden></aside>
+    </div>
+  </section>
+
+  <section id="view-tools" hidden>
+    <p class="note" id="toolsnote">Access is tested for your account on the cluster. A tool is blocked when it exists but your account cannot read or execute part of it.</p>
+    <div class="groups" id="groups"><div class="loading">Loading tools</div></div>
+  </section>
+</div>
+
+<script>
+"use strict";
+var TOKEN = document.querySelector('meta[name="plain-token"]').content;
+var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines: 80, tools: [], health: null,
+         fetchedAt: 0, open: null, view: "runs"};
+var $ = function (id) { return document.getElementById(id); };
+var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+  return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); };
+
+function call(path, opts) {
+  opts = opts || {};
+  return fetch(path, {method: opts.method || "GET", headers: {"X-Plain-Token": TOKEN}}).then(function (r) {
+    return r.json().then(function (j) {
+      if (!r.ok) { var e = new Error(j.message || r.statusText); e.hint = j.hint; throw e; }
+      return j;
+    });
+  });
+}
+function showError(e) {
+  $("error").innerHTML = e ? '<div class="banner" role="alert"><b>' + esc(e.message) + '</b><span>' + esc(e.hint || "") + '</span></div>' : "";
+}
+
+/* ---------- formatting ---------- */
+var BAD = {FAILED: 1, TIMEOUT: 1, OUT_OF_MEMORY: 1, NODE_FAIL: 1, BOOT_FAIL: 1, DEADLINE: 1};
+function stateClass(s) {
+  if (s === "RUNNING") return "s-run";
+  if (s === "PENDING") return "s-pend";
+  if (s === "COMPLETED") return "s-ok";
+  if (BAD[s]) return "s-bad";
+  return "s-off";
+}
+function chip(s) { return '<span class="chip ' + stateClass(s) + '">' + esc(s.toLowerCase().replace(/_/g, " ")) + '</span>'; }
+function parseRun(r) {
+  if (r.kind && r.kind !== "run") return {when: r.submitted ? new Date(r.submitted) : null, label: ""};
+  var m = /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(.*)$/.exec(r.run_id);
+  var when = m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+  var rest = m ? m[7] : r.run_id;
+  var label = rest.indexOf(r.tool + "_") === 0 ? rest.slice(r.tool.length + 1) : "";
+  return {when: when, label: label};
+}
+function ago(d) {
+  if (!d) return "";
+  var s = Math.max(0, (Date.now() - d.getTime()) / 1000);
+  if (s < 90) return "just now";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 129600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+function stamp(d) { return d ? d.toLocaleString(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : ""; }
+
+/* ---------- runs ---------- */
+function visibleRuns() {
+  var q = S.q.trim().toLowerCase();
+  return S.runs.filter(function (r) {
+    if (S.filter !== "ALL" && groupOf(r.state) !== S.filter) return false;
+    return !q || (r.tool + " " + r.run_id + " " + r.job_id).toLowerCase().indexOf(q) >= 0;
+  });
+}
+function groupOf(s) { return s === "RUNNING" || s === "PENDING" || s === "COMPLETED" ? s : (BAD[s] ? "FAILED" : "OTHER"); }
+function renderCounts() {
+  var c = {ALL: S.runs.length, RUNNING: 0, PENDING: 0, COMPLETED: 0, FAILED: 0, OTHER: 0};
+  S.runs.forEach(function (r) { c[groupOf(r.state)]++; });
+  var names = [["ALL", "all"], ["RUNNING", "running"], ["PENDING", "pending"], ["COMPLETED", "completed"], ["FAILED", "failed"], ["OTHER", "cancelled or other"]];
+  $("counts").innerHTML = names.map(function (n) {
+    return '<button class="count" data-f="' + n[0] + '" aria-pressed="' + (S.filter === n[0]) + '"><b>' + c[n[0]] + '</b><span>' + n[1] + '</span></button>';
+  }).join("");
+}
+function renderRuns() {
+  renderCounts();
+  var rows = visibleRuns();
+  if (!rows.length) {
+    $("runs").innerHTML = '<div class="empty">' + (S.runs.length ? "No run matches this filter." : "No jobs in the selected window.") + '</div>';
+    return;
+  }
+  $("runs").innerHTML = '<table><thead><tr><th>State</th><th>Tool</th><th>Submitted</th><th>Elapsed</th><th>Partition</th><th>Job</th></tr></thead><tbody>' +
+    rows.map(function (r) {
+      var p = parseRun(r);
+      return '<tr tabindex="0" data-id="' + esc(r.run_id) + '" aria-selected="' + (S.sel === r.run_id) + '">' +
+        '<td>' + chip(r.state) + '</td>' +
+        '<td class="tcell"><b>' + esc(r.tool) + '</b>' + (r.kind && r.kind !== "run" ? '<span class="lab">' + esc(r.kind) + '</span>' : "") + (p.label ? '<span class="lab">' + esc(p.label) + '</span>' : "") + '</td>' +
+        '<td class="num">' + esc(stamp(p.when)) + ' <span class="dim">' + esc(ago(p.when)) + '</span></td>' +
+        '<td class="num">' + esc(r.elapsed) + '</td><td class="dim">' + esc(r.partition) + '</td>' +
+        '<td class="mono dim">' + esc(r.job_id) + '</td></tr>';
+    }).join("") + '</tbody></table>';
+}
+function selected() { return S.runs.filter(function (r) { return r.run_id === S.sel; })[0]; }
+function renderDetail() {
+  var r = selected(), d = $("detail");
+  $("split").className = "split" + (r ? " open" : "");
+  d.hidden = !r;
+  if (!r) return;
+  var p = parseRun(r);
+  d.innerHTML =
+    '<div class="dhead"><div><h2>' + esc(r.tool) + (p.label ? ' <span class="dim">' + esc(p.label) + '</span>' : "") + '</h2>' +
+    '<div class="mono dim">' + esc(r.run_id) + '</div></div><span class="x">' + chip(r.state) + '</span>' +
+    '<button class="btn" id="close" aria-label="Close details">Close</button></div>' +
+    '<dl class="meta"><dt>Job</dt><dd class="mono">' + esc(r.job_id) + '</dd>' +
+    '<dt>Partition</dt><dd>' + esc(r.partition) + '</dd>' +
+    '<dt>Started</dt><dd>' + esc(r.start) + '</dd><dt>Ended</dt><dd>' + esc(r.end) + '</dd>' +
+    '<dt>Elapsed</dt><dd>' + esc(r.elapsed) + '</dd>' +
+    '<dt>Run dir</dt><dd class="mono">' + esc(r.run_dir) + ' <button class="btn" id="copy" style="padding:0 8px">Copy</button></dd></dl>' +
+    '<div class="tabs" role="tablist"><button role="tab" data-t="log" aria-selected="' + (S.tab === "log") + '">Log</button>' +
+    '<button role="tab" data-t="script" aria-selected="' + (S.tab === "script") + '">Script</button>' +
+    '<span class="right"><select id="lines" aria-label="Log lines"><option>40</option><option>80</option><option>200</option><option>500</option></select>' +
+    '<button class="btn" id="reload">Reload</button></span></div>' +
+    '<pre class="out" id="out">Loading</pre>';
+  $("lines").value = String(S.lines);
+  loadPane();
+}
+function loadPane() {
+  var r = selected(); if (!r) return;
+  if (r.kind && r.kind !== "run") {
+    if ($("out")) $("out").textContent = r.kind === "maintenance"
+      ? "Install/maintenance job: its log is maint_<name>_" + r.job_id + ".log in the runs directory (not shown by this page yet)."
+      : "Not a toolbox run (" + r.name + "), so there is no toolbox log or script to show. Run dir: " + r.run_dir;
+    return;
+  }
+  var id = r.run_id, tab = S.tab;
+  call("/api/runs/" + encodeURIComponent(id) + (tab === "log" ? "/log?lines=" + S.lines : "/script")).then(function (j) {
+    if (S.sel !== id || S.tab !== tab || !$("out")) return;
+    var text = tab === "log" ? (j.found ? j.log : "No slurm log in this run directory yet.") : (j.found ? j.script : "job.sbatch not found.");
+    var out = $("out"); out.textContent = text; if (tab === "log") out.scrollTop = out.scrollHeight;
+  }).catch(function (e) { if ($("out")) $("out").textContent = e.message; });
+}
+
+/* ---------- tools ---------- */
+var ORDER = ["backbone", "sequence", "structure", "optimize", "score", "analysis"];
+function renderTools() {
+  if (!S.tools.length) return;
+  var h = S.health ? S.health.tools : {};
+  var groups = {};
+  S.tools.forEach(function (t) { (groups[t.category || "other"] = groups[t.category || "other"] || []).push(t); });
+  var cats = Object.keys(groups).sort(function (a, b) {
+    var i = ORDER.indexOf(a), j = ORDER.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || (a < b ? -1 : 1); });
+  $("groups").innerHTML = cats.map(function (c) {
+    return '<div class="group"><h3>' + esc(c) + '</h3><div class="tgrid">' + groups[c].map(function (t) {
+      var st = h[t.name] ? h[t.name].status : (t.wired ? "checking" : "unwired");
+      var cls = st === "ok" ? "s-ok" : st === "blocked" ? "s-bad" : st === "missing" ? "s-pend" : "s-off";
+      var open = S.open === t.name;
+      var probs = (h[t.name] && h[t.name].problems || []);
+      var more = open ? '<div class="more" onclick="event.stopPropagation()">' +
+        '<div>' + esc(t.summary) + '</div>' +
+        (t.blocked ? '<div class="dim">Why blocked: ' + esc(t.blocked) + '</div>' : "") +
+        (probs.length ? '<dl>' + probs.map(function (p) { return '<dt>' + esc(p.status.toLowerCase()) + '</dt><dd class="mono">' + esc(p.key) + ' ' + esc(p.path) + '</dd>'; }).join("") + '</dl>' : "") +
+        (Object.keys(t.params).length ? '<dl>' + Object.keys(t.params).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + esc(t.params[k]) + '</dd>'; }).join("") + '</dl>' : "") +
+        (t.outputs ? '<div class="dim">Outputs: ' + esc(t.outputs) + '</div>' : "") +
+        (t.notes ? '<div class="dim">' + esc(t.notes) + '</div>' : "") + '</div>' : "";
+      return '<div class="tool' + (open ? " full" : "") + '" role="button" tabindex="0" data-tool="' + esc(t.name) + '" aria-expanded="' + open + '">' +
+        '<div class="top"><span class="nm">' + esc(t.name) + '</span><span class="chip ' + cls + '">' + esc(st.replace("_", " ")) + '</span>' +
+        '<span class="tag">' + (t.gpu ? "GPU" : "CPU") + '</span></div>' + (open ? "" : '<div class="sum">' + esc(t.summary) + '</div>') + more + '</div>';
+    }).join("") + '</div></div>';
+  }).join("");
+  if (S.health) {
+    var n = {ok: 0, blocked: 0, missing: 0};
+    Object.keys(h).forEach(function (k) { if (n[h[k].status] !== undefined) n[h[k].status]++; });
+    $("toolsnote").textContent = "Tested for " + S.health.user + " on the cluster: " + n.ok + " ready, " + n.blocked + " blocked, " + n.missing +
+      " not installed. Blocked means the tool exists but this account cannot read or execute part of it.";
+  }
+}
+
+/* ---------- data flow ---------- */
+function renderQueue(q) {
+  var users = Object.keys(q.by_user || {}).length;
+  $("queue").innerHTML = '<b>' + esc(q.partition) + '</b> ' + q.running + ' running, ' + q.pending + ' pending' + (users ? ' <span class="dim">(' + users + (users === 1 ? " user" : " users") + ')</span>' : "");
+}
+function tickAge() { $("age").textContent = S.fetchedAt ? "updated " + Math.max(0, Math.round(Date.now() / 1000 - S.fetchedAt)) + " s ago" : ""; }
+function loadRuns(force) {
+  var go = force ? call("/api/refresh", {method: "POST"}) : Promise.resolve();
+  return go.then(function () {
+    return Promise.all([call("/api/runs?days=" + S.days + "&limit=500"), call("/api/queue")]);
+  }).then(function (a) {
+    S.runs = a[0].runs; S.fetchedAt = a[0].fetched_at; showError(null);
+    $("trunc").textContent = a[0].total > a[0].runs.length ? "showing the latest " + a[0].runs.length + " of " + a[0].total + " runs in this window" : "";
+    renderQueue(a[1]); renderRuns(); tickAge();
+    var r = selected(); if (r && S.view === "runs") { /* keep drawer, refresh state chip only when state changed */ }
+  }).catch(showError);
+}
+function setView(v) {
+  S.view = v;
+  $("view-runs").hidden = v !== "runs"; $("view-tools").hidden = v !== "tools";
+  $("tab-runs").setAttribute("aria-selected", v === "runs"); $("tab-tools").setAttribute("aria-selected", v === "tools");
+  if (v === "tools" && !S.tools.length) {
+    call("/api/tools").then(function (t) { S.tools = t; renderTools(); });
+    call("/api/health").then(function (h) { S.health = h; renderTools(); }).catch(showError);
+  }
+}
+
+/* ---------- events ---------- */
+$("tab-runs").onclick = function () { setView("runs"); };
+$("tab-tools").onclick = function () { setView("tools"); };
+$("refresh").onclick = function () { loadRuns(true); };
+$("q").oninput = function (e) { S.q = e.target.value; renderRuns(); };
+$("days").onchange = function (e) { S.days = +e.target.value; loadRuns(false); };
+$("counts").onclick = function (e) { var b = e.target.closest("[data-f]"); if (b) { S.filter = b.dataset.f; renderRuns(); } };
+function pickRun(e) {
+  var tr = e.target.closest("tr[data-id]"); if (!tr) return;
+  S.sel = tr.dataset.id; S.tab = "log"; renderRuns(); renderDetail();
+}
+$("runs").onclick = pickRun;
+$("runs").onkeydown = function (e) { if (e.key === "Enter") pickRun(e); };
+$("detail").onclick = function (e) {
+  if (e.target.id === "close") { S.sel = null; renderRuns(); renderDetail(); }
+  else if (e.target.id === "reload") { loadPane(); }
+  else if (e.target.id === "copy") {
+    var r = selected();
+    if (navigator.clipboard) navigator.clipboard.writeText(r.run_dir).then(function () { e.target.textContent = "Copied"; });
+  } else if (e.target.dataset && e.target.dataset.t) { S.tab = e.target.dataset.t; renderDetail(); }
+};
+$("detail").onchange = function (e) { if (e.target.id === "lines") { S.lines = +e.target.value; loadPane(); } };
+function toggleTool(e) {
+  var el = e.target.closest("[data-tool]"); if (!el) return;
+  S.open = S.open === el.dataset.tool ? null : el.dataset.tool; renderTools();
+}
+$("groups").onclick = toggleTool;
+$("groups").onkeydown = function (ev) { if (ev.key === "Enter") toggleTool(ev); };
+
+call("/api/me").then(function (m) {
+  $("who").innerHTML = '<b>' + esc(m.user) + '</b><span class="dim">@' + esc(m.host.split(".")[0]) + '</span>';
+  document.title = "plain, " + m.user;
+}).catch(showError);
+loadRuns(false);
+setInterval(tickAge, 5000);
+setInterval(function () { if (!document.hidden) { loadRuns(false); var r = selected(); if (r && r.state === "RUNNING" && S.tab === "log") loadPane(); } }, 30000);
+</script>
+</body>
+</html>

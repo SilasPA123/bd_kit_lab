@@ -1,0 +1,19 @@
+{
+  "name": "mpnn_smoke_seq2",
+  "modelSeeds": [
+    1
+  ],
+  "sequences": [
+    {
+      "protein": {
+        "id": "A",
+        "sequence": "MSFTPLEKIPICFTITDPNKPGNPIIHMSKKFCELTGYTKEEVLGKNCSFLLGPDTDPEAVEKLRKAIAAKKPVFLQIIRYTKEGKPFWSLTYTEPIRNEKGEVLKYITVYFPSEEPLSGEELEKAKEKVKADAKNIIAAMKAK",
+        "unpairedMsa": "",
+        "pairedMsa": "",
+        "templates": []
+      }
+    }
+  ],
+  "dialect": "alphafold3",
+  "version": 3
+}

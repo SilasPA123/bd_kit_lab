@@ -1,0 +1,209 @@
+{
+  "ssh": {
+    "user": "spa29",
+    "host": "dcc-login.oit.duke.edu",
+    "key_path": "~/.ssh/id_ed25519",
+    "remote_repo_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/PipelinePlain"
+  },
+  "runs": {
+    "base_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/plain_runs",
+    "scratch_dir": "/cwork/spa29/scratch/plain",
+    "local_bin_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/plain_bin"
+  },
+  "cpu_slurm": {
+    "partition": "common",
+    "mem": "16G",
+    "cpus_per_task": 8,
+    "time": "04:00:00"
+  },
+  "slurm": {
+    "partition": "dhvi-gpu",
+    "gres": "gpu:a6000:1",
+    "mem": "64G",
+    "cpus_per_task": 4,
+    "time": "12:00:00"
+  },
+  "runtime": {
+    "container_runtime": "singularity",
+    "cuda_module": "CUDA/12.4",
+    "main_venv": "/hpc/group/dhvi/AzoiteiLab/spa29/protein_design_venv"
+  },
+  "tools": {
+    "rfd1": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfdiffusion_code",
+      "model_path": "/hpc/group/dhvi/WieheLab/RFdiffusion/models",
+      "container_path": "/hpc/group/dhvi/WieheLab/MMH/rfdiffusion/rfdiffusion_v1.1.0.sif"
+    },
+    "rfd3": {
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv",
+      "ckpt_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_ckpt/rfd3_latest.ckpt"
+    },
+    "bindcraft": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/bindcraft",
+      "conda_env": "/opt/apps/rhel9/miniconda3-4/envs/BindCraft",
+      "conda_sh": "/opt/apps/rhel9/miniconda3-4/etc/profile.d/conda.sh"
+    },
+    "bindcraft2": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/bindcraft2",
+      "weights_path": "/opt/apps/rhel9/BindCraft-v.1.5.3/params",
+      "_weights_note": "Same AF2 params pipeline_bdark/BC1 uses (bindcraft/params symlinks here). BC2 wants the params_model_*.npz files DIRECTLY in BINDCRAFT_AF2_PARAMS; pointing at bindcraft2_weights failed because the files sit one level down in bindcraft2_weights/alphafold."
+    },
+    "mosaic": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/mosaic",
+      "boltz_weights": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_weights"
+    },
+    "boltz": {
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_venv",
+      "cache_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_weights",
+      "weights_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_weights",
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/mosaic",
+      "_venv_note": "Own venv (torch 2.7.1+cu126). Deliberately NOT mosaic/.venv: installing a CUDA torch there would uninstall 11 packages and downgrade cublas/cudnn/nccl from the 12.9 set that jax_cuda12_plugin 0.11.0 was resolved against, risking mosaic and boltzgen. install_path is kept only as a fallback for older profiles."
+    },
+    "protonpotts": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN",
+      "ckpt": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN/checkpoints/potts_v6_afdb_edge_his0.3_acid0.06/epoch-0125.ckpt",
+      "hbplus_path": "/hpc/group/dhvi/OTHERGROUP/bin/hbplus/hbplus",
+      "commit": "09682abfa7d20e0abcdeea0490b7a4b1c190aee3",
+      "_note": "Pinned commit, own venv (.venv inside install_path). HBPLUS is another user's build, run in place and never modified."
+    },
+    "protonpotts_design": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN",
+      "ckpt": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN/checkpoints/potts_v6_afdb_edge_his0.3_acid0.06/epoch-0125.ckpt",
+      "hbplus_path": "/hpc/group/dhvi/OTHERGROUP/bin/hbplus/hbplus",
+      "_note": "Same install as protonpotts (the adapter reads its own tools block)."
+    },
+    "boltzgen": {
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_venv",
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/mosaic",
+      "_venv_note": "Shares boltz_venv because it needs a CUDA torch. It also ships inside mosaic's venv, but that torch is CPU-only and a design run there fails with 'Torch not compiled with CUDA enabled'. install_path is only the fallback for older profiles."
+    },
+    "mpnn": {
+      "install_path": "/hpc/group/dhvi/WieheLab/ProteinMPNN"
+    },
+    "af3": {
+      "container_path": "/hpc/group/dhvi/WieheLab/MMH/alphafold_v3.0.1/alphafold3.0.1_111125_latest.sif",
+      "database_path": "/opt/apps/community/alphafold3/AF3_databases",
+      "model_path": "/hpc/group/dhvi/WieheLab/MMH/setup/AF3_models",
+      "programs_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/alphafold3",
+      "msa_cache_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/msa_cache"
+    },
+    "alphafast": {
+      "container_path": "/hpc/group/dhvi/AzoiteiLab/spa29/alphafast/alphafast.sif",
+      "db_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/alphafast/databases",
+      "model_path": "/hpc/group/dhvi/WieheLab/MMH/setup/AF3_models"
+    },
+    "esmfold2": {
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/esmfold2_venv",
+      "hf_cache_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/esmfold2_cache",
+      "revision": "8fc3ff471022fdce52c77030685eb775de0c00a3",
+      "esmc_path": "/hpc/group/dhvi/AzoiteiLab/spa29/esmfold2_cache/hub/models--biohub--ESMC-6B/snapshots/45b0fa5d7fb06faefbd5e3b89bdcef35d564e79a",
+      "_revision_note": "Both pins exist because upstream moved to a transformers 5.16.0.dev0 layout while this venv has 4.57.6. revision = newest cached ESMFold2 snapshot whose config says 4.57.6 AND that has model.safetensors. esmc_path = an absolute ESMC-6B snapshot dir (also 4.57.6, weights named esmc.transformer.blocks.*); it is a path, not a repo id, because ESMFold2.load_esmc() calls from_pretrained without cache_dir or revision and would otherwise follow refs/main to the 5.16 weights, whose names (esmc.layers.*) all mismatch and get silently randomly initialised. Do not move either without re-testing."
+    },
+    "abstab": {
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/absolute-stability-predictor"
+    },
+    "colabfold": {
+      "bin_dir": "/opt/apps/rhel9/localcolabfold-1.5.5/localcolabfold/colabfold-conda/bin",
+      "exe": "/opt/apps/rhel9/localcolabfold-1.5.5/localcolabfold/colabfold-conda/bin/colabfold_batch",
+      "params_dir": "/opt/apps/rhel9/BindCraft-v.1.5.3/params",
+      "_note": "Duke OIT install (module ColabFold/1.5.5, jaxlib 0.4.23+cuda11). Replaces the broken WieheLab 1.5.2 copy. AF2 params are BindCraft's."
+    },
+    "rfdesign": {
+      "repo_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfdesign/RFDesign",
+      "env_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfdesign/SE3-nvidia",
+      "_note": "Own copy of the lab repo (AzoiteiLab/RFDesign, which has no weights) with both weight files downloaded; env built by maintenance/create_rfdesign_env.sbatch. Ampere GPUs only (torch 1.9+cu111)."
+    },
+    "colabdesign": {
+      "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/ColabDesign"
+    },
+    "rfaa": {
+      "install_path": "/hpc/group/dhvi/WieheLab/programs/RoseTTAFold-All-Atom",
+      "env_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfaa/env",
+      "_note": "install_path is the lab copy (code, weights, DBs), read-only for us. env_path was built by maintenance/create_rfaa_env.sbatch (python 3.10, torch 2.0.1+cu118)."
+    },
+    "pyrosetta": {
+      "env_path": "/hpc/group/dhvi/OTHERGROUP/miniconda3/envs/pyrosetta",
+      "_note": "Another dhvi member's conda env (python 3.12.2, pyrosetta 2024.39+release.59628fb), group-readable and executable. Not ours: tell its owner before relying on it. Replaces the unusable python 3.8 release under WieheLab."
+    },
+    "foldx": {
+      "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/foldx5_1Linux64_0.zip"
+    },
+    "mmseqs2": {
+      "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/MMseqs2",
+      "source_bin": "/hpc/group/dhvi/WieheLab/MMH/setup/software/MMseqs2/build/bin/mmseqs"
+    },
+    "cdhit": {
+      "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/cdhit",
+      "source_bin": "/hpc/group/dhvi/WieheLab/MMH/setup/software/cdhit/cd-hit",
+      "source_bin_extra": "/hpc/group/dhvi/WieheLab/MMH/setup/software/cdhit/cd-hit-est"
+    },
+    "seqkit": {
+      "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/seqkit",
+      "source_bin": "/hpc/group/dhvi/WieheLab/MMH/setup/software/seqkit"
+    },
+    "novelty": {
+      "_note": "NOT INSTALLED YET (2026-10-09). Paths below are the install plan; `doctor` reports MISSING until maintenance/create_novelty_env.sbatch has run. Upstream is a 1-day-old third-party repo (lbquinto), pinned to one commit.",
+      "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_scorer",
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_venv",
+      "db_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_db",
+      "hf_cache_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_hf_cache",
+      "bin_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_bin",
+      "commit": "106f056383414e6930da0aa4bf2ac5124ba0b0cb"
+    },
+    "rfd4": {
+      "repo_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina",
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina/.venv",
+      "data_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/data_path",
+      "hf_home": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/hf_home",
+      "commit": "274c366a0981d680bf3ba79924d99da5e91ae107",
+      "hf_revision": "a06e2509c7033b010fc43614e9fd840303588502",
+      "af3_image": null,
+      "af3_model_dir": null,
+      "af3_jax_cache_dir": null,
+      "_note": "Oracle (AF3/OpenFold3 apptainer) not installed; refolding metrics unavailable until af3_* are set."
+    },
+    "rfd4_search": {
+      "repo_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina",
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina/.venv",
+      "data_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/data_path",
+      "hf_home": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/hf_home",
+      "commit": "274c366a0981d680bf3ba79924d99da5e91ae107",
+      "hf_revision": "a06e2509c7033b010fc43614e9fd840303588502",
+      "af3_image": null,
+      "af3_model_dir": null,
+      "af3_jax_cache_dir": null,
+      "_note": "Oracle (AF3/OpenFold3 apptainer) not installed; refolding metrics unavailable until af3_* are set."
+    },
+    "rfd4_evaluate": {
+      "repo_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina",
+      "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/RFD4-Proteina/.venv",
+      "data_path": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/data_path",
+      "hf_home": "/hpc/group/dhvi/AzoiteiLab/spa29/rfd4/hf_home",
+      "commit": "274c366a0981d680bf3ba79924d99da5e91ae107",
+      "hf_revision": "a06e2509c7033b010fc43614e9fd840303588502",
+      "af3_image": null,
+      "af3_model_dir": null,
+      "af3_jax_cache_dir": null,
+      "_note": "Oracle (AF3/OpenFold3 apptainer) not installed; refolding metrics unavailable until af3_* are set."
+    },
+    "evopro": {
+      "stack_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/evopro_stack",
+      "env_path": "/hpc/group/dhvi/AzoiteiLab/spa29/evopro_stack/env",
+      "conda_sh": "/opt/apps/rhel9/miniconda3-4/etc/profile.d/conda.sh",
+      "evopro_path": "/hpc/group/dhvi/AzoiteiLab/spa29/evopro_stack/evopro",
+      "alphafold_path": "/hpc/group/dhvi/AzoiteiLab/spa29/evopro_stack/alphafold",
+      "ligandmpnn_path": "/hpc/group/dhvi/AzoiteiLab/spa29/evopro_stack/ligandmpnn",
+      "commits": {
+        "evopro": "db39996",
+        "alphafold2": "c255d41",
+        "ligandmpnn": "a03a0f8"
+      },
+      "_note": "Not installed yet: build with maintenance/create_evopro_env.sbatch. AF2 weights are symlinks to bindcraft2_weights/alphafold. The README's jax 0.3.25+cuda11 pin may not see the GPU on CUDA 12 nodes; the install job's verify step fails on purpose if so."
+    },
+    "raygun": {
+      "env_path": "/hpc/group/dhvi/AzoiteiLab/spa29/raygun/env",
+      "torch_home": "/hpc/group/dhvi/AzoiteiLab/spa29/raygun/torch_home",
+      "_note": "Built by maintenance/create_raygun_env.sbatch (python 3.11 from OIT conda, torch 2.1.1+cu121, fair-esm 2.0.0, raygun commit a74d797). Weights (Raygun 8.8M from Zenodo, ESM-2 650M) are cached in torch_home."
+    }
+  }
+}

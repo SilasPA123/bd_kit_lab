@@ -1,0 +1,53 @@
+{
+  "name": "my_binder_round1",
+  "binder": {
+    "chain": "D",
+    "sequence": "<binder amino-acid sequence>",
+    "structure": "<local path to the binder+target complex .cif or .pdb>"
+  },
+  "targets": [
+    {
+      "name": "target_a",
+      "entities": [
+        {
+          "ids": [
+            "A"
+          ],
+          "sequence": "<target sequence from UniProt REST, never from memory>"
+        }
+      ],
+      "msa_data_json": "<remote path of the AF3 *_data.json from the target MSA run>"
+    },
+    {
+      "name": "target_b",
+      "entities": [
+        {
+          "ids": [
+            "A"
+          ],
+          "sequence": "<target sequence from UniProt REST, never from memory>"
+        }
+      ],
+      "msa_data_json": "<remote path of the AF3 *_data.json from the target MSA run>"
+    }
+  ],
+  "predictor": "af3",
+  "rounds": 5,
+  "design": {
+    "num_seqs": 32,
+    "parents": 3,
+    "temps": [
+      0.1,
+      0.2,
+      0.3
+    ]
+  },
+  "select": {
+    "predict_budget": 16
+  },
+  "constraints": {
+    "forbid": "C",
+    "max_ala_frac": 0.25,
+    "min_his": 3
+  }
+}

@@ -1,0 +1,382 @@
+"""Catalogue of every tool available on the Duke cluster.
+
+`wired=True` means an adapter in adapters.py renders the sbatch commands.
+`wired=False` means the tool is installed/known but has no adapter yet; it is kept here so
+`doctor` can check its path and `recommend` can mention it.
+
+Categories: backbone, sequence, structure, score, analysis.
+"""
+
+REGISTRY = {
+    # ---------------------------------------------------------------- backbone
+    "rfd1": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="RFdiffusion v1 (hydra CLI). Binder / motif scaffolding from a PDB + contigs.",
+        best_for=["binder", "motif_scaffold", "symmetric_oligomer"],
+        params=dict(pdb="input PDB (required)", contigs="RFdiffusion contig string (required)",
+                    hotspots="e.g. [A30,A33]", num_designs="int, default 10",
+                    extra="extra hydra overrides, e.g. 'diffuser.T=25'"),
+        outputs="RFD_<n>.pdb (+ .trb)",
+    ),
+    "rfd3": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="RFdiffusion3 (foundry). Atom-level hotspots, fixed-atom control, more sampler knobs.",
+        best_for=["binder", "motif_scaffold", "small_molecule_binder"],
+        params=dict(spec="RFD3 JSON spec path, native RFD3 syntax (required)",
+                    n_batches="int, default 10", step_scale="default 3.0", gamma_0="default 0.2",
+                    extra="extra hydra overrides"),
+        outputs="out_dir/*.cif.gz",
+        notes="Hotspot conditioning needs the pipelines.py patch (max_ppi_hotspots_frac_to_provide=1.0); "
+              "the adapter applies it idempotently.",
+    ),
+    "rfd4": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="RFD4-Proteina (Baker/NVIDIA preprint, flow matching, sequence-structure co-design). "
+                "Binders, motifs, enzymes, small molecules, nanobodies; partial diffusion; inverse folding.",
+        best_for=["binder", "motif_scaffold", "small_molecule_binder", "redesign"],
+        params=dict(target="target PDB/CIF; the binder spec is written in the job (alternative to inputs)",
+                    chain="target chain, default A", residues="target range e.g. 17-131 (default whole chain)",
+                    target_contig="raw target tokens e.g. 'A17-60,A70-131'",
+                    split_breaks="true: each continuous run of the target becomes its own chain (targets with missing loops)", hotspots="e.g. A56,A115",
+                    binder_len="default 50-120", inputs="ready spec YAML/JSON, annotated CIF or dir (alternative to target)",
+                    mode="generate (default) | partial | inverse_folding",
+                    num_replicates="designs per input, default 8", batch_size="default 8; test longest input at 1",
+                    recycle="recycle_strategy, default medium/front_loaded (ppi) or medium/flat (inverse_folding)",
+                    fraction="partial: fraction of steps re-run, default 0.3",
+                    t_backbone="partial: advanced, with t_latent", nsteps="sampling steps, default 60",
+                    tsr_k="inverse_folding: sequence temperature, default 4", tsr_k_bb="backbone temperature",
+                    metrics="comma tags e.g. ppi_refolding,hotspot_conditioning (needs oracle); default none",
+                    config="experiment YAML run with --config-path/--config-name",
+                    compile="true keeps the torch.compile warm-up", extra="extra hydra overrides"),
+        outputs="out_dir/rfd4/inference_samples/*_generated.cif",
+        notes="Preprint, not peer reviewed (Corley, Didi, Kazman, Brent et al. 2026). Hydra key=value, not --flags. "
+              "Install: maintenance/create_rfd4_env.sbatch. Pinned commit 274c366 and HF revision a06e250. "
+              "Refolding metrics need an AF3/OpenFold3 apptainer oracle (not installed). "
+              "For nanobodies use a config (examples/antibody_design/vhh).",
+    ),
+    "rfd4_search": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="RFD4-Proteina reward-guided beam search (branch and select on structure or oracle rewards).",
+        best_for=["binder", "small_molecule_binder"],
+        params=dict(preset="inference_experiment name (inference_beam_example needs AF3; sm_binder_hbond_search is structure-only)",
+                    config="or a full experiment YAML with a search block", target="as rfd4", inputs="as rfd4",
+                    num_replicates="as rfd4", extra="extra hydra overrides"),
+        outputs="out_dir/rfd4/inference_samples/*, metrics CSV",
+        notes="Structure-only rewards (interchain_interactions) need no oracle. See docs/how-to/search.md in the repo.",
+    ),
+    "rfd4_evaluate": dict(
+        category="scoring", wired=True, gpu=True,
+        summary="RFD4-Proteina offline metrics on a folder of structures (rfd4-evaluate).",
+        best_for=["binder"],
+        params=dict(inputs="folder of structures (required)", metrics="comma metrics_tags (required)",
+                    extra="extra hydra overrides"),
+        outputs="out_dir/eval/",
+        notes="Refolding tags need the oracle. Structure-only tags (e.g. interchain_interactions) do not.",
+    ),
+    "bindcraft": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="BindCraft v1: AF2-multimer hallucination + built-in MPNN + filters. Backbone AND sequence.",
+        best_for=["binder"],
+        params=dict(settings="target settings JSON (required)", advanced="advanced settings JSON (required)"),
+        outputs="<design_path>/Accepted, Trajectory, stats CSVs",
+        notes="Runs in the shared conda env /opt/apps/rhel9/miniconda3-4/envs/BindCraft.",
+    ),
+    "bindcraft2": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="BindCraft 2 (own uv venv, own AF2 weights). Currently on hold for dual-target work.",
+        best_for=["binder"],
+        params=dict(config="campaign JSON (required)", extra="key=value overrides"),
+        outputs="see campaign JSON",
+        notes="Needs BINDCRAFT_AF2_PARAMS exported (adapter does it).",
+    ),
+    "mosaic": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="Mosaic: JAX gradient design with composable losses over Boltz-1/2, ESMFold2, AF2, Protenix.",
+        best_for=["binder", "conformational_switch"],
+        params=dict(script="Python script to run inside mosaic's venv (required)",
+                    args="arguments passed to the script"),
+        outputs="whatever the script writes to $OUT",
+        notes="Mosaic is a LIBRARY, not a CLI: you write the loss/optimizer script. Its own venv "
+              "(mosaic/.venv, python 3.12) has boltz, boltzgen, jax. Examples live in mosaic/examples/. "
+              "$OUT and $PLAIN_REPO are exported for the script. First JAX call is slow (JIT).",
+    ),
+    "boltzgen": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="BoltzGen binder-design CLI (ships in mosaic's venv).",
+        best_for=["binder"],
+        params=dict(args="full boltzgen argument string (free-form passthrough, used when `spec` is not given)",
+                    dir="local folder uploaded whole (target CIF + scaffold YAMLs the spec references by relative path)",
+                    spec="design YAML inside `dir` (structured form)", mode="run (default) | check",
+                    protocol="default nanobody-anything", num_designs="default 100", budget="default 20",
+                    cache="model cache dir", extra="extra CLI flags"),
+        outputs="structured form: out/bg (run) or out/check (annotated CIF, B-factor 80 = binding residue)",
+        notes="Free-form `args` passthrough is unvalidated. The structured form (added 2026-11-02 for the pMHC nanobody arms) "
+              "renders `boltzgen run|check <dir>/<spec> --output ... --protocol ...`; dry-run verified only. "
+              "Run mode=check first (CPU-cheap). `binding:` numbers are label_seq_id, 1-indexed per chain.",
+    ),
+    "rfdesign": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="RFdesign (Wang et al., Science 2022): hallucination and inpainting with RoseTTAFold, for motif scaffolding. "
+                "Older than RFD3/RFD4; useful for motif scaffolds and loop/segment filling.",
+        best_for=["motif_scaffold"],
+        params=dict(mode="hallucinate (default) | inpaint", pdb="template PDB (required)",
+                    mask="hallucinate: gap/contig spec, e.g. 15,A119-140,15,A63-82,5",
+                    contigs="hallucinate: contigs with len=, or inpaint: e.g. A25-50,10,A61-79",
+                    len="hallucinate with contigs: length range, e.g. 80-100",
+                    num="designs (hallucinate --num, inpaint --num_designs), default 1",
+                    steps="hallucinate optimisation, default g600 (g=gradient, m=MCMC, comma-separated)",
+                    receptor="hallucinate: target PDB to model the protein in context of",
+                    exclude_aa="hallucinate: residues never chosen, e.g. C", force_aa="hallucinate: fixed residues, e.g. A112K",
+                    extra="any other flag from the repo READMEs"),
+        outputs="rfd/design_<n>.npz, .pdb (hallucinate) or .pdb/.trb (inpaint), plus .fas for MCMC runs",
+        notes="Runs from a copy of the lab repo with both weight files downloaded (BFF_last.pt, BFF_mix_epoch25.pt, over "
+              "https), at spa29/rfdesign/RFDesign, env spa29/rfdesign/SE3-nvidia (python 3.9, torch 1.9+cu111, dgl 0.8.2) "
+              "built by maintenance/create_rfdesign_env.sbatch. torch 1.9 + cu111 has no sm_89 kernels: a5000/a6000 only, "
+              "NOT 5000_ada. Produces backbones and sequences from a 2021-era model: re-predict with AF3/ESMFold2 before "
+              "trusting any design. Smoke status: see docs/TOOL_IMPLEMENTATION.md.",
+    ),
+    "colabdesign": dict(
+        category="backbone", wired=True, gpu=True,
+        summary="ColabDesign (AF2 hallucination / fixbb / binder), via the shared BindCraft conda env.",
+        best_for=["binder", "motif_scaffold"],
+        params=dict(script="Python script to run (required)", args="arguments passed to the script"),
+        outputs="whatever the script writes to $OUT",
+        notes="Library, not a CLI: you write the script. Confirmed importable in the BindCraft conda env "
+              "(colabdesign 0.6.0 + jax). That env is shared and read-only to me, so never pip-install into it.",
+    ),
+    "optimize_mpnn": dict(
+        category="optimize", wired=True, driver=True, gpu=True,
+        needs=["mpnn"], needs_any=["af3", "alphafast", "esmfold2"],
+        summary="Interface redesign loop for a binder that already works: SolubleMPNN on the interface residues, "
+                "re-prediction against every target, weakest-link score and a monitor that steers the next round "
+                "(the optimization/ module). A DRIVER: it runs on your machine and submits the mpnn and predictor jobs.",
+        best_for=["binder", "redesign", "improve_hit"],
+        params=dict(config="JSON config (binder, targets, predictor, ...); see optimization/examples/ (required for init)",
+                    dir="campaign directory, e.g. runs/<binder> (state.json lives here)",
+                    command="not a -p param: use `python launch.py optimize init|step|run|status|extend|retry|best|report`"),
+        outputs="<dir>/state.json, designs.csv, trend.csv, best.fasta, r<k>/",
+        notes="Not run through `launch.py run`: use `python launch.py optimize ...` (see optimization/README.md). step/run are "
+              "DRY unless --submit. The simulated backend and the unit tests pass, and the plain backend was exercised by "
+              "dry run only: the first live use should be ONE round on ONE binder (a multi-target binder needs every "
+              "target listed). Health is derived from mpnn plus at least one of af3/alphafast/esmfold2.",
+    ),
+    "raygun": dict(
+        category="optimize", wired=True, gpu=True,
+        summary="Raygun (Nature 2026): sequence-only variants of ONE template binder with chosen length, indels and "
+                "substitutions (ESM-2 650M latent), ranked by pseudo-log-likelihood. Not target-aware.",
+        best_for=["binder", "redesign", "miniaturization"],
+        params=dict(fasta="template FASTA, first record only (required); give one binder",
+                    minlength="minimum variant length (required)", maxlength="maximum variant length (required)",
+                    noise="noise ratio, default 0.1; README recommends 0 to 0.5, the CLI's own default of 1.0 is too diverse",
+                    num_samples="sequences kept after PLL filtering, default 50",
+                    sample_ratio="raw samples per kept sample, default 10",
+                    model="2.2M | 4.4M | 8.8M, default 8.8M (recommended)", numcycles="default 1",
+                    randomize_noise="true draws each sample's noise in [0, noise]",
+                    penalizerepeats="true penalises repeats in the PLL", extra="extra raygun-sample-single flags"),
+        outputs="raygun/filtered_<noise>_<n>.fasta (kept), raygun/*.fasta (raw), raygun/*.pll.tsv",
+        notes="Output goes to make-inputs, then AF3/AlphaFast/ESMFold2 against the target: Raygun never sees it, so a "
+              "high PLL says 'plausible protein', not 'binds'. Own env at spa29/raygun (fair-esm 2.0.0 conflicts with "
+              "esmfold2_venv), pinned to commit a74d797; weights live in raygun/torch_home. CC-BY-NC(-SA) 4.0: academic "
+              "use is fine, cite Devkota et al. Nature 2026 (doi 10.1038/s41586-026-10842-8). Install job "
+              "maintenance/create_raygun_env.sbatch; dry-run verified only until that job and a smoke run pass.",
+    ),
+    "evopro": dict(
+        category="optimize", wired=True, gpu=True,
+        summary="EvoPro (Kuhlman Lab): genetic algorithm alternating AF2-multimer prediction and "
+                "ProteinMPNN/LigandMPNN diversification, with a configurable multi-term score (multistate capable).",
+        best_for=["binder", "redesign"],
+        params=dict(workdir="local dir with evopro.yaml, af2.flags, mpnn_evopro.yaml, json.flags and the "
+                            "sequence file or PDB (required); uploaded as a whole",
+                    skip_json="true if residue_specs.json is already in workdir (skips generate_json.py)",
+                    config="config file name inside workdir, default evopro.yaml",
+                    extra="extra args for run_evopro.py"),
+        outputs="run/outputs/scores.csv and run/outputs/ (compressed data, plots, optional pdbs_per_iter)",
+        notes="MIT; PNAS 2023 (doi 10.1073/pnas.2307371120, experimental: 4 of 23 designs KD<150 nM) and Current "
+              "Protocols 2025 (doi 10.1002/cpz1.70208, multistate). One maintainer. Open issue #35: AF2 refolds "
+              "reassign chain names, which can misalign interface scores; the fix PR is not merged. Example configs "
+              "carry the authors' /proj/kuhl_lab paths; the adapter rewrites them to the install. "
+              "Install: maintenance/create_evopro_env.sbatch (not run yet). The AF3 variant is not wired.",
+    ),
+    # ---------------------------------------------------------------- sequence
+    "mpnn": dict(
+        category="sequence", wired=True, gpu=False,
+        summary="ProteinMPNN (vanilla or soluble weights). Sequences for fixed backbones.",
+        best_for=["binder", "redesign", "motif_scaffold"],
+        params=dict(pdb="PDB or directory of PDBs (required)", chains="chains to design, e.g. 'B' (required)",
+                    num_seqs="per backbone, default 8", temp="sampling temp, default 0.2",
+                    backbone_noise="default 0.1", seed="default 37", soluble="true/false, default false",
+                    fixed_positions_jsonl="optional", bias_aa_jsonl="optional", extra="extra CLI flags"),
+        outputs="seqs/<name>.fa with global_score in headers",
+    ),
+    # --------------------------------------------------------------- structure
+    "af3": dict(
+        category="structure", wired=True, gpu=True,
+        summary="AlphaFold 3 (container, jackhmmer MSA or embedded MSA).",
+        best_for=["complex_validation", "monomer"],
+        params=dict(inputs="dir of AF3 JSONs or one JSON (required)", num_samples="default 5",
+                    no_msa="true = JSONs already carry MSA fields (--norun_data_pipeline)"),
+        outputs="<name>/<name>_model.cif + summary_confidences.json",
+    ),
+    "alphafast": dict(
+        category="structure", wired=True, gpu=True,
+        summary="AlphaFast: AF3 weights, MMseqs2 MSA, ~2.5x faster.",
+        best_for=["complex_validation", "monomer", "screening"],
+        params=dict(inputs="dir of AF3 JSONs (required)", num_samples="default 5",
+                    no_msa="true = JSONs already carry MSA fields, skip MMseqs2 phase"),
+        outputs="<name>/<name>_model.cif + summary_confidences.json",
+    ),
+    "esmfold2": dict(
+        category="structure", wired=True, gpu=True,
+        summary="ESMFold2 (Biohub fork). MSA-free, fast screen. Single-chain ipTM comes back None.",
+        best_for=["screening", "monomer", "complex_validation"],
+        params=dict(inputs="dir of AF3-format JSONs (required)", num_loops="default 3",
+                    num_sampling_steps="default 50", num_diffusion_samples="default 1", seed="default 0"),
+        outputs="CIFs with injected metrics",
+        notes="Needs the Biohub forks of esm/transformers in its own venv; never swap in fair-esm.",
+    ),
+    "boltz": dict(
+        category="structure", wired=True, gpu=True,
+        summary="Boltz-1/2 predict CLI (mosaic venv). Structure + affinity; takes YAML/FASTA, not AF3 JSON.",
+        best_for=["complex_validation", "affinity", "small_molecule_binder"],
+        params=dict(data="input YAML/FASTA file or directory (required)",
+                    checkpoint="optional .ckpt (e.g. boltz_weights/boltz2_conf.ckpt); default is Boltz-1",
+                    diffusion_samples="default 1", recycling_steps="default 3", sampling_steps="default 200",
+                    step_scale="lower = more diverse; 1.638 Boltz-1, 1.5 Boltz-2",
+                    output_format="pdb|mmcif, default mmcif", seed="int", extra="extra boltz flags"),
+        outputs="out_dir/predictions/<name>/",
+        notes="Its own input format, NOT the AF3 JSON used by af3/alphafast/esmfold2, so make-inputs does "
+              "not feed it. Weights cache is ~/.boltz; boltz_weights/ holds boltz2_conf.ckpt + boltz2_aff.ckpt. "
+              "The adapter never passes --use_msa_server: that flag uploads your sequences to an external "
+              "public server. Add it via `extra` yourself if you intend that.",
+    ),
+    "novelty": dict(
+        category="score", wired=True, gpu=True,
+        summary="Approximate Adaptyv novelty level 1-4 for single-chain sequences (lbquinto/adaptyv-novelty-scoring-approx): "
+                "MMseqs2 vs SwissProt+PDB, ESMFold v1 fold, Foldseek vs PDB+AFDB-SwissProt.",
+        best_for=["challenge_submission", "screening"],
+        params=dict(csv="CSV with columns name,sequence (or use fasta=)", fasta="FASTA of designs; converted to the CSV on the node",
+                    threads="default 8", cov_min="structural hit coverage, default 0.7", skip_fold="true = reuse PDBs in the workdir"),
+        outputs="scores.csv (level, level_strict, seq_ident_x_qcov, struct_best_qtm, mean_plddt, best hits) + scores.meta.json",
+        notes="NOT the competition's checker and NOT validated by us. Upstream (1 day old at wiring time, pseudonymous author) "
+              "compared ~110 level-3/4 miniproteins for ONE target against Adaptyv: ~82% agreed on 3, ~15% were really 4, ~3% were 2; "
+              "levels 1 and 2 and other targets untested. Antibodies unsupported. Treat as a screen. Single chain only: "
+              "score the BINDER sequence, never a complex. Own venv (transformers 5.18, torch 2.9.1), never install into a shared one. "
+              "Needs foldseek and mmseqs on PATH plus ~4 reference DBs; see maintenance/create_novelty_env.sbatch (not yet run).",
+    ),
+    "protonpotts": dict(
+        category="score", wired=True, gpu=True,
+        summary="Proton-PottsMPNN (Jacobsen et al., bioRxiv 2026): Potts energy with explicit His/Asp/Glu "
+                "protonation tokens. Used here to SCORE existing complexes under counterfactual protonation "
+                "states; the tool's pH-switch DESIGN engine is not wired.",
+        best_for=["ph_selectivity", "complex_validation"],
+        params=dict(indir="dir of complex CIF/PDB files (required)", binder_chain="default B",
+                    glob="default *.cif", limit="int, first N only (smoke tests)",
+                    controls="comma list PATH:CHAIN of control structures"),
+        outputs="protonpotts_designs.csv, protonpotts_sites.csv, protonpotts_summary.json",
+        notes="PREPRINT, not peer reviewed; its README cites the PottsMPNN PNAS DOI as if it were this paper. "
+              "g_bind is a model-unit proxy, only comparable against controls. Needs HBPLUS (the group copy "
+              "under OTHERGROUP is run in place). Labeller AUPR is ~0.70 for His and ~0.33 for acids per the authors.",
+    ),
+    "protonpotts_design": dict(
+        category="sequence", wired=True, gpu=True,
+        summary="Proton-PottsMPNN pH-switch redesign of EXISTING backbones: pins protonated His/Asp/Glu centres "
+                "and redesigns their neighbourhood (block descent, lambda sweep stability to selectivity).",
+        best_for=["ph_selectivity", "redesign"],
+        params=dict(indir="dir of complex CIFs (required)", names="comma list of stems, default all",
+                    binder_chain="default B", lambdas="default 0.3,0.5,0.7,0.9",
+                    centers="default HIS-P,HIS-P", seed="int"),
+        outputs="designs.tsv, designs.fasta, errors.txt",
+        notes="Unvalidated designs: fold with AF3 (cached target MSA) before use. Same preprint caveats as protonpotts.",
+    ),
+    "colabfold": dict(
+        category="structure", wired=True, gpu=True,
+        summary="LocalColabFold 1.5.5 (AF2, Duke OIT install). Single-sequence by default, never the public MSA server unless asked.",
+        best_for=["monomer", "complex_validation"],
+        params=dict(inputs="FASTA, CSV or a directory of them (required); chains of a complex joined with ':'",
+                    msa_mode="default single_sequence; any mmseqs2_* mode needs allow_msa_server=true",
+                    allow_msa_server="true uploads sequences to api.colabfold.com (default false)",
+                    model_type="default auto (multimer when the input has ':')", num_models="default 5",
+                    num_recycle="default 3", num_seeds="default 1", extra="extra colabfold_batch flags"),
+        outputs="cf/<name>_*_rank_*.pdb and *_scores_rank_*.json",
+        notes="Uses the OIT install under /opt/apps (the module ColabFold/1.5.5). AF2 weights are symlinked from BindCraft's "
+              "params into a per-run data dir. DRY RUN VERIFIED ONLY: the download-marker file names and the --data layout "
+              "are from memory of colabfold's download.py, so the first run decides (use an empty out dir and read the log). "
+              "AlphaFast is still the faster route for AF3-quality complexes.",
+    ),
+    "rfaa": dict(
+        category="structure", wired=True, gpu=True,
+        summary="RoseTTAFold All-Atom (Baek et al., Science 2024): structure prediction for protein complexes with "
+                "ligands, nucleic acids and covalent modifications. Slower than AF3/AlphaFast, useful as a second opinion.",
+        best_for=["small_molecule_binder", "complex_validation"],
+        params=dict(fasta="one protein chain (becomes chain A); give this OR config",
+                    config="your hydra yaml (defaults: [base]); fasta/ligand paths inside it must be absolute cluster paths",
+                    job_name="default rfaa", max_cycle="recycles, default 4 (the paper uses 10 for hard cases)",
+                    num_cpus="MSA cpus, default 4", mem_gb="MSA memory, default 32",
+                    signalp="skip (default, a no-op stand-in) | real (needs the env's registered signalp6)",
+                    extra="extra hydra overrides, e.g. loader_params.MAXCYCLE=10"),
+        outputs="rfaa/<job_name>.pdb and <job_name>_aux.pt (confidence), plus the MSA/template files in the run dir",
+        notes="Env at spa29/rfaa/env (built by maintenance/create_rfaa_env.sbatch, verified on an a6000: torch 2.0.1+cu118, "
+              "dgl 1.1.2, se3_transformer). Code, weights (RFAA_paper_weights.pt) and sequence DBs (UniRef30, bfd, pdb100) "
+              "are the WieheLab/programs copy used in place, read-only (the older WieheLab/MMH copy has dangling DB links). MSA generation (make_msa.sh: hhblits + psipred + hhsearch) "
+              "dominates the runtime. signalp6 is NOT registered (DTU licence): a no-op stand-in skips signal-peptide "
+              "trimming, which does not matter for designed binders. Smoke status: see docs/TOOL_IMPLEMENTATION.md.",
+    ),
+    # ------------------------------------------------------------ score/analysis
+    "abstab": dict(
+        category="score", wired=False, gpu=True, blocked=(
+            "Its README requires a dedicated conda env (python 3.12 + a torch wheel matching the driver's "
+            "CUDA) and LoRA weights pulled from HuggingFace (Yehlin/absolute-stability). Neither the env "
+            "nor the weights are on the cluster. It IS pip-installed in the main pipeline venv, but no "
+            "stage ever called it, so there is no validated invocation to copy. Needs a compute-node "
+            "install job first."),
+        summary="absolute-stability-predictor: ESM3dG / SaProtdG per-residue dG and ddG from PDB/CIF.",
+        best_for=["stability"], params={}, outputs="n/a",
+    ),
+    "foldx": dict(
+        category="score", wired=False, gpu=False, blocked=(
+            "Only the .zip exists (owned by another user, never unpacked). FoldX also needs an academic "
+            "licence file next to the binary. Unpacking into your own space plus the licence is a setup "
+            "step I will not do unattended."),
+        summary="FoldX 5.1 (zip only). Stability / interface energy.",
+        best_for=["stability", "interface_energy"], params={}, outputs="n/a",
+    ),
+    "pyrosetta": dict(
+        category="score", wired=True, gpu=False,
+        summary="PyRosetta 2024.39 (python 3.12) as a library: you write the script. Interface energy, relax.",
+        best_for=["interface_energy", "relax"],
+        params=dict(script="Python script to run with PyRosetta (required)", args="arguments passed to the script"),
+        outputs="whatever the script writes to $OUT",
+        notes="Runs from another dhvi member's conda env (OTHERGROUP, group-readable), not an install of ours: if that env moves, "
+              "health reports the tool as blocked or missing. Licensed product: the lab's licence applies. Import and "
+              "pyrosetta.init() NOT YET SMOKE-TESTED on a node. For energies without Python, the OIT modules Rosetta/3.9 "
+              "and Rosetta/3.15 provide the C++ binaries.",
+    ),
+    "mmseqs2": dict(
+        category="analysis", wired=True, gpu=False, needs_local_bin="mmseqs",
+        summary="MMseqs2 (search, cluster, easy-cluster). CPU only.",
+        best_for=["clustering", "msa"],
+        params=dict(args="full mmseqs argument string, e.g. 'easy-cluster in.fasta out tmp --min-seq-id 0.9'"),
+        outputs="whatever the subcommand writes (run it with $OUT in the paths)",
+        notes="The shared build at MMseqs2/build/bin/mmseqs has no execute bit and belongs to another "
+              "user, so `setup-bin` copies it into your own plain_bin/ and chmods it there.",
+    ),
+    "cdhit": dict(
+        category="analysis", wired=True, gpu=False, needs_local_bin="cd-hit",
+        summary="CD-HIT sequence clustering by identity. CPU only.",
+        best_for=["clustering"],
+        params=dict(args="full cd-hit argument string, e.g. '-i in.fasta -o $OUT/clust -c 0.9'"),
+        outputs="as given in -o",
+        notes="Same permissions story as mmseqs2; `setup-bin` copies cd-hit and cd-hit-est.",
+    ),
+    "seqkit": dict(
+        category="analysis", wired=True, gpu=False, needs_local_bin="seqkit",
+        summary="seqkit FASTA/FASTQ toolkit (stats, seq, grep, rmdup, split). CPU only.",
+        best_for=["fasta_utils"],
+        params=dict(args="full seqkit argument string, e.g. 'stats in.fasta'"),
+        outputs="stdout by default (captured in the slurm log) unless you redirect into $OUT",
+        notes="Same permissions story as mmseqs2. This is a 2020 static build; check `seqkit version`.",
+    ),
+}
+
+#: Tools whose adapter needs a binary copied into the user's own space by `launch.py setup-bin`.
+LOCAL_BIN = {name: t["needs_local_bin"] for name, t in REGISTRY.items() if t.get("needs_local_bin")}

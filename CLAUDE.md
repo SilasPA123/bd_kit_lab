@@ -1,0 +1,114 @@
+# CLAUDE.md: operating context for pipeline_plain (lab kit)
+
+You are Claude Code, working for ONE lab member on their own machine. This folder is a copy of the "plain" protein-design
+toolbox for the Duke DCC cluster (SLURM). Your job is to help this person design proteins by launching and following runs
+through the toolbox, and to look at results through the read-only API. If the machine is not set up yet, follow
+`CLAUDE_SETUP_PROMPT.md` first. Read `docs/PIPELINE_GUIDE.md` for the plain-language architecture.
+
+Kit version: built 2026-11-11 from the lab's working toolbox. Tool status below is a snapshot; the live truth is
+`python plain_api.py health`.
+
+## What this is
+A toolbox, deliberately NOT a fixed pipeline. Each tool is a self-contained step. You pick tools per problem
+(`recommend`), render the job as text (dry run), show it to the person, and only after their go-ahead submit it.
+Single-target design for now. Everything the toolbox does on the cluster is an `sbatch` job; nothing heavy ever runs on
+the login node.
+
+## Layout
+- `launch.py`            local CLI: tools, recommend, doctor, run, make-inputs, setup-bin, push, status, logs, optimize
+- `plain_api.py`         READ-ONLY CLI over the API: me, health, runs, queue, log, script, outputs, fetch (download)
+- `lab_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
+- `setup_profile.py`     writes `cluster_profile.json` (this person's profile, git-ignored) from the template
+- `plain/registry.py`    catalogue of every tool (`wired` = has an adapter), params and notes
+- `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
+- `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
+- `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
+- `plain/recommend.py`   problem type -> ordered tool routes
+- `scripts/`             code that runs ON the cluster (copied there by `launch.py push`)
+- `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
+- `ui/`                  optional local read-only web page (FastAPI, bound to 127.0.0.1)
+- `tests/unit/`          tests that never touch a cluster; `tests/smoke.fasta` etc. are tiny smoke inputs
+- `projects/`            THIS person's work: one folder per project (inputs, notes, LOG.md). Not part of the kit.
+- `outputs/`             files downloaded from the cluster (git-ignored)
+
+## How a run flows
+`launch.py run <tool> -p key=value ... [--submit]` -> registry entry -> adapter returns bash -> `core.render_sbatch` wraps it
+(GPU block, or CPU block with `--cpu`) -> local files named in the adapter's FILE_PARAMS are uploaded to
+`<run>/inputs/` -> `sbatch`. Without `--submit` it only prints the script ("DRY RUN"). All `-p` values are strings.
+On the cluster each run lives in `<runs.base_dir>/<run_id>/` with `inputs/`, `out/`, `job.sbatch` and `slurm_<jobid>.log`.
+`run_id` is `<YYYYMMDD>_<HHMMSS>_<tool>[_<label>]`; use `--label` (letters, digits, `.`, `_`, `-`).
+
+## Rules you must follow (they exist because each one already caused a failure)
+1. **Dry run first, always.** Show the person the rendered script, the GPU/time requested and the queue
+   (`plain_api.py queue`), and wait for an explicit go-ahead for EACH submission. Approval of one run is not approval of the next.
+2. **Nothing heavy on the login node.** Installs, designs, MSAs, anything lasting minutes goes through `sbatch`/`srun`.
+   Only light commands (`ls`, `cat`, `squeue`, `sacct`, editing a small JSON) run directly over ssh.
+3. **Describe before you touch the cluster**, and say whether a command is local or remote. Read-only checks
+   (`plain_api.py ...`, `launch.py status|logs|doctor`) need no confirmation.
+4. **Shared GPU partition.** `dhvi-gpu` is small and shared by the whole institute. Check `queue` first. Default to one GPU job
+   at a time; ask before having more than 2 GPU jobs in flight or requesting more than about 12 GPU-hours in total.
+   Never use `--partition`/`--gres` overrides to dodge a queue without telling the person.
+5. **Never write into, chmod, move or delete anything you did not create.** The tool installs under other people's directories
+   are read/execute only for you. If `health` says a tool is `blocked` or `missing`, report it to the person; do not "fix" it
+   by copying, patching or changing permissions in someone else's space. Installs are the owner's job.
+6. **Check space before creating or downloading.** `plain_api.py outputs <run_id>` shows sizes; `fetch` refuses over its limit.
+   Measure subdirectories only: a `du` over a whole group directory once dropped the ssh connection.
+7. **A smoke test or a retry gets an EMPTY output directory.** A populated one makes some tools (BindCraft) print "target reached"
+   and exit 0 without doing anything. Exit code 0 is never proof: confirm that an artifact exists (a `.cif`/`.pdb`, a CSV with rows).
+8. **Never send sequences or structures to a public service.** Do not add `--use_msa_server` to boltz, and do not paste
+   unpublished sequences into web tools. The person's designs may be unpublished.
+9. **Sequences come from UniProt REST** (`https://rest.uniprot.org/uniprotkb/<ACC>.fasta`, `.json` for domains), never from
+   memory. Verify total length and domain boundaries before using one as a target. Residue numbers in hotspots and contigs
+   refer to the ORIGINAL numbering of the input structure.
+10. **Secrets.** Never print, copy, upload or commit a private key, token or password. You may show a `.pub` key. Do not put
+    e-mail addresses or keys into `lab_profile.json` or any file that will be shared.
+11. **Windows.** Use PowerShell, or set `MSYS_NO_PATHCONV=1` in Git Bash: otherwise Git Bash rewrites arguments that start
+    with `/` (a cluster path becomes `C:/Program Files/Git/...`). File names given to `-p` must have no spaces or shell
+    metacharacters (uploads refuse them). Scripts piped to the cluster must be sent as UTF-8 bytes with LF endings (the code
+    already does this; keep it that way in anything new you write).
+12. **Tests of "does this flag parse" must never reach ssh or sbatch.** Use `--help`, a dry run, or the unit tests.
+13. **Loops and monitors are read-only** unless the person explicitly authorised actions in that loop. A loop may poll, collect,
+    summarise and notify; it must not submit, cancel or change jobs on its own.
+14. **Report honestly.** Say what was verified and what is a guess. If a run failed, say so and show the log tail. Do not
+    describe a preprint tool or an untested route as validated.
+
+## Tool snapshot (2026-11-11)
+Wired adapters:
+- backbone/design: `rfd1`, `rfd3`, `rfd4`, `rfd4_search`, `bindcraft`, `bindcraft2`, `mosaic`, `colabdesign`, `boltzgen`, `rfdesign`
+- sequence: `mpnn` (CPU; `soluble=true` for soluble weights)
+- structure prediction: `af3`, `alphafast` (AF3 weights, faster with cached MSA), `esmfold2` (MSA-free screen), `boltz`, `colabfold`, `rfaa`
+- scoring/analysis: `pyrosetta`, `rfd4_evaluate`, `protonpotts` (scoring only, preprint), `novelty` (approximation, not installed)
+- optimize: `evopro`, `raygun`, and the `optimize_mpnn` driver (`launch.py optimize`, no live round has been run yet)
+- CPU utilities: `mmseqs2`, `cdhit`, `seqkit` (run `launch.py setup-bin` once to copy them into your own `plain_bin/`)
+Registered but not wired: `abstab`, `foldx`. `launch.py tools -v` prints every parameter.
+
+Known access limits at the time of writing: tools whose venv Python lives in the owner's private home directory
+(boltz, boltzgen, mosaic, rfd4*, protonpotts, novelty, bindcraft2) may report `blocked` for you until the owner opens that
+directory. Others (rfd1, rfd3, mpnn, af3, alphafast, esmfold2, bindcraft, colabdesign) were readable by other group members.
+`health` is the only authority; do not assume.
+
+Things that bite (details in the registry notes):
+- `esmfold2` needs two pins (model revision and ESMC path) already set in the profile; it runs offline on purpose. Never remove them.
+- `boltz` does not take the AF3 JSON that `make-inputs` produces; it has its own YAML/FASTA input.
+- `mosaic` and `colabdesign` are libraries: the adapter runs a Python script that you write, with `$OUT` exported.
+- `bindcraft`/`bindcraft2` change into the owner's install directory; give absolute paths in settings files.
+- `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast.
+- High alanine content in ProteinMPNN output was a known failure mode in the lab's earlier work: look at the Ala fraction.
+- AF3 and AlphaFast need `no_msa=true` only when the input JSONs already carry MSA fields (see `make-inputs --empty-msa-all`).
+  AF3 is not an experiment, and a single confidence number (ipTM) must not be the only selection criterion.
+
+## Standard workflow for a new design problem
+1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
+   from the PDB or a prediction; trim to the domain; record both in `projects/<name>/`.
+2. `python launch.py recommend binder` (or `motif_scaffold`, `redesign`, `screening`, `complex_validation`, `monomer`).
+3. `python launch.py run <tool> -p ...` as a dry run; read the script with the person; adjust.
+4. `python plain_api.py queue`, then submit with `--submit` after the go-ahead. Record the run id in `projects/<name>/LOG.md`.
+5. Follow with `plain_api.py runs`, `log <run_id>`, `outputs <run_id>`.
+6. `fetch` only what is needed (`--only "*.csv"`), parse locally, validate with an independent predictor, and write the result
+   and your reading of it in `LOG.md` so the next session can resume.
+
+## Tests and checks (no cluster)
+`python -m unittest discover -s tests/unit -v` (the `ui` tests skip if FastAPI is not installed);
+`python -m unittest optimization.tests.test_optimization`;
+`python -m py_compile launch.py plain_api.py plain/*.py`. After you edit anything in `plain/`, the golden sbatch snapshots in
+`tests/snapshots/` fail on any unintended change; update them only for an intended change and review the diff like code.
