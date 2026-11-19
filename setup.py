@@ -237,7 +237,7 @@ def step3_ssh(netid, host):
                 if confirm("  Keep going with %s in your profile anyway?" % expanded, False):
                     return key
             say()
-            say("  Install the key you chose, then. The line to run is below.")
+            say("  Register the key you chose, then. The page and the key are below.")
         else:
             why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no answer"]
             say("  Not yet: %s" % why[0])
@@ -248,23 +248,42 @@ def step3_ssh(netid, host):
             stop("ssh still does not work with the key you chose. Ask someone in the lab to look at "
                  "it with you.")
         say()
-        say("Your public key has to be added to your account on the cluster, and only you can do that:")
-        say("it needs your Duke password and a Duo approval, which this script must not handle.")
+        say("Your PUBLIC key has to be registered with your DUKE ACCOUNT, on a web page.")
+        say("Not on the cluster: its sshd asks a Duke directory service for your keys")
+        say("(AuthorizedKeysCommand -> ldap-authkey.sh -> idms-authdir.oit.duke.edu), and the two")
+        say("file paths it would otherwise read are /var/lib/ssh/<netid>/ and /<netid>/.ssh/, which")
+        say("no ordinary user can create. So appending to ~/.ssh/authorized_keys does nothing here.")
         say()
-        say("Open a NORMAL terminal window (not this one) and run this one line:")
+        say("Only you can do this: it needs your NetID password and a Duo approval, which this")
+        say("script must not handle.")
         say()
-        if WINDOWS:
-            say('  type %s | ssh %s@%s "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> '
-                '~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"'
-                % (str(expanded) + ".pub", netid, host))
+        say("  1. Open  https://idms-web-selfservice.oit.duke.edu/advanced  and sign in.")
+        say("  2. Find 'Manage Your Public SSH Keys', then 'See More about SSH keys'.")
+        say("  3. Paste the line below into the new-key box and click 'Add Key'.")
+        say()
+        pub = Path(str(expanded) + ".pub")
+        if pub.exists():
+            text = pub.read_text(encoding="utf-8").strip()
+            say("  %s" % text)
             say()
-            say("  (PowerShell or Command Prompt. It asks for your Duke password, then Duo.)")
+            fp = fingerprint(pub)
+            if fp:
+                say("  Its fingerprint, to recognise it on the page later: %s" % fp)
+            # A convenience, not a step: this is the one moment the clipboard is certainly wanted.
+            copier = "clip" if WINDOWS else ("pbcopy" if sys.platform == "darwin" else "")
+            if copier and shutil.which(copier):
+                try:
+                    subprocess.run([copier], input=text.encode("utf-8"), check=True)
+                    say("  Copied to your clipboard, so you can paste it straight into the page.")
+                except (OSError, subprocess.SubprocessError):
+                    pass
         else:
-            say("  ssh-copy-id -i %s.pub %s@%s" % (expanded, netid, host))
-            say()
-            say("  (It asks for your Duke password, then Duo.)")
+            say("  (the public half should be at %s.pub, and it is not there)" % expanded)
         say()
-        ask("Press Enter here when that finished", " ")
+        say("The page may take a moment to reach the cluster, so if the next test still fails,")
+        say("wait a little and let it try again.")
+        say()
+        ask("Press Enter here when the key is added", " ")
 
 
 def step4_look(netid, key, host):

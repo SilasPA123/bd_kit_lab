@@ -49,9 +49,12 @@ is not set up for the cluster yet, and offers to do that too. Say yes. The setup
 3. it makes key-based ssh work. When it asks which private key to use, **press Enter**: the default is the usual
    place, `~/.ssh/id_ed25519`, and if there is no key there it offers to create one. A key belongs to one computer,
    so do not copy the private half from another machine; your cluster account can hold any number of public keys.
-   If your key is not on the cluster yet, it prints one line for you to run in another window, because that step
-   needs your Duke password and a Duo approval and no script should handle those. It also checks which key the
-   server actually accepted, because `ssh -i` offers your other keys as well;
+   If your key is not registered yet, it prints the public half and tells you where to paste it: Duke's account
+   self-service page, <https://idms-web-selfservice.oit.duke.edu/advanced>, under "Manage Your Public SSH Keys".
+   That is the only place that counts; the DCC does not read `~/.ssh/authorized_keys`, it asks a Duke directory
+   service for your keys. Only you can do it, because it needs your NetID password and a Duo approval, and no
+   script should handle those. The step also checks which key the server actually accepted, because `ssh -i`
+   offers your other keys as well;
 4. it looks at what you can write to on the cluster, read-only, and lets you choose where your runs will live;
 5. it writes your profile, `cluster_profile.json`, on this computer;
 6. it creates your directories on the cluster, after showing you exactly which ones;

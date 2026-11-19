@@ -61,10 +61,14 @@ If the kit was downloaded with the bootstrap prompt, SSH already works: run the 
    call fails under BatchMode. Let the person choose and explain the trade-off in two sentences.
 2. Test: `ssh -o BatchMode=yes -o ConnectTimeout=15 <netid>@dcc-login.oit.duke.edu "echo ok; hostname"`.
    - `ok`: go to Phase 3.
-   - `Permission denied`: the public key is not on the cluster yet. The person must install it themselves, because the first login
-     needs their password and a Duo prompt. Give them this to run in their own terminal (PowerShell):
-     `type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <netid>@dcc-login.oit.duke.edu "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
-     (macOS/Linux: `ssh-copy-id -i ~/.ssh/id_ed25519.pub <netid>@dcc-login.oit.duke.edu`). Then repeat the test.
+   - `Permission denied`: the public key is not registered yet. It does NOT go in `~/.ssh/authorized_keys` on the cluster:
+     the DCC's sshd uses `AuthorizedKeysCommand /usr/local/bin/ldap-authkey.sh`, which reads the `sshPublicKey` attribute from
+     `idms-authdir.oit.duke.edu`, and the two paths its `AuthorizedKeysFile` names (`/var/lib/ssh/<netid>/authorized_keys` and
+     `/<netid>/.ssh/authorized_keys`) cannot be created by an ordinary user. Appending to the home file is a no-op there.
+     Tell the person to register it themselves, because it needs their NetID password and a Duo prompt: open
+     <https://idms-web-selfservice.oit.duke.edu/advanced>, find "Manage Your Public SSH Keys", then "See More about SSH keys",
+     paste the contents of `~/.ssh/id_ed25519.pub` into the new-key box and click "Add Key". Print the public key for them to
+     copy. Then repeat the test; it can take a moment to propagate.
    - Timeout: ask about VPN or network, do not retry in a loop.
 3. Optional but recommended: add a `Host dcc-login.oit.duke.edu` block with `User <netid>` and `IdentityFile` to `~/.ssh/config`
    (show the block, ask, then write it).

@@ -161,5 +161,45 @@ class PythonBootstrapTests(unittest.TestCase):
         self.assertIn("python3-venv", self.sh)
         self.assertIn("import ensurepip", (ROOT / "setup.py").read_text(encoding="utf-8"))
 
+
+class KeyRegistrationTests(unittest.TestCase):
+    """Where a public key has to go on the DCC, which is not where every other cluster puts it.
+
+    The wizard told people to append the key to ~/.ssh/authorized_keys, and that is a no-op on this
+    cluster. Read from a login node on 2026-11-19: sshd has
+    `AuthorizedKeysCommand /usr/local/bin/ldap-authkey.sh`, whose own header says it reads the
+    sshPublicKey attribute from idms-authdir.oit.duke.edu, and `AuthorizedKeysFile` names only
+    /var/lib/ssh/%u/authorized_keys and /%u/.ssh/authorized_keys. Neither exists, and neither can be
+    created without root, so the home file cannot be the route for anyone. The instruction only
+    looked right because the author's key was already in the directory service.
+
+    The registration surface is Duke's account self-service page. These assertions exist so the old
+    instruction cannot come back by someone copying it from another cluster's notes.
+    """
+
+    PORTAL = "https://idms-web-selfservice.oit.duke.edu/advanced"
+    FILES = ("setup.py", "START_HERE.md", "CLAUDE_SETUP_PROMPT.md")
+
+    def test_the_wizard_sends_the_person_to_the_duke_portal(self):
+        self.assertIn(self.PORTAL, SRC)
+        self.assertIn("Manage Your Public SSH Keys", SRC)
+
+    def test_nothing_tells_anyone_to_append_to_authorized_keys(self):
+        """The file may be NAMED, to say it is not the route. It may not be written to."""
+        for name in self.FILES:
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for bad in ("ssh-copy-id", ">> ~/.ssh/authorized_keys"):
+                self.assertNotIn(bad, text, name + " still teaches the route that does nothing")
+
+    def test_the_two_documents_agree_with_the_wizard(self):
+        for name in ("START_HERE.md", "CLAUDE_SETUP_PROMPT.md"):
+            self.assertIn(self.PORTAL, (ROOT / name).read_text(encoding="utf-8"), name)
+
+    def test_it_shows_the_key_instead_of_asking_the_person_to_find_it(self):
+        """A page needs the text pasted into it, so the text has to be on screen."""
+        self.assertIn('.pub', SRC)
+        self.assertIn("read_text", SRC)
+        self.assertIn("fingerprint(pub)", SRC)
+
 if __name__ == "__main__":
     unittest.main()
