@@ -235,6 +235,7 @@ var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines:
          fetchedAt: 0, open: null, view: "runs",
          schema: null, newTool: null, values: {}, run: {label: "", cpu: "false"}, slurm: {},
          adv: false, problems: [], preview: null, plan: null, planning: false, voided: false,
+         sent: null, sending: false, confirmText: "",
          struct: null, viewer: null, hot: [], vchain: "", molLoad: null,
          pick: "hot", range: null, vlen: "60-80"};
 var $ = function (id) { return document.getElementById(id); };
@@ -558,9 +559,47 @@ function planHTML(p) {
           esc(t) + " " + v.idle + "/" + v.total + '</span>';
       }).join("") + '</div></dd>' : "") +
     '<dt>Plan token</dt><dd class="mono dim">' + esc(String(p.plan_token).slice(0, 16)) + '...</dd></dl>' +
-    scriptCardHTML(p, "The script this plan describes") +
-    '<p class="note" style="margin:12px 0 0">Sending a run is step 4 and is not built yet, so there is no ' +
-    'submit button. This page has no route that can write on the cluster.</p>';
+    scriptCardHTML(p, "The script this plan describes") + submitHTML(p);
+}
+function submitHTML(p) {
+  if (S.sent) {
+    return '<div class="verdict go" style="margin:14px 0 0"><b>' +
+      esc(S.sent.submitted ? "Queued as job " + S.sent.job_id : "Already queued as job " + S.sent.job_id) +
+      '</b><span>' + esc(S.sent.run_id) + '. Follow it on the Runs tab; the log appears once it starts.</span></div>';
+  }
+  if (!p.can_submit) {
+    return '<p class="note" style="margin:12px 0 0">This console was started read-only, so it has no way to ' +
+      'send a job. Copy the script above, or restart it without --read-only.</p>';
+  }
+  if (!p.ok) {
+    return '<p class="note" style="margin:12px 0 0">A check failed, so this cannot be sent. Fix what it reported ' +
+      'and check the cluster again.</p>';
+  }
+  var why = p.checks.filter(function (c) { return c.confirm; });
+  if (!why.length) {
+    return '<div class="actions"><button class="btn go" id="nsend"' + (S.sending ? " disabled" : "") + '>' +
+      (S.sending ? "Sending..." : "Send this job") + '</button>' +
+      '<span class="dim">Uploads the inputs, writes job.sbatch and runs sbatch.</span></div>';
+  }
+  // A typed confirmation, not a second button: the reasons are things that affect other people on a
+  // shared partition, and a button next to a button is clicked without being read.
+  var want = p.tool;
+  return '<div class="verdict ask" style="margin:14px 0 0"><b>Confirm before sending</b><span>' +
+    esc(why.map(function (c) { return c.label.toLowerCase() + ": " + c.message; }).join("; ")) + '</span></div>' +
+    '<div class="actions"><label class="dim" for="nconfirm">Type <b class="mono">' + esc(want) +
+    '</b> to confirm</label><input type="text" id="nconfirm" class="mono" autocomplete="off" ' +
+    'style="border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:5px 10px;width:12ch" ' +
+    'value="' + esc(S.confirmText || "") + '">' +
+    '<button class="btn go" id="nsend"' + ((S.confirmText === want && !S.sending) ? "" : " disabled") + '>' +
+    (S.sending ? "Sending..." : "Send this job") + '</button></div>';
+}
+function doSubmit() {
+  if (!S.plan || S.sending) return;
+  S.sending = true; renderPreview();
+  call("/api/runs", {method: "POST", body: {plan_token: S.plan.plan_token, confirm: "true"}})
+    .then(function (j) { S.sent = j; showError(null); loadRuns(true); })
+    .catch(showError)
+    .then(function () { S.sending = false; renderPreview(); });
 }
 function renderPreview() {
   var box = $("nprev"), j = S.preview, p = S.plan;
@@ -588,7 +627,7 @@ function doPreview() {
     .then(function (j) {
       S.problems = j.problems || [];
       S.preview = j.ok ? j : null;
-      S.plan = null; S.voided = false;
+      S.plan = null; S.voided = false; S.sent = null; S.confirmText = "";
       showError(null); renderForm(); renderPreview();
     }).catch(showError);
 }
@@ -599,7 +638,7 @@ function doPlan() {
     .then(function (j) {
       S.problems = j.problems || [];
       S.plan = j.checks ? j : null;
-      S.preview = null; S.voided = false;
+      S.preview = null; S.voided = false; S.sent = null; S.confirmText = "";
       showError(null);
     }).catch(function (e) {
       // A plan needs the cluster, so being unable to reach it is a normal outcome here, not a bug.
@@ -609,7 +648,7 @@ function doPlan() {
 function pickTool(e) {
   var b = e.target.closest("[data-newtool]"); if (!b) return;
   S.newTool = b.dataset.newtool; S.values = {}; S.problems = []; S.preview = null; S.adv = false;
-  S.hot = []; S.vchain = ""; S.plan = null; S.voided = false;
+  S.hot = []; S.vchain = ""; S.plan = null; S.voided = false; S.sent = null; S.confirmText = "";
   renderPick(); renderForm(); renderViewer(); renderPreview();
 }
 
@@ -875,7 +914,7 @@ function onFormChange(e) {
   // Any change to any field voids the plan and its token: a plan describes one exact script, and
   // submitting a different one under a reviewed token is the single thing the write path must not do.
   if (S.plan && el.dataset && (el.dataset.p || el.dataset.r || el.dataset.s)) {
-    S.plan = null; S.voided = true; renderPreview();
+    S.plan = null; S.voided = true; S.sent = null; S.confirmText = ""; renderPreview();
   }
   if (el.dataset && el.dataset.p) {
     S.values[el.dataset.p] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
@@ -934,7 +973,16 @@ $("nprev").onclick = function (e) {
     navigator.clipboard.writeText(src.script).then(function () { e.target.textContent = "Copied"; },
                                                    function () { e.target.textContent = "Copy failed"; });
   }
+  if (e.target.id === "nsend") doSubmit();
 };
+$("nprev").addEventListener("input", function (e) {
+  if (e.target.id !== "nconfirm") return;
+  S.confirmText = e.target.value.trim();
+  // Enable the button in place instead of redrawing: a redraw would take the focus out of the field
+  // on every keystroke.
+  var b = $("nsend");
+  if (b) b.disabled = !(S.plan && S.confirmText === S.plan.tool);
+});
 $("refresh").onclick = function () { loadRuns(true); };
 $("q").oninput = function (e) { S.q = e.target.value; renderRuns(); };
 $("days").onchange = function (e) { S.days = +e.target.value; loadRuns(false); };

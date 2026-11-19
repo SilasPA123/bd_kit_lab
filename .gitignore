@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 cluster_profile.json
+audit.log
 .last_run.json
 outputs/
 runs/

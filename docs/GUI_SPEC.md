@@ -238,6 +238,34 @@ hint naming the idle types, editing a field discarding the plan); and two real r
 CPU (`mpnn`, which found 76 past runs and a median of 0.01 h) and one GPU (`rfd1` with a local input listed as a
 284.4 KB upload, 4 of 4 a6000 idle, which matched `sinfo` run by hand).
 
+## Sending a plan (built 2026-11-18, step 4)
+
+`POST /api/runs` takes a `plan_token` and a confirmation, and nothing else that matters. The tool, the parameters and
+the run id come from the plan the server stored when it showed it, so what is sent is the version that was reviewed,
+not a parameter set the page re-assembled afterwards. The script is then re-rendered from those stored parameters and
+compared with the token, which catches an adapter or a profile that changed in between.
+
+Reading and writing are different objects, deliberately. The page reads through `ReadOnlyTransport`, which refuses
+`mkdir`, `cat >`, `scp` and `sbatch`, every one of which a submit needs; writing goes through a `Writer`
+(`SshWriter`, or `FakeWriter` in tests, so no test can reach ssh). `ui/server.py --read-only` simply does not build
+one, and that server answers the submit route with 403 instead of being a different program.
+
+What a submit refuses, each with its own status code: a token this server does not know (409, plans live in memory on
+purpose, since a plan describes the cluster as it was a moment ago); a plan whose script no longer renders the same
+(409); a plan that had a failing check (409); a plan needing confirmation without one (428); and a token already
+submitted, which returns the first job id rather than queueing a second job, because that is what a double click
+looks like. Every submit appends two JSON lines to a local, git-ignored `audit.log`, one before and one after, so an
+attempt that died between `sbatch` and the reply is still visible.
+
+The page asks for a typed confirmation, the tool's own name, when the plan has anything flagged `confirm`, and a
+plain button otherwise. Typing in that field enables the button in place rather than redrawing, because a redraw
+would take the focus out of the field on every keystroke.
+
+Verified: 165 unit tests with no cluster, including the refusals above and a server-level plan-then-submit; and the
+whole flow driven in the browser against `FakeWriter` (the typed gate rejecting `rfd`, accepting `rfd1`, the job id
+coming back, the panel showing it). **Not verified: a single real submission.** The next step is one `mpnn` job on
+CPU, into an empty output directory, and that needs the user's go-ahead.
+
 ## Launching it
 
 The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
@@ -263,7 +291,8 @@ short GPU job into an empty output directory.
    message, not a crash, and so does a profile missing a key. 2b added the structure viewer above.
 3. **Built, 2026-11-18.** `plain/plan.py`, `POST /api/runs/plan`, `launch.py plan`, and the review panel. See
    "The preflight" below.
-4. Submit with the token, the audit log and the guardrails. Validate with `mpnn` on CPU first.
+4. **Built, 2026-11-18, not yet validated live.** `plain/submit.py`, `POST /api/runs`, the submit panel. See
+   "Sending a plan" below. The last rung of the ladder, one real `mpnn` job on CPU, has NOT been run.
 5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
    so test it on a second machine or a fresh user account, not on a machine already set up.
 6. Outputs: selective fetch with the size check, the metrics parser, the viewer.

@@ -1,9 +1,13 @@
-"""Local web server for the plain toolbox. READ-ONLY: it can show a job, it cannot send one.
+"""Local web server for the plain toolbox.
 
-Steps 1 and 2 of docs/GUI_SPEC.md: the run list, the per-user tool access, the typed parameter
-schema, and `/api/preview`, which validates a parameter set and renders the exact sbatch script
-WITHOUT creating a run directory, uploading anything or submitting. There is still no route that
-writes on the cluster; `plan` with its preconditions and token, and `submit`, are step 3.
+Steps 1 to 4 of docs/GUI_SPEC.md: the run list, the per-user tool access, the typed parameter schema,
+`/api/preview` (renders the exact sbatch without creating, uploading or submitting anything),
+`/api/structure`, `/api/runs/plan` (that plus the preconditions that need the cluster), and
+`POST /api/runs`, which sends a plan that was already shown and is the ONLY route that writes.
+
+Reading and writing use different objects. Everything the page reads goes through a
+`ReadOnlyTransport`, which refuses every write verb; submitting goes through a separate `Writer`, and
+`--read-only` simply does not create one, so that server cannot submit at all.
 
     ui/.venv/Scripts/python ui/server.py            # Windows;  ui/.venv/bin/python on Linux or macOS
     python ui/server.py --port 8765 --no-browser
@@ -29,12 +33,15 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import api, core, plan as planning, schema, structure, validate   # noqa: E402
+from plain import api, core, plan as planning, schema, structure, submit as submitting, validate  # noqa: E402
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
-_STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "squeue_failed": 502}
+_STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "squeue_failed": 502,
+           "no_such_plan": 409, "plan_changed": 409, "plan_failed_checks": 409,
+           "confirmation_required": 428, "read_only": 403,
+           "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502}
 
 
 def _refusal(exc, tool):
@@ -84,9 +91,12 @@ class TtlCache(object):
             self._data.clear()
 
 
-def create_app(prof, transport, token, ttl=30):
+def create_app(prof, transport, token, ttl=30, writer=None):
+    """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
+    and without one this server has no way to submit: the route is still there, and it refuses."""
     app = FastAPI(title="plain", docs_url=None, redoc_url=None, openapi_url=None)
     cache = TtlCache(ttl)
+    plans = submitting.PlanStore()
 
     def host_ok(value):
         return urlparse("//" + value).hostname in ("127.0.0.1", "localhost", "::1")
@@ -149,7 +159,7 @@ def create_app(prof, transport, token, ttl=30):
     @app.get("/api/me")
     def me():
         return {"user": prof["ssh"]["user"], "host": prof["ssh"]["host"], "partition": prof["slurm"]["partition"],
-                "runs_dir": prof["runs"]["base_dir"], "read_only": True}
+                "runs_dir": prof["runs"]["base_dir"], "read_only": writer is None}
 
     @app.get("/api/tools")
     def tools():
@@ -224,7 +234,24 @@ def create_app(prof, transport, token, ttl=30):
                               health=health, runs=runs)
         except (SystemExit, KeyError) as exc:
             return {"ok": False, "problems": problems + [_refusal(exc, tool)]}
-        return dict(p, problems=problems, submitted=False)
+        plans.remember(p, params, overrides)
+        return dict(p, problems=problems, submitted=False, can_submit=writer is not None)
+
+    @app.post("/api/runs")
+    async def create_run(request: Request):
+        """Send a plan that was already shown. The only route in this kit that writes.
+
+        It takes a `plan_token` and nothing else that matters: the tool, the parameters and the run id
+        all come from the stored plan, which is the version that was reviewed. The script is then
+        re-rendered from those and compared with the token, so an adapter or profile that changed in
+        between is caught as well.
+        """
+        if writer is None:
+            raise submitting.SubmitError("read_only", "this console was started read-only",
+                                         "restart it without --read-only to be able to submit")
+        body = await request.json()
+        return submitting.submit(str(body.get("plan_token") or ""), plans, prof, writer,
+                                 confirm=str(body.get("confirm", "")).lower() == "true")
 
     @app.get("/api/structure")
     def structure_of(path: str):
@@ -278,13 +305,19 @@ def main():
     ap.add_argument("--profile", help="profile JSON (default: cluster_profile.json)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--read-only", action="store_true",
+                    help="serve without the ability to submit at all (no writer is created)")
     a = ap.parse_args()
     import uvicorn
     prof = core.load_profile(a.profile)
     token = secrets.token_urlsafe(24)
-    app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token)
+    # Reading and writing use different objects on purpose: everything the page reads goes through a
+    # transport that refuses every write verb, and the one route that writes cannot borrow it.
+    writer = None if a.read_only else submitting.SshWriter(prof)
+    app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token, writer=writer)
     url = "http://127.0.0.1:%d/" % a.port
-    print("plain UI (read-only) for %s@%s\n%s" % (prof["ssh"]["user"], prof["ssh"]["host"], url))
+    print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
+                                        prof["ssh"]["user"], prof["ssh"]["host"], url))
     if not a.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")

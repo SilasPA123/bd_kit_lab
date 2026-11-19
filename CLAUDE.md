@@ -31,6 +31,10 @@ the login node.
 - `plain/plan.py`        the preflight: renders the script and answers the questions that need the cluster (access,
                          inputs, space, own GPU jobs, idle GPUs of the type asked for, reserved GPU-hours) in ONE
                          read-only ssh call, and returns a `plan_token`, the sha256 of that exact script
+- `plain/submit.py`      the ONLY code here that writes on the cluster. Sends a stored plan by its token, through a
+                         `Writer` (never a Transport, since the read-only one refuses every verb a submit needs).
+                         Refuses an unknown token, a changed script, a failed check, a missing confirmation, and a
+                         second send of the same token. Appends to a local `audit.log`
 - `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
@@ -160,4 +164,8 @@ follows and that must not be relaxed:
   name is dropped from the output with exit code 0. Both produce a confident wrong answer.
 
 The `plan_token` is the sha256 of the rendered script, and the script contains the run id, so a token is only valid for
-the run id it was issued with. Any change to any field voids it in the page; submit (step 4) re-renders and compares.
+the run id it was issued with. Any change to any field voids it in the page, and `POST /api/runs` re-renders from the
+STORED parameters and compares before sending, so what goes to the cluster is the version that was reviewed. The
+console can only submit if it was given a `Writer`; `ui/server.py --read-only` does not build one and that route then
+answers 403. **Nothing has ever been submitted through this path yet**: the unit tests use `FakeWriter`, and the first
+real job (one `mpnn` on CPU, empty output directory) still needs to be run.

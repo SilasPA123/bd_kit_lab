@@ -88,9 +88,17 @@ class ServerTests(unittest.TestCase):
         for bad in ("/vendor/README.md", "/vendor/..%2Findex.html", "/vendor/../server.py"):
             self.assertEqual(self.c.get(bad).status_code, 404, bad)
 
-    def test_there_is_no_write_route(self):
-        for path in ("/api/runs", "/api/submit", "/api/cancel"):
-            self.assertIn(self.c.post(path, headers=self.h).status_code, (404, 405))
+    def test_a_server_without_a_writer_cannot_submit(self):
+        """This app is built with writer=None, so the submit route exists and refuses. That is a
+        stronger claim than the route being absent: the refusal is what a --read-only console does."""
+        r = self.c.post("/api/runs", headers=self.h, json={"plan_token": "x", "confirm": "true"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json()["code"], "read_only")
+        self.assertTrue(self.c.get("/api/me", headers=self.h).json()["read_only"])
+
+    def test_no_other_write_route_exists(self):
+        for path in ("/api/submit", "/api/cancel", "/api/fetch", "/api/runs/cancel"):
+            self.assertIn(self.c.post(path, headers=self.h, json={}).status_code, (404, 405), path)
 
 
 @unittest.skipIf(TestClient is None, "fastapi not installed")
@@ -300,9 +308,97 @@ class PlanRouteTests(unittest.TestCase):
                                                    "num_seqs": "64"})).json()["plan_token"]
         self.assertNotEqual(a, b)
 
-    def test_plan_is_the_only_new_route_and_it_does_not_submit(self):
-        for path in ("/api/runs", "/api/submit", "/api/cancel", "/api/runs/submit"):
-            self.assertIn(self.c.post(path, headers=self.h, json={}).status_code, (404, 405))
+    def test_a_plan_alone_submits_nothing(self):
+        j = self.post(self.body()).json()
+        self.assertFalse(j["submitted"])
+        self.assertFalse(j["can_submit"], "this app has no writer")
+        for cmd, _stdin in self.t.calls:
+            self.assertFalse(cmd.startswith("sbatch"), cmd)
+
+
+@unittest.skipIf(TestClient is None, "fastapi not installed")
+class SubmitRouteTests(unittest.TestCase):
+    """POST /api/runs: plan first, then send that plan. The writer is fake, so no test reaches ssh."""
+
+    def setUp(self):
+        import json
+        from plain import api as papi, submit as psub
+        from test_plan import NODES, SPACE
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        ok = "".join("OK|%s\n" % p for _t, _k, _kind, p in papi.profile_paths(prof))
+        self.t = FakeTransport({"p_info": SPACE + NODES + "P|/hpc/x/t.pdb|file|4096\n",
+                                "sacct": SACCT, "chk()": ok})
+        self.w = psub.FakeWriter()
+        app = server.create_app(prof, ReadOnlyTransport(self.t), TOKEN, writer=self.w)
+        self.c = TestClient(app, base_url="http://127.0.0.1:8765")
+        self.h = {"X-Plain-Token": TOKEN}
+
+    def plan(self, **kw):
+        body = dict({"tool": "mpnn", "params": {"pdb": "/hpc/x/t.pdb", "chains": "A"}}, **kw)
+        return self.c.post("/api/runs/plan", headers=self.h, json=body).json()
+
+    def send(self, **body):
+        return self.c.post("/api/runs", headers=self.h, json=body)
+
+    def test_plan_then_submit_sends_the_reviewed_script(self):
+        p = self.plan(label="demo")
+        self.assertTrue(p["can_submit"])
+        r = self.send(plan_token=p["plan_token"], confirm="true")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["job_id"], "123456")
+        self.assertEqual(self.w.calls[-1][2], p["script"])
+
+    def test_a_token_from_nowhere_is_refused(self):
+        r = self.send(plan_token="a" * 64, confirm="true")
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "no_such_plan"))
+        self.assertEqual(self.w.calls, [])
+
+    def test_submitting_with_no_token_at_all_is_refused(self):
+        self.plan()
+        r = self.send(confirm="true")
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.w.calls, [])
+
+    def test_a_stale_token_cannot_ride_a_newer_plan(self):
+        """Two plans of different parameter sets: the first token must not send the second script."""
+        a = self.plan(label="one")
+        b = self.plan(label="two", params={"pdb": "/hpc/x/t.pdb", "chains": "A", "num_seqs": "64"})
+        self.assertNotEqual(a["plan_token"], b["plan_token"])
+        self.send(plan_token=a["plan_token"], confirm="true")
+        self.assertEqual(self.w.calls[-1][2], a["script"])
+        self.assertNotIn("--num_seq_per_target 64", self.w.calls[-1][2])
+
+    def test_the_same_token_twice_does_not_queue_two_jobs(self):
+        p = self.plan()
+        first = self.send(plan_token=p["plan_token"], confirm="true").json()
+        again = self.send(plan_token=p["plan_token"], confirm="true").json()
+        self.assertEqual(again["job_id"], first["job_id"])
+        self.assertFalse(again["submitted"])
+        self.assertEqual(sum(1 for c in self.w.calls if c[0] == "send"), 1)
+
+    def test_a_plan_needing_confirmation_is_refused_without_the_flag(self):
+        from test_plan import NODES
+        self.t.responses["p_info"] = ("SPACE|10485760|/hpc/group\n" + NODES +
+                                      "P|/hpc/x/t.pdb|file|4096\n")          # low space: confirm required
+        p = self.plan()
+        self.assertTrue(p["confirm_required"])
+        r = self.send(plan_token=p["plan_token"])
+        self.assertEqual((r.status_code, r.json()["code"]), (428, "confirmation_required"))
+        self.assertEqual(self.w.calls, [])
+        self.assertEqual(self.send(plan_token=p["plan_token"], confirm="true").status_code, 200)
+
+    def test_the_submit_route_still_needs_the_session_token(self):
+        p = self.plan()
+        r = self.c.post("/api/runs", json={"plan_token": p["plan_token"], "confirm": "true"})
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.w.calls, [])
+
+    def test_a_cross_origin_submit_is_refused(self):
+        p = self.plan()
+        r = self.c.post("/api/runs", headers=dict(self.h, Origin="https://evil.example"),
+                        json={"plan_token": p["plan_token"], "confirm": "true"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.w.calls, [])
 
 
 if __name__ == "__main__":
