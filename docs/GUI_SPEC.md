@@ -308,11 +308,24 @@ calls sbatch, and fills the New run form from it, pointing file parameters at th
 files certainly still are, unlike this machine). A run without that file says so instead of reconstructing parameters
 out of the rendered shell lines, which would be guesswork in a form that looks authoritative.
 
-Verified: 209 unit tests with no cluster, including both refusals, a read-only console that can download but not
+Verified: 210 unit tests with no cluster, including both refusals, a read-only console that can download but not
 cancel, and the suite leaving the kit's `outputs/` untouched; then the four tabs driven in the browser against fake
-fixtures, where ticking two files downloaded them, the Results tab showed the parsed table with the histidine columns
-and the `input` row flagged, cancel armed and acted on job 101 through `FakeWriter`, and re-run filled the form with
-the stored parameters and `cpu` ticked. Not yet validated against the real cluster.
+fixtures.
+
+**Live, 2026-11-18.** Against the real profile: the outputs of run `20261118_214153_mpnn_uitest` listed (one file,
+784 B, kind `sequence`), downloaded into `outputs/<run_id>/seqs/`, and parsed by the Results tab into three rows,
+the input row flagged, 3 histidines in the native TNF chain A and **0 in both designs** (the kind of thing this tab
+exists to make visible at a glance). Re-run on that run correctly refused: it predates `plain.json`.
+
+Then one deliberate CPU job to exercise the rest: `mpnn`, 1000 sequences, partition `common` (never the shared GPU
+partition for a test), planned and submitted from the page as job 62113333, armed and cancelled from the drawer while
+RUNNING, after which the run list showed CANCELLED and the cancel button was gone. Re-run on that one, submitted by
+this code, filled the form from its `plain.json`: tool, all three parameters, label, `cpu` ticked, partition and time.
+
+**A defect the live cancel exposed.** `audit.log` recorded `"run_id": "plain_mpnn"`, which is the job's NAME, not a
+run id. The route knows the real run id, so `cancel()` now takes it and the queue row's name goes in `job_name`. The
+wrong label was in a durable record, which is where a mislabel is worst: by the time the log is the only evidence,
+nobody can tell it was ever wrong.
 
 **A stale promise, found by this step.** The New run tab still carried a note saying submitting "does not exist yet",
 two steps after it did, and the header still showed a `read-only` pill on a console that could submit. Both are now

@@ -247,15 +247,20 @@ def owned_job(prof, transport, job_id):
     return None
 
 
-def cancel(job_id, prof, transport, writer, log=None):
-    """scancel one of this user's queued or running jobs, after proving it is theirs."""
+def cancel(job_id, prof, transport, writer, log=None, run_id=None):
+    """scancel one of this user's queued or running jobs, after proving it is theirs.
+
+    `run_id` is passed in rather than taken from the queue row: a job's NAME is `plain_<tool>`, which
+    is not a run id, and the first version wrote that name into the audit log under `run_id`.
+    """
     job = owned_job(prof, transport, job_id)
     if not job:
         raise SubmitError("not_cancellable", "job %s is not one of your queued or running jobs" % job_id,
                           "it may have finished already, or it belongs to someone else")
     out = writer.cancel(job_id)
-    audit(log or audit_path(prof), {"event": "cancelled", "job_id": str(job_id), "run_id": job["name"],
-                                    "user": prof["ssh"]["user"], "state_was": job["state"]})
+    audit(log or audit_path(prof), {"event": "cancelled", "job_id": str(job_id), "run_id": run_id,
+                                    "job_name": job["name"], "user": prof["ssh"]["user"],
+                                    "state_was": job["state"]})
     return {"ok": True, "job_id": str(job_id), "was": job["state"], "message": out or "cancelled"}
 
 

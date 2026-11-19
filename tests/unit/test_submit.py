@@ -202,10 +202,19 @@ class CancelTests(Base):
 
     def test_a_cancel_is_audited(self):
         t = self.queue("62110609|PENDING|plain_mpnn|common\n")
-        submit.cancel("62110609", PROF, t, self.w, log=str(self.log))
+        submit.cancel("62110609", PROF, t, self.w, log=str(self.log), run_id="20261118_120000_mpnn_x")
         line = json.loads(self.log.read_text(encoding="utf-8").splitlines()[-1])
         self.assertEqual((line["event"], line["job_id"], line["state_was"]),
                          ("cancelled", "62110609", "PENDING"))
+
+    def test_the_audited_run_id_is_the_run_id_and_not_the_job_name(self):
+        """A job's name is `plain_<tool>`. The first version wrote that under `run_id`, in a durable
+        record, which is the kind of mislabel nobody notices until the log is the only evidence."""
+        t = self.queue("62110609|PENDING|plain_mpnn|common\n")
+        submit.cancel("62110609", PROF, t, self.w, log=str(self.log), run_id="20261118_120000_mpnn_x")
+        line = json.loads(self.log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(line["run_id"], "20261118_120000_mpnn_x")
+        self.assertEqual(line["job_name"], "plain_mpnn")
 
 
 class RerunTests(Base):

@@ -354,7 +354,8 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
                                          "restart it without --read-only to be able to cancel")
         body = await request.json()
         api._run_dir(prof, run_id)                  # the run id must still be a valid one
-        res = submitting.cancel(str(body.get("job_id") or ""), prof, transport, writer, log=log_path)
+        res = submitting.cancel(str(body.get("job_id") or ""), prof, transport, writer, log=log_path,
+                                run_id=run_id)
         cache.clear()                               # the queue and the run list both just changed
         return res
 
