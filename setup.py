@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Set this computer up for the Duke DCC cluster. Standard library only, no Claude needed.
 
-Nine steps, in order: check the local tools, ask for your NetID, get key-based ssh working, look at
-what you can write to on the cluster, write your profile, create your directories, find out which
-tools you can actually use, copy the job scripts across, and (optional) run one tiny test job.
+Ten steps, in order: check the local tools, ask for your NetID, get key-based ssh working, look at
+what you can write to on the cluster, write your profile, create your directories, copy the job
+scripts across, copy the small CPU utilities into your own space, find out which tools you can
+actually use, and (optional) run one tiny test job.
 
     python setup.py
 
@@ -30,7 +31,7 @@ PROFILE = ROOT / "cluster_profile.json"
 NETID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 PATH_OK = re.compile(r"^/[A-Za-z0-9._/@+-]+$")
 WINDOWS = os.name == "nt"
-STEPS = 9
+STEPS = 10
 
 
 # ----------------------------------------------------------------- talking to the person
@@ -263,8 +264,36 @@ def step6_dirs(prof, netid, key, host):
     say("  Done.")
 
 
-def step7_health(prof):
-    step(7, "Which tools can YOU use")
+def step7_push():
+    step(7, "Copy the job scripts to your directory ON THE CLUSTER")
+    say("`launch.py push` copies this kit's scripts/ folder into your own PipelinePlain directory.")
+    say("It writes only inside your own space, and overwrites its own earlier copy.")
+    if not confirm("Push them?", True):
+        say("  Skipped. Tools that need those scripts will fail until you run `python launch.py push`.")
+        return
+    r = local([sys.executable, "launch.py", "push"], capture=False)
+    if r.returncode:
+        stop("push failed (see above)")
+
+
+def step8_bin():
+    step(8, "Copy the small CPU utilities into your own space")
+    say("mmseqs, cd-hit and seqkit live on the shared filesystem, owned by another account and with no")
+    say("execute bit, so nobody can run them where they are, and changing someone else's files is not")
+    say("an option. `launch.py setup-bin` copies them (about 30 MB) into your own plain_bin directory")
+    say("and makes the copies executable. It prints its plan first and writes nowhere else.")
+    if not confirm("Copy them?", True):
+        say("  Skipped. mmseqs2, cdhit and seqkit stay unusable until you run")
+        say("  `python launch.py setup-bin --yes`.")
+        return
+    r = local([sys.executable, "launch.py", "setup-bin", "--yes"], capture=False)
+    if r.returncode:
+        say("  That failed (see above). The other tools are unaffected; the three CPU utilities are not")
+        say("  usable until it works.")
+
+
+def step9_health(prof):
+    step(9, "Which tools can YOU use")
     say("Testing every path in your profile as your own account. Reading only, one connection.")
     sys.path.insert(0, str(ROOT))
     from plain import api
@@ -312,20 +341,8 @@ def step7_health(prof):
     return health
 
 
-def step8_push():
-    step(8, "Copy the job scripts to your directory ON THE CLUSTER")
-    say("`launch.py push` copies this kit's scripts/ folder into your own PipelinePlain directory.")
-    say("It writes only inside your own space, and overwrites its own earlier copy.")
-    if not confirm("Push them?", True):
-        say("  Skipped. Tools that need those scripts will fail until you run `python launch.py push`.")
-        return
-    r = local([sys.executable, "launch.py", "push"], capture=False)
-    if r.returncode:
-        stop("push failed (see above)")
-
-
-def step9_smoke(prof):
-    step(9, "One tiny test job (optional)")
+def step10_smoke(prof):
+    step(10, "One tiny test job (optional)")
     say("This submits a real job to the shared queue: seqkit counting the sequences in a 2 KB test")
     say("file, on a CPU node, a few seconds of work. It is the only way to know the whole chain")
     say("works end to end. You can say no and do it later.")
@@ -391,9 +408,13 @@ def main():
     workdir, scratch_dir = step4_look(netid, key, host)
     prof = step5_profile(netid, key, workdir, scratch_dir)
     step6_dirs(prof, netid, key, host)
-    step7_health(prof)
-    step8_push()
-    step9_smoke(prof)
+    step7_push()
+    step8_bin()
+    # Health comes after the two copying steps on purpose: it then reports the state the person is
+    # actually left in. Run before them it would list the CPU utilities as missing and immediately fix
+    # them, which reads like a fault.
+    step9_health(prof)
+    step10_smoke(prof)
     say()
     say("=" * 72)
     say("Done. This computer is set up.")

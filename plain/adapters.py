@@ -371,6 +371,14 @@ boltzgen.FILE_PARAMS = ["dir"]
 
 
 # ------------------------------------------------- CPU utilities from plain_bin
+#: tool -> the executable name its job actually runs, from runs.local_bin_dir. The shared originals are
+#: owned by someone else and have no execute bit, so `launch.py setup-bin` copies them into the user's own
+#: space and chmods the COPIES. That makes the copy, not the original, the thing that decides whether these
+#: tools work, which is why `api.profile_paths` checks it: health used to call seqkit `ok` from the readable
+#: original while a job died with "No such file or directory" on the copy.
+LOCAL_BIN_EXE = {"mmseqs2": "mmseqs", "cdhit": "cd-hit", "seqkit": "seqkit"}
+
+
 def _local_bin(p, t, out, prof, exe, tool):
     """CPU utility from plain_bin. `args` is free-form and may reference $IN and $OUT."""
     return "export OUT=%s\nexport IN=%s\nexport PATH=%s:$PATH\ncd %s\n%s %s\n" % (
@@ -379,15 +387,15 @@ def _local_bin(p, t, out, prof, exe, tool):
 
 
 def mmseqs2(p, t, out, prof):
-    return _local_bin(p, t, out, prof, "mmseqs", "mmseqs2")
+    return _local_bin(p, t, out, prof, LOCAL_BIN_EXE["mmseqs2"], "mmseqs2")
 
 
 def cdhit(p, t, out, prof):
-    return _local_bin(p, t, out, prof, "cd-hit", "cdhit")
+    return _local_bin(p, t, out, prof, LOCAL_BIN_EXE["cdhit"], "cdhit")
 
 
 def seqkit(p, t, out, prof):
-    return _local_bin(p, t, out, prof, "seqkit", "seqkit")
+    return _local_bin(p, t, out, prof, LOCAL_BIN_EXE["seqkit"], "seqkit")
 
 
 for _f in (mmseqs2, cdhit, seqkit):

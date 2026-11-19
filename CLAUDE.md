@@ -253,6 +253,12 @@ Two rules. **Never invent an action**: a tool with no ACCESS entry and no discov
 action for its status, which is still true, while a made-up install command sends someone to run a job that does
 not exist. **Never write a second version of it**: a test fails if the page starts producing advice of its own.
 
+A tool is judged by the file its job actually runs. For `mmseqs2`, `cdhit` and `seqkit` that is the COPY under
+`runs.local_bin_dir` which `setup-bin` makes, not the shared original: the original is readable (so it passed) but
+deliberately has no execute bit, and a live rehearsal on 2026-11-19 had `health` reporting `seqkit ok` while the job
+died with "No such file or directory". `adapters.LOCAL_BIN_EXE` is the one place that mapping lives, used by both the
+adapters and `api.profile_paths`, and the missing copy now reports `missing` with the `setup-bin` self-fix.
+
 One thing this exposed and that is now pinned: `health` keys its verdicts by path, and 13 paths in the real
 profile belong to two tools, so one `OK` can overwrite another tool's failure for the same path. That is safe only
 because the check kind comes from the profile KEY, not from the tool. `test_no_path_is_checked_two_different_ways`

@@ -9,7 +9,7 @@ import re
 import shlex
 
 from . import advice
-from .adapters import ADAPTERS
+from .adapters import ADAPTERS, LOCAL_BIN_EXE
 from .registry import REGISTRY
 
 RUN_ID_RE = re.compile(r"^\d{8}_\d{6}_[A-Za-z0-9][A-Za-z0-9._-]*$")   # core.new_run_id: <ts>_<tool>[_<label>]
@@ -69,6 +69,13 @@ def profile_paths(prof):
         val = prof.get(section, {}).get(key)
         if isinstance(val, str) and val.startswith("/"):
             items.append(("_user", key, "write", val))
+    # The CPU utilities run from the user's OWN copy under local_bin_dir, which `setup-bin` makes. The
+    # shared original being readable says nothing about whether the tool works, so check the copy.
+    bins = (prof.get("runs") or {}).get("local_bin_dir")
+    if isinstance(bins, str) and bins.startswith("/"):
+        for tool, exe in sorted(LOCAL_BIN_EXE.items()):
+            if tool in prof.get("tools", {}):
+                items.append((tool, "local_copy", "exec", "%s/%s" % (bins.rstrip("/"), exe)))
     return items
 
 

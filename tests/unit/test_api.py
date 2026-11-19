@@ -164,6 +164,22 @@ class HealthTests(unittest.TestCase):
         self.assertEqual([p["status"] for p in h["tools"]["pyrosetta"]["problems"]], ["UNSET"])
         self.assertIn("ask the lab", h["tools"]["pyrosetta"]["advice"]["action"])
 
+    def test_a_cpu_utility_is_judged_by_your_copy_not_by_the_shared_original(self):
+        """Found by a live rehearsal: health called seqkit `ok` from the readable shared original while
+        the job died with "No such file or directory" on <local_bin_dir>/seqkit. The original has no
+        execute bit on purpose, and `setup-bin` makes the copy, so the copy is what decides."""
+        prof = json.loads(json.dumps(PROF))
+        prof["tools"]["seqkit"] = {"install_path": "/lab/seqkit", "source_bin": "/lab/seqkit/seqkit"}
+        base = ["OK|/lab/ProteinMPNN", "OK|/g/spa/rfd4/.venv", "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
+                "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin",
+                "OK|/g/tester/PipelinePlain", "OK|/lab/seqkit", "OK|/lab/seqkit/seqkit"]
+        out = "\n".join(base + ["MISSING|/g/tester/bin/seqkit"])
+        h = api.health(prof, FakeTransport({"chk()": out}))
+        self.assertEqual(h["tools"]["seqkit"]["status"], "missing")
+        self.assertIn("setup-bin", h["tools"]["seqkit"]["advice"]["action"])
+        ok = "\n".join(base + ["OK|/g/tester/bin/seqkit"])
+        self.assertEqual(api.health(prof, FakeTransport({"chk()": ok}))["tools"]["seqkit"]["status"], "ok")
+
     def test_an_unset_key_sends_nothing_to_the_cluster(self):
         prof = json.loads(json.dumps(PROF))
         prof["tools"]["pyrosetta"] = {"env_path": ""}
