@@ -187,7 +187,16 @@ def step3_ssh(netid, host):
     step(3, "Key-based ssh to %s" % host)
     say("The toolbox never types a password: it uses an ssh key. This step makes sure yours works.")
     default_key = "~/.ssh/id_ed25519"
-    key = ask("Private key to use", default_key)
+    say()
+    say("If you do not know whether you have a key, press Enter and let this find out. The usual")
+    say("place is %s, which on this computer means" % default_key)
+    # normpath, or Windows shows C:\Users\you/.ssh/id_ed25519 and the reader doubts the path
+    say("  %s" % os.path.normpath(os.path.expanduser(default_key)))
+    say("and if there is nothing there, the next question offers to create one for you.")
+    say()
+    say("A key belongs to one computer. Do NOT copy the private half from another machine: your")
+    say("cluster account can hold any number of public keys, so a new computer gets a new key.")
+    key = ask("Private key to use (Enter for the usual place)", default_key)
     expanded = Path(os.path.expanduser(key))
     if not expanded.exists():
         say()

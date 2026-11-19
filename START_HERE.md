@@ -46,9 +46,12 @@ is not set up for the cluster yet, and offers to do that too. Say yes. The setup
 
 1. it checks Python, ssh and scp on this computer;
 2. it asks for your NetID;
-3. it makes key-based ssh work. If your key is not on the cluster yet, it prints one line for you to run in another
-   window, because that step needs your Duke password and a Duo approval and no script should handle those. It also
-   checks which key the server actually accepted, because `ssh -i` offers your other keys as well;
+3. it makes key-based ssh work. When it asks which private key to use, **press Enter**: the default is the usual
+   place, `~/.ssh/id_ed25519`, and if there is no key there it offers to create one. A key belongs to one computer,
+   so do not copy the private half from another machine; your cluster account can hold any number of public keys.
+   If your key is not on the cluster yet, it prints one line for you to run in another window, because that step
+   needs your Duke password and a Duo approval and no script should handle those. It also checks which key the
+   server actually accepted, because `ssh -i` offers your other keys as well;
 4. it looks at what you can write to on the cluster, read-only, and lets you choose where your runs will live;
 5. it writes your profile, `cluster_profile.json`, on this computer;
 6. it creates your directories on the cluster, after showing you exactly which ones;
