@@ -133,59 +133,17 @@ def ligands_from_json(json_path: Path) -> list[dict]:
 
 # ── ESMFold2 inference ────────────────────────────────────────────────────────
 
-def load_model(hf_cache_dir: str, revision: str | None = None, offline: bool = True,
-               esmc_path: str | None = None):
-    """Load ESMFold2 from the local cache.
-
-    revision/offline exist because biohub/ESMFold2's `main` moved to a config written by
-    transformers 5.16.0.dev0, which the installed 4.57.6 fork cannot parse
-    (DiffusionStructureHeadConfig got an unexpected keyword 'architectures'). An unpinned,
-    online from_pretrained() silently fetches that newer revision and then fails. Pin a
-    revision whose config.json says transformers_version 4.57.x and stay offline.
-    """
-    import torch
-    from transformers.models.esmfold2.modeling_esmfold2 import ESMFold2Model
-
-    os.environ.setdefault("HF_HOME", hf_cache_dir)
-    if offline:
-        # Belt and braces only. huggingface_hub reads HF_HUB_OFFLINE into a module constant at
-        # IMPORT time, so by here it is already too late to matter — the caller (the adapter's
-        # sbatch body) is what actually has to export it. Warn if that did not happen, because
-        # the nested ESMC-6B load will otherwise silently go online and repoint the shared cache.
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        if os.environ.get("_PLAIN_SHELL_OFFLINE") != "1":
-            print("  WARNING: HF_HUB_OFFLINE was not exported by the shell; the ESMC-6B load may "
-                  "still reach the network and move refs/main in the shared cache.", file=sys.stderr)
-
-    if not torch.cuda.is_available():
-        print("ERROR: CUDA not available — ESMFold2 requires a GPU.", file=sys.stderr)
-        sys.exit(1)
-
-    print(f"  Loading ESMFold2 from cache: {hf_cache_dir}")
-    print(f"  revision={revision or 'main'}  offline={offline}")
-
-    from transformers import AutoConfig
-
-    cfg = AutoConfig.from_pretrained(
-        "biohub/ESMFold2", cache_dir=hf_cache_dir,
-        revision=revision, local_files_only=offline,
-    )
-    if esmc_path:
-        # ESMFold2.from_pretrained internally runs
-        #     model.load_esmc(model.config.esmc_id) -> ESMCModel.from_pretrained(<that id>)
-        # with no cache_dir and no revision, so a bare repo id like "biohub/ESMC-6B" is resolved
-        # through the hub and lands on whatever refs/main happens to be. Handing it an absolute
-        # snapshot directory removes hub resolution entirely, which is the only way to guarantee
-        # the ESMC weights match the installed transformers.
-        print(f"  esmc_id override -> {esmc_path}")
-        cfg.esmc_id = esmc_path
-
-    model = ESMFold2Model.from_pretrained(
-        "biohub/ESMFold2", config=cfg, cache_dir=hf_cache_dir,
-        revision=revision, local_files_only=offline,
-    ).eval().cuda()
-    print("  Model ready.")
-    return model
+def load_model(hf_cache_dir: str, revision=None, offline: bool = True, esmc_path=None):
+    """Delegates to the shared ESMFold2 runtime (pinned revision, offline guard, ESMC override, compat check).
+    Do not reimplement model loading in a pipeline. See esmfold2_module/README.md.
+    `revision` and `esmc_path` are accepted for old callers and ignored: the lock file owns them."""
+    import os
+    import sys
+    mod = os.environ.get("ESMFOLD2_MODULE_DIR", "/hpc/group/dhvi/AzoiteiLab/spa29/esmfold2_module")
+    if mod not in sys.path:
+        sys.path.insert(0, mod)
+    from esmfold2_runtime import load_model as _shared_load_model
+    return _shared_load_model(hf_cache_dir, allow_download=not offline)
 
 
 def fold_one(
