@@ -50,6 +50,14 @@ def scp_up(prof, local, remote, recursive=False):
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
+def scp_down(prof, remote, local, recursive=False):
+    """Copy a remote file here. Reads on the cluster and writes only on this machine."""
+    s, opts = _ssh_base(prof)
+    cmd = ["scp"] + opts + (["-r"] if recursive else []) + ["%s@%s:%s" % (s["user"], s["host"], remote),
+                                                            str(local)]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
 def new_run_id(tool, label=None):
     if label is not None and not RUN_LABEL_RE.match(label):
         raise SystemExit("--label must match [A-Za-z0-9][A-Za-z0-9._-]* (it becomes a remote directory "

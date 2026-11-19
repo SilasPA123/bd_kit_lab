@@ -280,6 +280,46 @@ never existed, under the real user's name and pointing at real run directories. 
 takes one, the tests pass a temporary file, and a test asserts the kit's `audit.log` is unchanged by a full run. The
 12 invented lines were removed and the 2 real ones kept. A log that a test can write is not evidence of anything.
 
+## Getting the outputs back (built 2026-11-18, steps 6 and 7)
+
+A run's `out/` is listed with one `find -printf` through the read-only transport: path, size, mtime, and a kind read
+off the suffix (structure, sequence, metrics, log, other). Suffix only, on purpose: opening every file to tell what it
+is would be one round trip each, and the point of this is one call. The listing is cached for a minute, because a
+finished run's outputs do not change and a tab click should not be an ssh.
+
+Downloading refuses two things, and both matter more than they look. **A path that is not in the listing this server
+produced** is refused outright: the page sends paths back, and without that check a download button is a way to read
+any file the account can read. **A total over 200 MB** is refused without an explicit yes; the page shows the size and
+offers it again, and nothing is copied while the question is open. Downloads go through a `Fetcher` (`SshFetcher`, or a
+fake in tests), so no test can reach scp, and they land in `outputs/<run_id>/` keeping the layout under `out/`.
+
+The Results tab parses only what has already been downloaded, with no cluster call, so a wrong parser costs a re-read.
+It reads ProteinMPNN FASTA headers, AF3 and AlphaFast summary confidences, and small CSVs. Three decisions in it are
+deliberate: record 0 of an MPNN FASTA is kept and flagged `input`, because it is the backbone's own sequence and what
+`seq_recovery` is measured against; a monomer's `iptm` stays null and is drawn as "-", because 0 would rank a monomer
+above a complex; and a file whose format it does not know is counted as skipped rather than guessed at. Histidine
+count and percentage are columns of every sequence, not an option, because the pH-selective campaigns in this lab are
+built on interface histidines.
+
+Cancel is armed by one click and done by a second, and the second button carries the job id it will act on. The server
+asks `squeue -h -j <id> -u <me>` before it scancels anything: asking for a job id alone would happily describe, and
+then cancel, someone else's job. Re-run reads the `plain.json` that submit now writes into the run directory before it
+calls sbatch, and fills the New run form from it, pointing file parameters at the OLD run's `inputs/` (where those
+files certainly still are, unlike this machine). A run without that file says so instead of reconstructing parameters
+out of the rendered shell lines, which would be guesswork in a form that looks authoritative.
+
+Verified: 209 unit tests with no cluster, including both refusals, a read-only console that can download but not
+cancel, and the suite leaving the kit's `outputs/` untouched; then the four tabs driven in the browser against fake
+fixtures, where ticking two files downloaded them, the Results tab showed the parsed table with the histidine columns
+and the `input` row flagged, cancel armed and acted on job 101 through `FakeWriter`, and re-run filled the form with
+the stored parameters and `cpu` ticked. Not yet validated against the real cluster.
+
+**A stale promise, found by this step.** The New run tab still carried a note saying submitting "does not exist yet",
+two steps after it did, and the header still showed a `read-only` pill on a console that could submit. Both are now
+driven by what the server says (`/api/me` carries `read_only`), and `PageTests` in `tests/unit/test_server.py` pins
+the page against denying a capability it has. A page that lies in the reassuring direction is worse than one that
+says nothing.
+
 ## Launching it
 
 The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
@@ -309,8 +349,14 @@ short GPU job into an empty output directory.
    "Sending a plan" below.
 5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
    so test it on a second machine or a fresh user account, not on a machine already set up.
-6. Outputs: selective fetch with the size check, the metrics parser, the viewer.
-7. Cancel, re-run with the same parameters, projects.
+6. **Built, 2026-11-18.** `plain/outputs.py`, `plain/metrics.py`, `GET /api/runs/{id}/outputs` and `/metrics`,
+   `POST /{id}/fetch`, and the Outputs and Results tabs. See "Getting the outputs back" below. The structure
+   viewer for a downloaded result is NOT part of it: the viewer draws a target to pick hotspots off, and
+   drawing a design next to its target needs a pairing rule the metrics parser does not have.
+7. **Built, 2026-11-18, except projects.** Cancel and re-run: `POST /{id}/cancel`, `GET /{id}/rerun`, and the two
+   buttons in the run drawer. "Projects" (a folder picker, one folder per piece of work) is deliberately left out:
+   it is a different feature from these two and belongs with the setup wizard, which decides where a person's
+   files live.
 
 Chained recipes (one button for a whole funnel, with `--dependency=afterok`) are deliberately not in this
 design. They belong after step 4 has been used in anger for a while.

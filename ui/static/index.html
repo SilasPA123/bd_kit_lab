@@ -172,13 +172,28 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .hchip{font-family:var(--mono);font-size:12px;border:1px solid var(--accent);background:var(--accent-bg);color:var(--accent);border-radius:999px;padding:2px 8px;cursor:pointer}
 .hchip:hover{text-decoration:line-through}
 .chips .dim{font-size:12.5px}
+/* --- outputs and results: what a run produced, and what was brought here --- */
+.pane{min-height:100px}
+.obar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:0 0 9px}
+.kf{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:999px;padding:2px 9px;
+    cursor:pointer;font-size:12px;font-family:inherit}
+.kf[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--accent-bg);font-weight:600}
+.fscroll{max-height:44vh;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.ftab{width:100%;border-collapse:collapse;font-size:12.5px}
+.ftab th{position:sticky;top:0;background:var(--bg);text-align:left;font-weight:500;color:var(--muted);
+         font-size:11px;text-transform:uppercase;letter-spacing:.05em;padding:5px 7px;border-bottom:1px solid var(--line)}
+.ftab td{padding:3px 7px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.ftab td.n,.ftab th.n{text-align:right;font-family:var(--mono);white-space:nowrap}
+.ftab td.seq{font-family:var(--mono);font-size:11.5px;max-width:34ch;overflow-wrap:anywhere}
+.ftab tbody tr:hover{background:var(--panel)}
+.ftab tr.inrow td{color:var(--muted)}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="brand">plain<small id="sub">protein design toolbox</small></div>
-    <span class="pill ro" title="This server cannot submit, cancel or write on the cluster">read-only</span>
+    <span class="pill ro" id="romode" title="This server cannot submit, cancel or write on the cluster" hidden>read-only</span>
     <span class="spacer"></span>
     <span class="pill" id="who">connecting</span>
     <span class="pill" id="queue" title="Jobs on the shared GPU partition right now">queue</span>
@@ -209,9 +224,10 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
   </section>
 
   <section id="view-new" hidden>
-    <p class="note">Fill a tool's parameters and read the job it would produce. This page cannot send it:
-      the script is rendered locally and nothing is created, uploaded or submitted. Submitting is a
-      separate, deliberate step that does not exist yet.</p>
+    <p class="note">Fill a tool's parameters, read the job it would produce, then check the cluster.
+      "Show the script" renders it here with no cluster call at all; "Check the cluster" adds the
+      preconditions and gives the plan a token. Only the plan can be sent, and only as the exact script
+      it showed you.</p>
     <div class="nsplit" id="nsplit">
       <div>
         <div class="card sec"><h3>Tool</h3><div class="pick" id="npick"><div class="loading">Loading the tool catalogue</div></div></div>
@@ -236,6 +252,8 @@ var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines:
          schema: null, newTool: null, values: {}, run: {label: "", cpu: "false"}, slurm: {},
          adv: false, problems: [], preview: null, plan: null, planning: false, voided: false,
          sent: null, sending: false, confirmText: "",
+         out: null, kind: "ALL", chosen: {}, fetching: false, fetched: null, big: null,
+         met: null, arm: false, cancelling: false, readOnly: true,
          struct: null, viewer: null, hot: [], vchain: "", molLoad: null,
          pick: "hot", range: null, vlen: "60-80"};
 var $ = function (id) { return document.getElementById(id); };
@@ -251,7 +269,7 @@ function call(path, opts) {
   }
   return fetch(path, init).then(function (r) {
     return r.json().then(function (j) {
-      if (!r.ok) { var e = new Error(j.message || r.statusText); e.hint = j.hint; throw e; }
+      if (!r.ok) { var e = new Error(j.message || r.statusText); e.hint = j.hint; e.code = j.code; throw e; }
       return j;
     });
   });
@@ -339,28 +357,230 @@ function renderDetail() {
     '<dt>Started</dt><dd>' + esc(r.start) + '</dd><dt>Ended</dt><dd>' + esc(r.end) + '</dd>' +
     '<dt>Elapsed</dt><dd>' + esc(r.elapsed) + '</dd>' +
     '<dt>Run dir</dt><dd class="mono">' + esc(r.run_dir) + ' <button class="btn" id="copy" style="padding:0 8px">Copy</button></dd></dl>' +
-    '<div class="tabs" role="tablist"><button role="tab" data-t="log" aria-selected="' + (S.tab === "log") + '">Log</button>' +
-    '<button role="tab" data-t="script" aria-selected="' + (S.tab === "script") + '">Script</button>' +
-    '<span class="right"><select id="lines" aria-label="Log lines"><option>40</option><option>80</option><option>200</option><option>500</option></select>' +
+    detailActionsHTML(r) +
+    '<div class="tabs" role="tablist">' +
+    [["log", "Log"], ["script", "Script"], ["outputs", "Outputs"], ["results", "Results"]].map(function (t) {
+      return '<button role="tab" data-t="' + t[0] + '" aria-selected="' + (S.tab === t[0]) + '">' + t[1] + '</button>';
+    }).join("") +
+    '<span class="right">' + (S.tab === "log"
+      ? '<select id="lines" aria-label="Log lines"><option>40</option><option>80</option><option>200</option><option>500</option></select>' : "") +
     '<button class="btn" id="reload">Reload</button></span></div>' +
-    '<pre class="out" id="out">Loading</pre>';
-  $("lines").value = String(S.lines);
+    '<div class="pane" id="pane"><div class="loading">Loading</div></div>';
+  if ($("lines")) $("lines").value = String(S.lines);
   loadPane();
 }
+/* Cancel is armed by one click and done by a second: the first click cannot cost anything, and the
+   job id it will act on is printed in the second button rather than assumed from the row. */
+function detailActionsHTML(r) {
+  if (r.kind && r.kind !== "run") return '<div class="actions" id="dact" hidden></div>';
+  var live = r.state === "RUNNING" || r.state === "PENDING", out = "";
+  if (live && !S.readOnly) {
+    out += S.arm
+      ? '<button class="btn" id="cancelgo"' + (S.cancelling ? " disabled" : "") + '>' +
+        (S.cancelling ? "Cancelling..." : "Really cancel job " + esc(r.job_id)) + '</button>' +
+        '<button class="btn" id="cancelno">Keep it running</button>'
+      : '<button class="btn" id="cancel">Cancel this job</button>';
+  } else if (live) {
+    out += '<span class="dim">Read-only: this console cannot cancel.</span>';
+  }
+  out += '<button class="btn" id="rerun">Re-run with these parameters</button>';
+  return '<div class="actions" id="dact" style="padding:0 0 10px">' + out + '</div>';
+}
+/* Arming, disarming and finishing a cancel change one row of buttons. Redrawing the whole drawer
+   would re-fetch the pane, which is an ssh call, for a click that changed nothing on the cluster. */
+function renderActions() {
+  var el = $("dact"), r = selected();
+  if (el && r) el.outerHTML = detailActionsHTML(r);
+}
 function loadPane() {
-  var r = selected(); if (!r) return;
+  var r = selected(), box = $("pane"); if (!r || !box) return;
   if (r.kind && r.kind !== "run") {
-    if ($("out")) $("out").textContent = r.kind === "maintenance"
+    box.innerHTML = '<pre class="out">' + esc(r.kind === "maintenance"
       ? "Install/maintenance job: its log is maint_<name>_" + r.job_id + ".log in the runs directory (not shown by this page yet)."
-      : "Not a toolbox run (" + r.name + "), so there is no toolbox log or script to show. Run dir: " + r.run_dir;
+      : "Not a toolbox run (" + r.name + "), so there is no toolbox log or script to show. Run dir: " + r.run_dir) + '</pre>';
     return;
   }
   var id = r.run_id, tab = S.tab;
-  call("/api/runs/" + encodeURIComponent(id) + (tab === "log" ? "/log?lines=" + S.lines : "/script")).then(function (j) {
-    if (S.sel !== id || S.tab !== tab || !$("out")) return;
-    var text = tab === "log" ? (j.found ? j.log : "No slurm log in this run directory yet.") : (j.found ? j.script : "job.sbatch not found.");
-    var out = $("out"); out.textContent = text; if (tab === "log") out.scrollTop = out.scrollHeight;
-  }).catch(function (e) { if ($("out")) $("out").textContent = e.message; });
+  var path = tab === "log" ? "/log?lines=" + S.lines : tab === "script" ? "/script"
+    : tab === "outputs" ? "/outputs" : "/metrics";
+  // Every pane answer is checked against the selection it was asked for: the drawer can be moved to
+  // another run while a listing is still in flight, and painting that answer would attribute one
+  // run's files to another.
+  var fresh = function () { return S.sel === id && S.tab === tab && $("pane"); };
+  call("/api/runs/" + encodeURIComponent(id) + path).then(function (j) {
+    if (!fresh()) return;
+    if (tab === "log" || tab === "script") {
+      var text = tab === "log" ? (j.found ? j.log : "No slurm log in this run directory yet.")
+        : (j.found ? j.script : "job.sbatch not found.");
+      $("pane").innerHTML = '<pre class="out" id="out"></pre>';
+      var o = $("out"); o.textContent = text; if (tab === "log") o.scrollTop = o.scrollHeight;
+    } else if (tab === "outputs") {
+      S.out = j; S.chosen = {}; S.fetched = null; S.big = null; renderOutputs();
+    } else {
+      S.met = j; renderResults();
+    }
+  }).catch(function (e) { if (fresh()) $("pane").innerHTML = '<pre class="out">' + esc(e.message) + '</pre>'; });
+}
+
+/* ---------- outputs: list what the run wrote, bring back only what was ticked ---------- */
+var KINDS = ["ALL", "structure", "sequence", "metrics", "log", "other"];
+function shownFiles() {
+  var f = (S.out && S.out.files) || [];
+  return S.kind === "ALL" ? f : f.filter(function (x) { return x.kind === S.kind; });
+}
+function chosenFiles() {
+  return ((S.out && S.out.files) || []).filter(function (x) { return S.chosen[x.path]; });
+}
+function renderOutputs() {
+  var box = $("pane"), j = S.out; if (!box || !j) return;
+  if (!j.exists) {
+    box.innerHTML = '<p class="note">This run has no <b class="mono">out/</b> directory yet. A job that has ' +
+      'not started, or one that failed before its first write, has nothing here. Run dir: <span class="mono">' +
+      esc(j.out_dir) + '</span></p>';
+    return;
+  }
+  var files = shownFiles(), counts = {};
+  (j.files || []).forEach(function (x) { counts[x.kind] = (counts[x.kind] || 0) + 1; });
+  var allShown = files.length && files.every(function (x) { return S.chosen[x.path]; });
+  box.innerHTML =
+    '<div class="obar"><b>' + j.n_files + ' file' + (j.n_files === 1 ? "" : "s") + '</b>' +
+    '<span class="dim">' + esc(bytesText(j.total_bytes)) + ' on the cluster</span>' +
+    KINDS.map(function (k) {
+      var n = k === "ALL" ? (j.files || []).length : (counts[k] || 0);
+      return n ? '<button class="kf" data-k="' + k + '" aria-pressed="' + (S.kind === k) + '">' +
+        esc(k) + ' ' + n + '</button>' : "";
+    }).join("") + '</div>' +
+    (j.truncated ? '<p class="note">More files than this page lists, so only the first ' +
+      (j.files || []).length + ' are shown. The rest are still on the cluster.</p>' : "") +
+    '<div class="fscroll"><table class="ftab"><thead><tr>' +
+    '<th><input type="checkbox" id="fall" aria-label="Select every file shown"' + (allShown ? " checked" : "") + '></th>' +
+    '<th>file</th><th>kind</th><th class="n">size</th></tr></thead><tbody>' +
+    (files.length ? files.map(function (x) {
+      return '<tr><td><input type="checkbox" data-f="' + esc(x.path) + '"' + (S.chosen[x.path] ? " checked" : "") + '></td>' +
+        '<td class="mono">' + esc(x.path) + '</td><td class="dim">' + esc(x.kind) + '</td>' +
+        '<td class="n">' + esc(bytesText(x.bytes)) + '</td></tr>';
+    }).join("") : '<tr><td colspan="4" class="dim">No ' + esc(S.kind) + ' file in this run.</td></tr>') +
+    '</tbody></table></div>' + outFootHTML();
+}
+/* The footer is its own node so ticking one file does not redraw the table: a redraw would take the
+   focus off the checkbox just clicked and throw away the scroll position in a list of 900 files. */
+function outFootHTML() {
+  var j = S.out, chosen = chosenFiles();
+  var total = chosen.reduce(function (a, x) { return a + x.bytes; }, 0);
+  return '<div id="ofoot"><div class="actions">' +
+    '<button class="btn go" id="fget"' + (chosen.length && !S.fetching ? "" : " disabled") + '>' +
+    (S.fetching ? "Downloading..." : chosen.length
+      ? "Download " + chosen.length + " file" + (chosen.length === 1 ? "" : "s") + " (" + bytesText(total) + ")"
+      : "Download") + '</button>' +
+    '<span class="dim">Into <span class="mono">' + esc(j.local_dir || "outputs/" + j.run_id) + '</span> on this machine.</span></div>' +
+    (S.big ? '<div class="verdict ask"><b>' + esc(S.big.message) + '</b><span>' + esc(S.big.hint || "") +
+      '</span></div><div class="actions"><button class="btn" id="fbig">Download it anyway</button>' +
+      '<span class="dim">Nothing has been copied yet.</span></div>' : "") +
+    (S.fetched ? fetchedHTML(S.fetched) : "") + '</div>';
+}
+function renderFoot() {
+  var el = $("ofoot");
+  if (el) el.outerHTML = outFootHTML(); else renderOutputs();
+  var all = $("fall"), files = shownFiles();
+  if (all) all.checked = !!files.length && files.every(function (x) { return S.chosen[x.path]; });
+}
+function fetchedHTML(f) {
+  return '<div class="verdict ' + (f.failed.length ? "ask" : "go") + '" style="margin:12px 0 0"><b>' +
+    f.fetched.length + ' file' + (f.fetched.length === 1 ? "" : "s") + ' downloaded, ' + esc(bytesText(f.bytes)) +
+    (f.failed.length ? ', ' + f.failed.length + ' failed' : "") + '</b><span class="mono">' + esc(f.dir) + '</span>' +
+    (f.failed.length ? '<span>' + esc(f.failed.map(function (x) { return x.path + ": " + x.error; }).join("; ")) + '</span>' : "") +
+    '</div>' + (f.fetched.length ? '<p class="note">The Results tab reads these files from here, with no ' +
+      'further cluster call.</p>' : "");
+}
+function doFetch(allowBig) {
+  var r = selected(); if (!r || S.fetching) return;
+  var paths = chosenFiles().map(function (x) { return x.path; });
+  if (!paths.length) return;
+  S.fetching = true; S.big = null; renderOutputs();
+  var id = r.run_id;
+  call("/api/runs/" + encodeURIComponent(id) + "/fetch",
+       {method: "POST", body: {paths: paths, allow_big: allowBig ? "true" : "false"}})
+    .then(function (j) { S.fetched = j; S.met = null; showError(null); })
+    .catch(function (e) {
+      // "too big" is a question, not a failure: it comes back with the size and is answered in place.
+      if (e.code === "too_big") S.big = {message: e.message, hint: e.hint}; else showError(e);
+    })
+    .then(function () { S.fetching = false; if (S.sel === id && S.tab === "outputs") renderOutputs(); });
+}
+
+/* ---------- results: the numbers in what was downloaded ---------- */
+function cell(v) {
+  if (v == null) return '<td class="n dim">-</td>';
+  // Rounded, not fixed-width: toFixed would turn 1.00001 into "1." once trailing zeros are stripped.
+  if (typeof v === "number") return '<td class="n">' + String(Math.round(v * 1e4) / 1e4) + '</td>';
+  return '<td>' + esc(v) + '</td>';
+}
+function renderResults() {
+  var box = $("pane"), j = S.met; if (!box || !j) return;
+  if (!j.downloaded) {
+    box.innerHTML = '<p class="note">Nothing has been downloaded for this run yet. Pick files on the ' +
+      '<b>Outputs</b> tab; this tab reads them from this machine and never calls the cluster.</p>';
+    return;
+  }
+  var cols = j.columns || [], seqs = j.sequences || [], scored = j.scored || [];
+  var h = '<div class="obar"><b>' + seqs.length + ' sequence' + (seqs.length === 1 ? "" : "s") + '</b>' +
+    (scored.length ? '<span class="dim">' + scored.length + ' predicted structure' + (scored.length === 1 ? "" : "s") + ' scored</span>' : "") +
+    (j.tables && j.tables.length ? '<span class="dim">' + j.tables.length + ' table row' + (j.tables.length === 1 ? "" : "s") + '</span>' : "") +
+    (j.skipped ? '<span class="dim">' + j.skipped + ' file' + (j.skipped === 1 ? "" : "s") + ' not parsed</span>' : "") +
+    '<span class="dim mono">' + esc(j.dir || "") + '</span></div>';
+  if (seqs.length) {
+    h += '<div class="fscroll"><table class="ftab"><thead><tr>' +
+      cols.map(function (c) { return '<th class="' + (c === "name" ? "" : "n") + '">' + esc(c) + '</th>'; }).join("") +
+      '<th>sequence</th></tr></thead><tbody>' +
+      seqs.map(function (r) {
+        return '<tr' + (r.input ? ' class="inrow" title="the backbone\'s own sequence, what seq_recovery is measured against"' : "") + '>' +
+          cols.map(function (c) { return c === "name" ? '<td>' + esc(r.name) + (r.input ? ' <span class="flag">input</span>' : "") + '</td>' : cell(r[c]); }).join("") +
+          '<td class="seq">' + esc(r.sequence) + '</td></tr>';
+      }).join("") + '</tbody></table></div>';
+  }
+  if (scored.length) {
+    var sc = ["name", "iptm", "ptm", "ranking_score", "fraction_disordered", "has_clash"];
+    h += '<h3 style="margin:14px 0 6px">Predicted structures</h3><div class="fscroll"><table class="ftab"><thead><tr>' +
+      sc.map(function (c) { return '<th class="' + (c === "name" ? "" : "n") + '">' + esc(c) + '</th>'; }).join("") +
+      '</tr></thead><tbody>' + scored.map(function (r) {
+        return '<tr>' + sc.map(function (c) { return c === "name" ? '<td class="mono">' + esc(r.name) + '</td>' : cell(r[c]); }).join("") + '</tr>';
+      }).join("") + '</tbody></table></div>' +
+      '<p class="note">An <b class="mono">iptm</b> of "-" is a single chain, where ipTM is not defined. It is not a zero.</p>';
+  }
+  if (!seqs.length && !scored.length) {
+    h += '<p class="note">Nothing here carries numbers this page knows how to read. It parses ProteinMPNN ' +
+      'FASTA headers, AlphaFold3 and AlphaFast summary confidences, and small CSV tables. The files ' +
+      'themselves are in <span class="mono">' + esc(j.dir || "") + '</span>.</p>';
+  }
+  box.innerHTML = h;
+}
+function doCancel() {
+  var r = selected(); if (!r || S.cancelling) return;
+  S.cancelling = true; renderActions();
+  call("/api/runs/" + encodeURIComponent(r.run_id) + "/cancel", {method: "POST", body: {job_id: r.job_id}})
+    .then(function () { S.arm = false; showError(null); return loadRuns(true); })
+    .catch(showError)
+    // The drawer is redrawn once here, not on the arm click: the job's state really did change.
+    .then(function () { S.cancelling = false; renderDetail(); });
+}
+function doRerun() {
+  var r = selected(); if (!r) return;
+  call("/api/runs/" + encodeURIComponent(r.run_id) + "/rerun").then(function (j) {
+    if (!j.found) { showError({message: j.message, hint: j.hint}); return; }
+    var load = function () {
+      S.newTool = j.tool; S.values = j.params || {};
+      var ov = j.overrides || {};
+      S.run = {label: parseRun(r).label, cpu: ov._force_cpu ? "true" : "false"};
+      S.slurm = {};
+      ["partition", "gres", "time", "mem"].forEach(function (k) { if (ov[k]) S.slurm[k] = String(ov[k]); });
+      S.problems = []; S.preview = null; S.plan = null; S.voided = false; S.sent = null; S.confirmText = "";
+      S.hot = parseHot(S.values[roleField("hotspots")] || ""); S.vchain = ""; S.adv = false;
+      showError(null); setView("new"); renderPick(); renderForm(); renderViewer(); renderPreview();
+    };
+    // The form is built from the schema, so it has to be here before the values can be written in.
+    if (S.schema) load();
+    else call("/api/schema").then(function (s) { S.schema = s; load(); }).catch(showError);
+  }).catch(showError);
 }
 
 /* ---------- tools ---------- */
@@ -898,9 +1118,11 @@ function setView(v) {
     call("/api/tools").then(function (t) { S.tools = t; renderTools(); });
     loadHealth().then(renderTools).catch(showError);
   }
-  if (v === "new" && !S.schema) {
-    call("/api/schema").then(function (s) { S.schema = s; renderPick(); renderForm(); renderViewer(); }).catch(showError);
-    loadHealth().then(renderPick).catch(showError);
+  if (v === "new") {
+    // The two are asked for separately: arriving here from "Re-run" already has the schema, and a
+    // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
+    if (!S.schema) call("/api/schema").then(function (s) { S.schema = s; renderPick(); renderForm(); renderViewer(); }).catch(showError);
+    if (!S.health) loadHealth().then(renderPick).catch(showError);
   }
 }
 
@@ -989,19 +1211,41 @@ $("days").onchange = function (e) { S.days = +e.target.value; loadRuns(false); }
 $("counts").onclick = function (e) { var b = e.target.closest("[data-f]"); if (b) { S.filter = b.dataset.f; renderRuns(); } };
 function pickRun(e) {
   var tr = e.target.closest("tr[data-id]"); if (!tr) return;
-  S.sel = tr.dataset.id; S.tab = "log"; renderRuns(); renderDetail();
+  S.sel = tr.dataset.id; S.tab = "log";
+  S.arm = false; S.out = null; S.met = null; S.chosen = {}; S.fetched = null; S.big = null;
+  renderRuns(); renderDetail();
 }
 $("runs").onclick = pickRun;
 $("runs").onkeydown = function (e) { if (e.key === "Enter") pickRun(e); };
 $("detail").onclick = function (e) {
-  if (e.target.id === "close") { S.sel = null; renderRuns(); renderDetail(); }
-  else if (e.target.id === "reload") { loadPane(); }
-  else if (e.target.id === "copy") {
+  var id = e.target.id;
+  if (id === "close") { S.sel = null; renderRuns(); renderDetail(); }
+  else if (id === "reload") { loadPane(); }
+  else if (id === "copy") {
     var r = selected();
     if (navigator.clipboard) navigator.clipboard.writeText(r.run_dir).then(function () { e.target.textContent = "Copied"; });
-  } else if (e.target.dataset && e.target.dataset.t) { S.tab = e.target.dataset.t; renderDetail(); }
+  }
+  else if (id === "cancel") { S.arm = true; renderActions(); }
+  else if (id === "cancelno") { S.arm = false; renderActions(); }
+  else if (id === "cancelgo") { doCancel(); }
+  else if (id === "rerun") { doRerun(); }
+  else if (id === "fget") { doFetch(false); }
+  else if (id === "fbig") { doFetch(true); }
+  else if (e.target.dataset && e.target.dataset.k) { S.kind = e.target.dataset.k; renderOutputs(); }
+  else if (e.target.dataset && e.target.dataset.t) { S.tab = e.target.dataset.t; S.arm = false; renderDetail(); }
 };
-$("detail").onchange = function (e) { if (e.target.id === "lines") { S.lines = +e.target.value; loadPane(); } };
+$("detail").onchange = function (e) {
+  if (e.target.id === "lines") { S.lines = +e.target.value; loadPane(); return; }
+  if (e.target.id === "fall") {
+    // "Select every file shown" means shown: it must not quietly tick what the kind filter hid.
+    shownFiles().forEach(function (x) { if (e.target.checked) S.chosen[x.path] = true; else delete S.chosen[x.path]; });
+    renderOutputs(); return;
+  }
+  if (e.target.dataset && e.target.dataset.f) {
+    if (e.target.checked) S.chosen[e.target.dataset.f] = true; else delete S.chosen[e.target.dataset.f];
+    renderFoot();
+  }
+};
 function toggleTool(e) {
   var el = e.target.closest("[data-tool]"); if (!el) return;
   S.open = S.open === el.dataset.tool ? null : el.dataset.tool; renderTools();
@@ -1012,6 +1256,11 @@ $("groups").onkeydown = function (ev) { if (ev.key === "Enter") toggleTool(ev); 
 call("/api/me").then(function (m) {
   $("who").innerHTML = '<b>' + esc(m.user) + '</b><span class="dim">@' + esc(m.host.split(".")[0]) + '</span>';
   document.title = "plain, " + m.user;
+  // The pill is a claim about this server, so it is shown only when the server says it holds: a
+  // page that says read-only next to a working Send button teaches people to ignore the pill.
+  S.readOnly = !!m.read_only;
+  $("romode").hidden = !S.readOnly;
+  if (selected()) renderActions();
 }).catch(showError);
 loadRuns(false);
 setInterval(tickAge, 5000);

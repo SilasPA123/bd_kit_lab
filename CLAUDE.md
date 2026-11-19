@@ -35,17 +35,25 @@ the login node.
                          `Writer` (never a Transport, since the read-only one refuses every verb a submit needs).
                          Refuses an unknown token, a changed script, a failed check, a missing confirmation, and a
                          second send of the same token. Appends to a local `audit.log`
+- `plain/outputs.py`     what a run produced: one read-only `find` for the listing (size, mtime and kind per file), and
+                         a download that refuses any path not in the listing this server itself produced, and any total
+                         over 200 MB without an explicit yes. Writes through a `Fetcher`, so no test can reach scp
+- `plain/metrics.py`     reads the numbers out of what was DOWNLOADED (local files only, never a cluster call):
+                         ProteinMPNN FASTA headers, AF3/AlphaFast summary confidences, small CSVs. Histidine count is
+                         a column of every sequence, not an option
 - `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
 - `plain/recommend.py`   problem type -> ordered tool routes
 - `scripts/`             code that runs ON the cluster (copied there by `launch.py push`)
 - `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
-- `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1). Read-only: runs, queue, logs, the tool
-                         catalogue, a generated parameter form per tool, `/api/preview` (renders the sbatch without
-                         creating, uploading or submitting anything), `/api/runs/plan` (that plus the preconditions)
-                         and `/api/structure` (the target in 3D, click a residue to pick a hotspot). There is no
-                         route that writes on the cluster
+- `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1, one person per machine). Reading: runs,
+                         queue, logs, the tool catalogue, a generated parameter form per tool, `/api/preview` (renders
+                         the sbatch without creating, uploading or submitting anything), `/api/runs/plan` (that plus
+                         the preconditions), `/api/structure` (the target in 3D, click a residue to pick a hotspot),
+                         `/api/runs/{id}/outputs` and `/metrics`. Writing, and only through a `Writer`: `POST
+                         /api/runs` (send a plan by its token), `/fetch` (download, which writes only on THIS machine)
+                         and `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
 - `tests/unit/`          tests that never touch a cluster; `tests/smoke.fasta` etc. are tiny smoke inputs
 - `projects/`            THIS person's work: one folder per project (inputs, notes, LOG.md). Not part of the kit.
 - `outputs/`             files downloaded from the cluster (git-ignored)
@@ -173,3 +181,33 @@ sha256 of `job.sbatch` on the cluster was byte for byte the `plan_token` the pag
 `audit.log` (kit root, git-ignored) is a record of REAL submissions, so anything that submits in a test must be given
 its own path (`create_app(..., audit_log=...)`, `submit(..., log=...)`). The first version had no such parameter and
 the suite filled the real log with jobs that never existed; a test now asserts a full run leaves it untouched.
+`outputs/` is the same class of thing one level down: a test that downloads must be handed its own folder
+(`create_app(..., outputs_dir=...)`, `outputs.fetch(..., dest=...)`), and a test asserts the kit's `outputs/` is
+untouched by the suite. Anything new that writes inside the kit gets a parameter like these two, from the start.
+
+### Getting the outputs back
+A run's files are listed with ONE `find ... -printf` through the read-only transport, with size, mtime and a kind
+guessed from the suffix (structure, sequence, metrics, log, other). Two refusals in `plain/outputs.py` carry the
+weight and must not be loosened:
+
+- **A path that is not in the listing this server produced is refused.** The page sends paths back, so without that
+  check a download button is a way to read any file the account can read. Not a prefix test: the exact relative paths
+  from the listing, under that run's `out/`.
+- **A total over 200 MB needs an explicit yes.** A design run's `out/` is routinely gigabytes, and a console that
+  silently starts copying all of it over a home connection is one nobody uses twice. The page shows the size and the
+  limit and offers the download again; it never resends by itself.
+
+What came down is parsed locally by `plain/metrics.py`, which never calls the cluster, so a wrong parser costs a
+re-read and nothing else. It keeps record 0 of a ProteinMPNN FASTA (the backbone's own sequence, what `seq_recovery`
+is measured against) flagged `input` instead of dropping it, and keeps a monomer's `iptm` as null rather than 0, since
+0 would rank a monomer above a complex. A file whose format it does not know is counted as skipped, never guessed at.
+
+Cancel asks `squeue -h -j <id> -u <me>` first and acts only on a row that comes back: asking for a job id alone would
+happily describe, and then cancel, somebody else's job. "Already finished" and "not yours" are therefore the same
+refusal from outside, which is correct, since both mean this user cannot cancel that id now. Re-run reads the
+`plain.json` that submit writes into the run directory before it calls sbatch; a run that has none (older runs, or
+`launch.py run --submit`) says so rather than reconstructing parameters out of the rendered shell lines.
+
+Note a duplication: `plain_api.py outputs|fetch` is the older CLI version of the same two operations, with its own
+shape (`--only` patterns, `--max-mb`). The GUI does not use it, and `plain/outputs.py` is what the API routes call.
+Changing one does not change the other.

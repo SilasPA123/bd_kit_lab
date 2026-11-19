@@ -418,5 +418,144 @@ class SubmitRouteTests(unittest.TestCase):
         self.assertEqual(self.w.calls, [])
 
 
+@unittest.skipIf(TestClient is None, "fastapi not installed")
+class OutputRouteTests(unittest.TestCase):
+    """Outputs, fetch, metrics, rerun and cancel: steps 6 and 7, with fake writer and fetcher."""
+
+    def setUp(self):
+        import json, tempfile
+        from plain import outputs as pout, submit as psub
+        from test_outputs import FASTA, LISTING, RUN
+        self.RUN, self.LISTING = RUN, LISTING
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        self.t = FakeTransport({"find": LISTING, "squeue -h -j": "", "plain.json": "NO_SPEC\n"})
+        self.w, self.f = psub.FakeWriter(), pout.FakeFetcher()
+        self.log = Path(tempfile.mkdtemp()) / "audit.log"
+        self.dest = Path(tempfile.mkdtemp())
+        app = server.create_app(prof, ReadOnlyTransport(self.t), TOKEN, writer=self.w,
+                                audit_log=str(self.log), fetcher=self.f, outputs_dir=str(self.dest))
+        self.c = TestClient(app, base_url="http://127.0.0.1:8765")
+        self.h = {"X-Plain-Token": TOKEN}
+        self.fasta = FASTA
+
+    def test_outputs_are_listed_with_sizes_and_cached(self):
+        j = self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h).json()
+        self.assertEqual(len(j["files"]), 3)
+        self.assertEqual(j["total_bytes"], 124608)
+        self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        self.assertEqual(sum("find" in (s or "") for _c, s in self.t.calls), 1)
+
+    def test_a_bad_run_id_is_refused_before_the_cluster(self):
+        n = len(self.t.calls)
+        r = self.c.get("/api/runs/..%2Fetc/outputs", headers=self.h)
+        self.assertIn(r.status_code, (400, 404))
+        self.assertEqual(len(self.t.calls), n)
+
+    def test_fetch_downloads_only_what_was_asked_for(self):
+        self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        r = self.c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h, json={"paths": ["seqs/tnf.fa"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([g["path"] for g in r.json()["fetched"]], ["seqs/tnf.fa"])
+        self.assertEqual(len(self.f.calls), 1)
+
+    def test_fetch_refuses_a_path_the_listing_does_not_have(self):
+        self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        r = self.c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h,
+                        json={"paths": ["../../job.sbatch"]})
+        self.assertEqual((r.status_code, r.json()["code"]), (400, "unknown_path"))
+        self.assertEqual(self.f.calls, [])
+
+    def test_a_big_fetch_answers_413_until_it_is_confirmed(self):
+        from test_outputs import OUT
+        self.t.responses["find"] = "F|%d|1.0|%s/huge.cif\nN|1\n" % (400 * 1024 * 1024, OUT)
+        self.c.post("/api/refresh", headers=self.h)
+        self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        r = self.c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h, json={"paths": ["huge.cif"]})
+        self.assertEqual((r.status_code, r.json()["code"]), (413, "too_big"))
+        ok = self.c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h,
+                         json={"paths": ["huge.cif"], "allow_big": "true"})
+        self.assertEqual(ok.status_code, 200)
+
+    def test_metrics_read_only_what_was_downloaded_and_never_the_cluster(self):
+        folder = self.dest / self.RUN / "seqs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "t.fa").write_text(self.fasta, encoding="utf-8")
+        n = len(self.t.calls)
+        j = self.c.get("/api/runs/%s/metrics" % self.RUN, headers=self.h).json()
+        self.assertTrue(j["downloaded"])
+        self.assertEqual(len(j["sequences"]), 2)
+        self.assertIn("his", j["columns"])
+        self.assertEqual(len(self.t.calls), n, "metrics must not call the cluster")
+
+    def test_the_suite_never_downloads_into_the_kit_outputs_folder(self):
+        """Same rule as the audit log: `outputs/` is this person's real downloads, and a test run
+        leaving invented files there is indistinguishable from a real fetch afterwards."""
+        from plain import core as pcore
+        kit = pcore.ROOT / "outputs"
+        before = sorted(p.name for p in kit.iterdir()) if kit.is_dir() else []
+        self.c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        self.c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h, json={"paths": ["seqs/tnf.fa"]})
+        after = sorted(p.name for p in kit.iterdir()) if kit.is_dir() else []
+        self.assertEqual(before, after)
+        self.assertTrue((self.dest / self.RUN / "seqs" / "tnf.fa").is_file())
+
+    def test_metrics_for_a_run_with_nothing_downloaded_says_so(self):
+        j = self.c.get("/api/runs/%s/metrics" % self.RUN, headers=self.h).json()
+        self.assertFalse(j["downloaded"])
+        self.assertEqual(j["sequences"], [])
+
+    def test_rerun_reports_a_missing_spec_instead_of_guessing(self):
+        j = self.c.get("/api/runs/%s/rerun" % self.RUN, headers=self.h).json()
+        self.assertFalse(j["found"])
+
+    def test_cancel_refuses_a_job_squeue_does_not_show(self):
+        r = self.c.post("/api/runs/%s/cancel" % self.RUN, headers=self.h, json={"job_id": "62110609"})
+        self.assertEqual((r.status_code, r.json()["code"]), (409, "not_cancellable"))
+        self.assertEqual(self.w.calls, [])
+
+    def test_cancel_acts_on_a_live_job_of_mine(self):
+        self.t.responses["squeue -h -j"] = "62110609|RUNNING|plain_mpnn|common\n"
+        r = self.c.post("/api/runs/%s/cancel" % self.RUN, headers=self.h, json={"job_id": "62110609"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.w.calls, [("cancel", "62110609")])
+
+    def test_a_read_only_console_can_download_but_not_cancel(self):
+        import json
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        c = TestClient(server.create_app(prof, ReadOnlyTransport(self.t), TOKEN, writer=None,
+                                         fetcher=self.f, outputs_dir=str(self.dest)),
+                       base_url="http://127.0.0.1:8765")
+        c.get("/api/runs/%s/outputs" % self.RUN, headers=self.h)
+        self.assertEqual(c.post("/api/runs/%s/fetch" % self.RUN, headers=self.h,
+                                json={"paths": ["seqs/tnf.fa"]}).status_code, 200)
+        self.assertEqual(c.post("/api/runs/%s/cancel" % self.RUN, headers=self.h,
+                                json={"job_id": "1"}).status_code, 403)
+
+
+class PageTests(unittest.TestCase):
+    """The page is one file with no test runner of its own, so what it PROMISES is pinned here.
+
+    A page that describes a capability it no longer has is the failure these catch: the note on the
+    New run tab went on claiming that submitting did not exist for two steps after it did.
+    """
+
+    PAGE = (ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+
+    def test_the_page_does_not_deny_something_it_can_now_do(self):
+        for stale in ("does not exist yet", "This page cannot send"):
+            self.assertNotIn(stale, self.PAGE, "the page still denies what it can do: %r" % stale)
+
+    def test_the_run_drawer_offers_every_pane(self):
+        self.assertIn('[["log", "Log"], ["script", "Script"], ["outputs", "Outputs"], ["results", "Results"]]',
+                      self.PAGE, "the drawer's tab list is not the four panes any more")
+        for route in ('"/outputs"', '"/metrics"', '"/rerun"', '"/cancel"', '"/fetch"'):
+            self.assertIn(route, self.PAGE)
+
+    def test_the_read_only_pill_starts_hidden_and_waits_for_the_server(self):
+        """It is a claim about this server, and /api/me is the only thing that knows whether it holds."""
+        self.assertRegex(self.PAGE, r'id="romode"[^>]*hidden')
+        self.assertIn("m.read_only", self.PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()

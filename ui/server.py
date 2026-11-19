@@ -33,7 +33,8 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import api, core, plan as planning, schema, structure, submit as submitting, validate  # noqa: E402
+from plain import (api, core, metrics, outputs as out_mod, plan as planning, schema,  # noqa: E402
+                   structure, submit as submitting, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -41,7 +42,9 @@ LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "squeue_failed": 502,
            "no_such_plan": 409, "plan_changed": 409, "plan_failed_checks": 409,
            "confirmation_required": 428, "read_only": 403,
-           "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502}
+           "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502, "write_failed": 502,
+           "unknown_path": 400, "nothing_chosen": 400, "too_big": 413, "fetch_failed": 502,
+           "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404}
 
 
 def _refusal(exc, tool):
@@ -91,7 +94,8 @@ class TtlCache(object):
             self._data.clear()
 
 
-def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None):
+def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
+               outputs_dir=None):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
     and without one this server has no way to submit: the route is still there, and it refuses.
 
@@ -103,6 +107,8 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None):
     cache = TtlCache(ttl)
     plans = submitting.PlanStore()
     log_path = audit_log or submitting.audit_path(prof)
+    # Both default to writing inside the kit, so tests must be given their own.
+    out_base = outputs_dir
 
     def host_ok(value):
         return urlparse("//" + value).hostname in ("127.0.0.1", "localhost", "::1")
@@ -298,6 +304,60 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None):
     def script(run_id: str):
         return api.run_script(prof, transport, run_id)
 
+    @app.get("/api/runs/{run_id}/outputs")
+    def run_outputs(run_id: str):
+        """Every file under the run's out/, with sizes. Read-only, one `find`.
+
+        Cached for a minute: a finished run's outputs do not change, and a page that lists them on
+        every tab click would be one ssh per click.
+        """
+        val, at = cache.get(("out", run_id), lambda: out_mod.listing(prof, transport, run_id), ttl=60)
+        return dict(val, fetched_at=at, local_dir=str(out_mod.local_dir(run_id, out_base)))
+
+    @app.post("/api/runs/{run_id}/fetch")
+    async def run_fetch(run_id: str, request: Request):
+        """Download chosen files into outputs/<run_id>/. Reads on the cluster, writes only here.
+
+        The paths are checked against the listing this server produced, so the page cannot ask for a
+        file outside that run, and the total size is refused above the limit unless `allow_big`.
+        """
+        if fetcher is None:
+            raise api.ApiError("read_only", "this console was started without the ability to download")
+        body = await request.json()
+        listed, _at = cache.get(("out", run_id), lambda: out_mod.listing(prof, transport, run_id), ttl=60)
+        res = out_mod.fetch(prof, run_id, listed["files"], body.get("paths") or [], fetcher,
+                            allow_big=str(body.get("allow_big", "")).lower() == "true",
+                            dest=out_mod.local_dir(run_id, out_base))
+        cache.clear()                               # the local folder changed; metrics must re-read
+        return res
+
+    @app.get("/api/runs/{run_id}/metrics")
+    def run_metrics(run_id: str):
+        """Parse what has been downloaded for this run. Local files only, no cluster call."""
+        api._run_dir(prof, run_id)                  # validates the id before it becomes a path
+        folder = out_mod.local_dir(run_id, out_base)
+        if not folder.is_dir():
+            return {"run_id": run_id, "downloaded": False, "sequences": [], "scored": [], "tables": [],
+                    "columns": [], "message": "nothing downloaded for this run yet"}
+        return dict(metrics.collect(folder), run_id=run_id, downloaded=True, dir=str(folder))
+
+    @app.get("/api/runs/{run_id}/rerun")
+    def run_rerun(run_id: str):
+        """The parameters a past run was given, from the plain.json its submit wrote."""
+        return submitting.rerun_spec(prof, transport, run_id)
+
+    @app.post("/api/runs/{run_id}/cancel")
+    async def run_cancel(run_id: str, request: Request):
+        """scancel a job of this user's. The id comes from the body and is checked against squeue."""
+        if writer is None:
+            raise submitting.SubmitError("read_only", "this console was started read-only",
+                                         "restart it without --read-only to be able to cancel")
+        body = await request.json()
+        api._run_dir(prof, run_id)                  # the run id must still be a valid one
+        res = submitting.cancel(str(body.get("job_id") or ""), prof, transport, writer, log=log_path)
+        cache.clear()                               # the queue and the run list both just changed
+        return res
+
     @app.post("/api/refresh")
     def refresh():
         cache.clear()
@@ -320,7 +380,9 @@ def main():
     # Reading and writing use different objects on purpose: everything the page reads goes through a
     # transport that refuses every write verb, and the one route that writes cannot borrow it.
     writer = None if a.read_only else submitting.SshWriter(prof)
-    app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token, writer=writer)
+    # Downloading is reading, so a read-only console still gets a fetcher.
+    app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token, writer=writer,
+                     fetcher=out_mod.SshFetcher(prof))
     url = "http://127.0.0.1:%d/" % a.port
     print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
                                         prof["ssh"]["user"], prof["ssh"]["host"], url))

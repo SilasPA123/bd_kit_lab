@@ -46,7 +46,8 @@ class SubmitTests(Base):
         r = self.send(p["plan_token"])
         self.assertEqual((r["submitted"], r["job_id"]), (True, "123456"))
         kinds = [c[0] for c in self.w.calls]
-        self.assertEqual(kinds, ["mkdir", "send"])          # no local input here, so nothing to upload
+        # put_text is plain.json, the record a re-run is rebuilt from, written before sbatch
+        self.assertEqual(kinds, ["mkdir", "put_text", "send"])   # no local input, so nothing to upload
         self.assertEqual(self.w.calls[0][1], p["run_dir"] + "/inputs")
         self.assertEqual(self.w.calls[-1][2], p["script"], "the bytes sent must be the bytes shown")
 
@@ -64,7 +65,8 @@ class SubmitTests(Base):
         again = self.send(p["plan_token"])
         self.assertEqual((again["submitted"], again["already"]), (False, True))
         self.assertEqual(again["job_id"], first["job_id"])
-        self.assertEqual([c[0] for c in self.w.calls], ["mkdir", "send"], "nothing ran the second time")
+        self.assertEqual([c[0] for c in self.w.calls], ["mkdir", "put_text", "send"],
+                         "nothing ran the second time")
 
     def test_a_plan_whose_script_no_longer_renders_the_same_is_refused(self):
         """Defence in depth against a change between plan and submit: an edited adapter, a profile
@@ -99,7 +101,7 @@ class SubmitTests(Base):
         local = str(ROOT / "tests" / "tiny.pdb")
         p = self.make_plan(params={"pdb": local, "chains": "A"})
         self.send(p["plan_token"])
-        self.assertEqual([c[0] for c in self.w.calls], ["mkdir", "upload", "send"])
+        self.assertEqual([c[0] for c in self.w.calls], ["mkdir", "upload", "put_text", "send"])
         self.assertEqual(self.w.calls[1][1], local)
         self.assertTrue(self.w.calls[1][2].endswith("/inputs/tiny.pdb"))
 
@@ -160,6 +162,93 @@ class StoreTests(Base):
         rec = self.store.get(p["plan_token"])
         self.assertEqual(rec["params"], {"pdb": "/hpc/x/t.pdb", "chains": "A"})
         self.assertEqual(rec["run_id"], p["run_id"])
+
+
+class CancelTests(Base):
+    """scancel, step 7. The thing being proved is that it acts only on this user's own live jobs."""
+
+    def queue(self, text):
+        return ReadOnlyTransport(FakeTransport({"squeue": text}))
+
+    def test_a_live_job_of_mine_is_cancelled(self):
+        t = self.queue("62110609|RUNNING|plain_mpnn|common\n")
+        r = submit.cancel("62110609", PROF, t, self.w, log=str(self.log))
+        self.assertEqual((r["ok"], r["was"]), (True, "RUNNING"))
+        self.assertEqual(self.w.calls, [("cancel", "62110609")])
+
+    def test_a_job_squeue_does_not_return_is_not_cancelled(self):
+        """`-j` and `-u` together: squeue asked for an id alone would describe somebody else's job,
+        and an empty answer also covers a job that already finished. Both mean: not yours to cancel."""
+        t = self.queue("")
+        with self.assertRaises(submit.SubmitError) as cm:
+            submit.cancel("62110609", PROF, t, self.w, log=str(self.log))
+        self.assertEqual(cm.exception.code, "not_cancellable")
+        self.assertEqual(self.w.calls, [])
+
+    def test_a_job_id_that_is_not_a_number_never_reaches_squeue(self):
+        inner = FakeTransport({"squeue": "x"})
+        for bad in ("; scancel -u spa29", "all", "-u spa29", ""):
+            with self.assertRaises(submit.SubmitError, msg=bad) as cm:
+                submit.cancel(bad, PROF, ReadOnlyTransport(inner), self.w, log=str(self.log))
+            self.assertEqual(cm.exception.code, "bad_job_id")
+        self.assertEqual(inner.calls, [])
+        self.assertEqual(self.w.calls, [])
+
+    def test_a_row_for_a_different_id_is_not_taken_as_a_match(self):
+        t = self.queue("62110610|RUNNING|plain_mpnn|common\n")
+        with self.assertRaises(submit.SubmitError):
+            submit.cancel("62110609", PROF, t, self.w, log=str(self.log))
+        self.assertEqual(self.w.calls, [])
+
+    def test_a_cancel_is_audited(self):
+        t = self.queue("62110609|PENDING|plain_mpnn|common\n")
+        submit.cancel("62110609", PROF, t, self.w, log=str(self.log))
+        line = json.loads(self.log.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((line["event"], line["job_id"], line["state_was"]),
+                         ("cancelled", "62110609", "PENDING"))
+
+
+class RerunTests(Base):
+    """A re-run is rebuilt from the plain.json that submit wrote, never from the rendered script."""
+
+    def test_the_spec_a_submit_left_is_what_comes_back(self):
+        p = self.make_plan()
+        self.send(p["plan_token"])
+        written = [c for c in self.w.calls if c[0] == "put_text"][0]
+        self.assertTrue(written[1].endswith("/plain.json"))
+        t = ReadOnlyTransport(FakeTransport({"plain.json": written[2]}))
+        spec = submit.rerun_spec(PROF, t, p["run_id"])
+        self.assertEqual((spec["found"], spec["tool"]), (True, "mpnn"))
+        self.assertEqual(spec["params"], {"pdb": "/hpc/x/t.pdb", "chains": "A"})
+
+    def test_an_uploaded_input_points_at_the_old_runs_copy(self):
+        """Re-running must not depend on the local file still being on this machine."""
+        local = str(ROOT / "tests" / "tiny.pdb")
+        p = self.make_plan(params={"pdb": local, "chains": "A"})
+        self.send(p["plan_token"])
+        written = [c for c in self.w.calls if c[0] == "put_text"][0]
+        t = ReadOnlyTransport(FakeTransport({"plain.json": written[2]}))
+        spec = submit.rerun_spec(PROF, t, p["run_id"])
+        self.assertTrue(spec["params"]["pdb"].endswith("/inputs/tiny.pdb"))
+        self.assertTrue(spec["params"]["pdb"].startswith("/"))
+
+    def test_a_run_without_a_spec_says_so_instead_of_guessing(self):
+        t = ReadOnlyTransport(FakeTransport({"plain.json": "NO_SPEC\n"}))
+        spec = submit.rerun_spec(PROF, t, "20261118_214153_mpnn_uitest")
+        self.assertFalse(spec["found"])
+        self.assertIn("not recorded", spec["message"])
+
+    def test_unreadable_json_is_not_half_parsed(self):
+        t = ReadOnlyTransport(FakeTransport({"plain.json": "{broken"}))
+        self.assertFalse(submit.rerun_spec(PROF, t, "20261118_214153_mpnn_uitest")["found"])
+
+    def test_plain_json_is_written_before_sbatch(self):
+        """So a failure writing it costs nothing. Afterwards the job would already be queued."""
+        self.w = submit.FakeWriter(fail="put_text")
+        p = self.make_plan()
+        with self.assertRaises(submit.SubmitError):
+            self.send(p["plan_token"])
+        self.assertNotIn("send", [c[0] for c in self.w.calls])
 
 
 class WriterTests(unittest.TestCase):

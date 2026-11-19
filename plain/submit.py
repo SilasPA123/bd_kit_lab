@@ -42,6 +42,14 @@ class Writer(object):
         """Write job.sbatch into run_dir and sbatch it. Returns the raw sbatch output."""
         raise NotImplementedError
 
+    def put_text(self, remote_path, text):
+        """Write a small text file. Used for plain.json, the record a re-run is rebuilt from."""
+        raise NotImplementedError
+
+    def cancel(self, job_id):
+        """scancel one job. The caller has already checked it belongs to this user."""
+        raise NotImplementedError
+
 
 class SshWriter(Writer):
     def __init__(self, prof):
@@ -66,6 +74,18 @@ class SshWriter(Writer):
                               "the script is in the plan; nothing was queued")
         return (r.stdout or "").strip()
 
+    def put_text(self, remote_path, text):
+        r = core.ssh(self.prof, "cat > %s" % shlex.quote(remote_path), stdin=text)
+        if r.returncode:
+            raise SubmitError("write_failed", "could not write %s: %s"
+                              % (remote_path, (r.stderr or "").strip()[:200]))
+
+    def cancel(self, job_id):
+        r = core.ssh(self.prof, "scancel %s" % shlex.quote(str(job_id)))
+        if r.returncode:
+            raise SubmitError("cancel_failed", "scancel refused: %s" % (r.stderr or r.stdout).strip()[:200])
+        return (r.stdout or "").strip()
+
 
 class FakeWriter(Writer):
     """Test double. Records what would have been done; never touches anything."""
@@ -88,6 +108,17 @@ class FakeWriter(Writer):
         if self.fail == "send":
             raise SubmitError("sbatch_failed", "no")
         return "Submitted batch job %s" % self.job_id
+
+    def put_text(self, remote_path, text):
+        self.calls.append(("put_text", remote_path, text))
+        if self.fail == "put_text":
+            raise SubmitError("write_failed", "no")
+
+    def cancel(self, job_id):
+        self.calls.append(("cancel", str(job_id)))
+        if self.fail == "cancel":
+            raise SubmitError("cancel_failed", "no")
+        return ""
 
 
 # ------------------------------------------------------------------ the plans that may be submitted
@@ -176,6 +207,15 @@ def submit(token, store, prof, writer, confirm=False, log=None):
     writer.mkdir(rec["run_dir"] + "/inputs")
     for u in rec["uploads"]:
         writer.upload(u["local"], u["remote"], recursive=os.path.isdir(u["local"]))
+    # Written BEFORE sbatch, so a failure here costs nothing: nothing is queued yet. Afterwards it
+    # could not be allowed to fail, because the job would already be running. This is the only record
+    # of what a run was asked to do: job.sbatch holds the rendered command lines, not the parameters,
+    # and reconstructing `-p contigs=...` from a shell line is guesswork.
+    writer.put_text(rec["run_dir"] + "/plain.json", json.dumps(
+        {"run_id": rec["run_id"], "tool": rec["tool"], "params": rec["params"],
+         "overrides": rec["overrides"], "plan_token": token, "user": prof["ssh"]["user"],
+         "uploads": [{"param": u["param"], "remote": u["remote"]} for u in rec["uploads"]]},
+        indent=1, sort_keys=True) + "\n")
     out = writer.send(rec["run_dir"], script)
     m = JOB_ID_RE.search(out or "")
     job_id = m.group(1) if m else None
@@ -183,3 +223,66 @@ def submit(token, store, prof, writer, confirm=False, log=None):
     audit(log, dict(entry, event="submitted", job_id=job_id, sbatch=out))
     return {"ok": True, "submitted": True, "already": False, "job_id": job_id, "run_id": rec["run_id"],
             "run_dir": rec["run_dir"], "message": out}
+
+
+# ------------------------------------------------------------------ cancel and re-run (step 7)
+def owned_job(prof, transport, job_id):
+    """The queue row for `job_id` IF it belongs to this user and is still queued or running.
+
+    `-j` and `-u` together: asking squeue for a job id alone would happily describe somebody else's
+    job, and a cancel route must never act on one. A job that has already finished is not here, which
+    is why "nothing to cancel" and "not yours" are the same refusal from the outside: both mean this
+    user cannot cancel that id now.
+    """
+    if not str(job_id).isdigit():
+        raise SubmitError("bad_job_id", "a job id is a number, got %r" % (job_id,))
+    r = transport.run("squeue -h -j %s -u %s -o %s"
+                      % (shlex.quote(str(job_id)), shlex.quote(prof["ssh"]["user"]),
+                         shlex.quote("%i|%T|%j|%P")))
+    # squeue exits non-zero for an id that no longer exists, which is not an error here.
+    for line in (r.stdout or "").splitlines():
+        f = line.split("|")
+        if len(f) >= 4 and f[0] == str(job_id):
+            return {"job_id": f[0], "state": f[1], "name": f[2], "partition": f[3]}
+    return None
+
+
+def cancel(job_id, prof, transport, writer, log=None):
+    """scancel one of this user's queued or running jobs, after proving it is theirs."""
+    job = owned_job(prof, transport, job_id)
+    if not job:
+        raise SubmitError("not_cancellable", "job %s is not one of your queued or running jobs" % job_id,
+                          "it may have finished already, or it belongs to someone else")
+    out = writer.cancel(job_id)
+    audit(log or audit_path(prof), {"event": "cancelled", "job_id": str(job_id), "run_id": job["name"],
+                                    "user": prof["ssh"]["user"], "state_was": job["state"]})
+    return {"ok": True, "job_id": str(job_id), "was": job["state"], "message": out or "cancelled"}
+
+
+def rerun_spec(prof, transport, run_id):
+    """What a past run was asked to do, from the plain.json its submit wrote.
+
+    Runs submitted before this file existed, or by `launch.py run --submit`, do not have one. That is
+    reported as such: rebuilding parameters by reading the rendered shell lines back out of
+    job.sbatch would be guesswork, and a form filled with a guess is worse than an empty one.
+    """
+    d = api._run_dir(prof, run_id)
+    r = transport.run("bash -s", stdin='cat %s/plain.json 2>/dev/null || echo "NO_SPEC"\n' % shlex.quote(d))
+    if r.returncode != 0:
+        raise api.ApiError("cluster_unreachable", "could not read the run: %s"
+                           % (r.stderr or r.stdout).strip()[:200])
+    if r.stdout.startswith("NO_SPEC"):
+        return {"run_id": run_id, "found": False,
+                "message": "this run has no plain.json, so its parameters were not recorded",
+                "hint": "runs submitted from the console carry one; older runs and `launch.py run --submit` do not"}
+    try:
+        spec = json.loads(r.stdout)
+    except ValueError:
+        return {"run_id": run_id, "found": False, "message": "this run's plain.json is not readable JSON"}
+    # The uploaded inputs now live in the OLD run's inputs/, and that is where a re-run should read
+    # them from: re-uploading from this machine would need the local file to still be there.
+    for u in spec.get("uploads") or []:
+        if u.get("param") and u.get("remote"):
+            spec.setdefault("params", {})[u["param"]] = u["remote"]
+    return {"run_id": run_id, "found": True, "tool": spec.get("tool"), "params": spec.get("params") or {},
+            "overrides": spec.get("overrides") or {}}
