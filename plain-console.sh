@@ -19,11 +19,8 @@ for cand in python3 python; do
 done
 [ -n "$PY" ] || fail "No Python 3.9 or newer was found. Install it (macOS: https://www.python.org/downloads/ or brew install python; Linux: your package manager) and run this file again."
 
-[ -f cluster_profile.json ] || fail "This computer has not been set up yet: there is no cluster_profile.json.
-Open Claude Code in this folder and say:
-    Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
-See START_HERE.md."
-
+# The environment is built BEFORE the profile is checked: a fresh clone has no profile yet,
+# and the setup itself needs this venv to run the console's tests.
 if [ ! -f ui/.venv/.ready ]; then
   echo "First run. Creating ui/.venv and installing fastapi, uvicorn and httpx."
   echo "This needs the internet and takes about a minute."
@@ -36,6 +33,13 @@ if [ ! -f ui/.venv/.ready ]; then
   echo "Done."
   echo
 fi
+
+[ -f cluster_profile.json ] || fail "The environment is ready, but this computer has not been set up for the
+cluster yet: there is no cluster_profile.json, so there is nothing for the console to show.
+
+Open Claude Code in this folder and say:
+    Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
+Then run this file again. See START_HERE.md."
 
 echo "Starting the console. The browser opens on its own."
 echo "Keep this window open while you use it. Press Ctrl+C here to stop."
