@@ -91,12 +91,18 @@ class TtlCache(object):
             self._data.clear()
 
 
-def create_app(prof, transport, token, ttl=30, writer=None):
+def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
-    and without one this server has no way to submit: the route is still there, and it refuses."""
+    and without one this server has no way to submit: the route is still there, and it refuses.
+
+    `audit_log` is a path, and tests must pass one of their own: the default is the kit's `audit.log`,
+    which is a record of real submissions, and a test run writing into it would put entries there that
+    never happened. That is exactly what the first version of this did.
+    """
     app = FastAPI(title="plain", docs_url=None, redoc_url=None, openapi_url=None)
     cache = TtlCache(ttl)
     plans = submitting.PlanStore()
+    log_path = audit_log or submitting.audit_path(prof)
 
     def host_ok(value):
         return urlparse("//" + value).hostname in ("127.0.0.1", "localhost", "::1")
@@ -251,7 +257,7 @@ def create_app(prof, transport, token, ttl=30, writer=None):
                                          "restart it without --read-only to be able to submit")
         body = await request.json()
         return submitting.submit(str(body.get("plan_token") or ""), plans, prof, writer,
-                                 confirm=str(body.get("confirm", "")).lower() == "true")
+                                 confirm=str(body.get("confirm", "")).lower() == "true", log=log_path)
 
     @app.get("/api/structure")
     def structure_of(path: str):

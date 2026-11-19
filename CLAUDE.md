@@ -167,5 +167,9 @@ The `plan_token` is the sha256 of the rendered script, and the script contains t
 the run id it was issued with. Any change to any field voids it in the page, and `POST /api/runs` re-renders from the
 STORED parameters and compares before sending, so what goes to the cluster is the version that was reviewed. The
 console can only submit if it was given a `Writer`; `ui/server.py --read-only` does not build one and that route then
-answers 403. **Nothing has ever been submitted through this path yet**: the unit tests use `FakeWriter`, and the first
-real job (one `mpnn` on CPU, empty output directory) still needs to be run.
+answers 403. Validated live on 2026-11-18 with one `mpnn` job (62110609, partition `common`, COMPLETED in 9 s): the
+sha256 of `job.sbatch` on the cluster was byte for byte the `plan_token` the page had shown.
+
+`audit.log` (kit root, git-ignored) is a record of REAL submissions, so anything that submits in a test must be given
+its own path (`create_app(..., audit_log=...)`, `submit(..., log=...)`). The first version had no such parameter and
+the suite filled the real log with jobs that never existed; a test now asserts a full run leaves it untouched.

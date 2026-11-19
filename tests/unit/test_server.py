@@ -329,7 +329,12 @@ class SubmitRouteTests(unittest.TestCase):
         self.t = FakeTransport({"p_info": SPACE + NODES + "P|/hpc/x/t.pdb|file|4096\n",
                                 "sacct": SACCT, "chk()": ok})
         self.w = psub.FakeWriter()
-        app = server.create_app(prof, ReadOnlyTransport(self.t), TOKEN, writer=self.w)
+        # Its own audit log. The default is the kit's audit.log, a record of REAL submissions, and the
+        # first version of these tests filled it with entries for jobs that never existed.
+        import tempfile
+        self.log = Path(tempfile.mkdtemp()) / "audit.log"
+        app = server.create_app(prof, ReadOnlyTransport(self.t), TOKEN, writer=self.w,
+                                audit_log=str(self.log))
         self.c = TestClient(app, base_url="http://127.0.0.1:8765")
         self.h = {"X-Plain-Token": TOKEN}
 
@@ -386,6 +391,18 @@ class SubmitRouteTests(unittest.TestCase):
         self.assertEqual((r.status_code, r.json()["code"]), (428, "confirmation_required"))
         self.assertEqual(self.w.calls, [])
         self.assertEqual(self.send(plan_token=p["plan_token"], confirm="true").status_code, 200)
+
+    def test_the_suite_never_writes_the_kit_audit_log(self):
+        """The audit log is a record of real submissions. A test run that appended to it would put
+        entries there for jobs that never existed, which is how a log stops being evidence."""
+        from plain import core as pcore
+        kit_log = pcore.ROOT / "audit.log"
+        before = kit_log.read_text(encoding="utf-8") if kit_log.exists() else None
+        p = self.plan()
+        self.send(plan_token=p["plan_token"], confirm="true")
+        after = kit_log.read_text(encoding="utf-8") if kit_log.exists() else None
+        self.assertEqual(before, after)
+        self.assertIn("123456", self.log.read_text(encoding="utf-8"), "it logged to its own file")
 
     def test_the_submit_route_still_needs_the_session_token(self):
         p = self.plan()

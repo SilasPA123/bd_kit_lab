@@ -261,10 +261,24 @@ The page asks for a typed confirmation, the tool's own name, when the plan has a
 plain button otherwise. Typing in that field enables the button in place rather than redrawing, because a redraw
 would take the focus out of the field on every keystroke.
 
-Verified: 165 unit tests with no cluster, including the refusals above and a server-level plan-then-submit; and the
-whole flow driven in the browser against `FakeWriter` (the typed gate rejecting `rfd`, accepting `rfd1`, the job id
-coming back, the panel showing it). **Not verified: a single real submission.** The next step is one `mpnn` job on
-CPU, into an empty output directory, and that needs the user's go-ahead.
+Verified: 166 unit tests with no cluster, including the refusals above and a server-level plan-then-submit; the whole
+flow driven in the browser against `FakeWriter` (the typed gate rejecting `rfd`, accepting `rfd1`); and then, with the
+user's go-ahead, one real job.
+
+**The live run, 2026-11-18.** `ui/server.py` against the real profile, `mpnn` on a 94.8 KB local PDB, two sequences,
+submitted from the page. Job 62110609, partition `common`, COMPLETED in 9 s, rc=0, two real ProteinMPNN sequences of
+length 152 in `out/seqs/`. The run then appeared in the page's own run list with its log readable, so the round trip
+closes where it started.
+
+The claim the design exists for was checked by hash, not by eye: `sha256` of `job.sbatch` as it landed on the cluster
+is `37647e2312fedcde...`, byte for byte the `plan_token` the page computed from the script it had displayed. Sending
+the same token again returned job 62110609 with `submitted: false` and queued nothing.
+
+**A defect the live run exposed.** The audit log is a record of real submissions, and the test suite was writing into
+it: `create_app` had no way to be given another path, so every server-level submit test appended entries for jobs that
+never existed, under the real user's name and pointing at real run directories. `create_app(..., audit_log=...)` now
+takes one, the tests pass a temporary file, and a test asserts the kit's `audit.log` is unchanged by a full run. The
+12 invented lines were removed and the 2 real ones kept. A log that a test can write is not evidence of anything.
 
 ## Launching it
 
@@ -291,8 +305,8 @@ short GPU job into an empty output directory.
    message, not a crash, and so does a profile missing a key. 2b added the structure viewer above.
 3. **Built, 2026-11-18.** `plain/plan.py`, `POST /api/runs/plan`, `launch.py plan`, and the review panel. See
    "The preflight" below.
-4. **Built, 2026-11-18, not yet validated live.** `plain/submit.py`, `POST /api/runs`, the submit panel. See
-   "Sending a plan" below. The last rung of the ladder, one real `mpnn` job on CPU, has NOT been run.
+4. **Built and validated live, 2026-11-18.** `plain/submit.py`, `POST /api/runs`, the submit panel. See
+   "Sending a plan" below.
 5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
    so test it on a second machine or a fresh user account, not on a machine already set up.
 6. Outputs: selective fetch with the size check, the metrics parser, the viewer.
