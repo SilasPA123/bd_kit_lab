@@ -60,6 +60,15 @@ class ActionTests(unittest.TestCase):
         self.assertIn("chmod 711 /hpc/group/me", a["action"])
         self.assertIsNone(a["ask"], "there is nobody to ask: it is the user's own directory")
 
+    def test_a_system_directory_is_not_somebody_to_ask(self):
+        """/opt/apps and the OIT module tree are owned by root. "ask root for chmod 711" is advice
+        nobody can act on, so it names the lab and Duke OIT instead."""
+        owners = {"/opt/apps/x/params": {"dir": "/opt/apps", "user": "root"}}
+        a = advice.for_tool("colabfold", "blocked", blocked(key="weights_path", path="/opt/apps/x/params"),
+                            owners, "me", OK)
+        self.assertNotIn("chmod", a["action"])
+        self.assertIn("Duke OIT", a["action"])
+
     def test_the_one_case_the_user_can_fix_alone_says_so_instead_of_naming_an_owner(self):
         """mmseqs, cd-hit and seqkit are somebody else's non-executable files. `setup-bin` copies them
         into the user's own space, so the right answer is a command, not a request to another person."""

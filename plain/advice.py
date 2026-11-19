@@ -21,6 +21,9 @@ made-up install command would send someone to run a job that does not exist.
 """
 from .registry import ACCESS, REGISTRY
 
+#: Owners nobody in the lab can negotiate with: /opt/apps and the OIT module tree live here.
+_SYSTEM = ("root", "bin", "daemon")
+
 #: Worst first. The problem that decides the cause sentence.
 _ORDER = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE", "MISSING", "UNCHECKED")
 
@@ -152,6 +155,11 @@ def _action(name, status, acc, owner, owner_dir, mine):
         if acc.get("self_fix"):
             return ("run `%s`: it copies what you need into your own space instead of changing anyone "
                     "else's files" % acc["self_fix"])
+        if owner in _SYSTEM:
+            # /opt/apps and the OIT module tree are owned by root. "ask root for chmod 711" is advice
+            # nobody can act on, and it would send a lab member to argue with a system directory.
+            return ("that is a system directory (owned by %s), not the lab's, so nobody here can open it. "
+                    "Tell the lab, who can ask Duke OIT." % owner)
         if mine:
             return "that directory is yours: `chmod 711 %s` opens it without making it world readable" % owner_dir
         if owner:

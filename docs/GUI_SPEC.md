@@ -375,7 +375,14 @@ a tool this account cannot reach is work nobody gets back.
 Verified 2026-11-19 against the fake transport, with three failures seeded one per shape (a venv behind a private
 home, an env that is simply absent, a shared binary with no execute bit): the card, the New run banner and
 `POST /api/runs/plan` printed the same sentence, and clicking `colabdesign` in bindcraft2's "usable instead" moved
-the form to colabdesign and dropped the banner. 235 tests pass.
+the form to colabdesign and dropped the banner. 236 tests pass.
+
+Then against the real cluster, read-only. For spa29 every tool is `ok`, so nothing there exercises `whose`; a
+throwaway profile pointing one tool at `/root/not_a_venv` and another at a path that does not exist did: the
+first came back blocked, walked up to `/root` and named its real owner, and the second came back missing with no
+owner to ask. That probe is also what showed the first version advising someone to "ask root for `chmod 711`",
+which is how `/opt/apps` and the OIT module tree would have read. A system owner now points at the lab and Duke
+OIT instead, since that is the only move anybody has.
 
 **Something this exposed.** `health` keys its verdicts by path, and 13 paths in the real profile belong to two
 tools (af3 and alphafast share a model directory, boltz and mosaic a weights directory), so one `OK` can overwrite
