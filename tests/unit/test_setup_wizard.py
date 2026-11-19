@@ -105,5 +105,61 @@ class StartHereTests(unittest.TestCase):
         self.assertIn("git clone https://github.com/", head)
 
 
+
+class PythonBootstrapTests(unittest.TestCase):
+    """The wizard and the three launchers all have to name the same Python.
+
+    The launchers can install Python, because they run before one exists. The wizard cannot: it is
+    already inside the interpreter that is too old, so all it can do is hand over the same line. If
+    the two drift, one of them sends somebody to install something the other will not accept.
+    """
+
+    def setUp(self):
+        self.bat = (ROOT / "Plain Console.bat").read_text(encoding="utf-8")
+        self.sh = (ROOT / "plain-console.sh").read_text(encoding="utf-8")
+
+    def test_every_install_line_the_wizard_can_print_also_appears_in_a_launcher(self):
+        import setup
+        wanted = {"winget install --id Python.Python.3.12 -e": self.bat,
+                  "brew install python@3.12": self.sh,
+                  "sudo dnf install -y python3": self.sh,
+                  "sudo pacman -S --noconfirm python": self.sh}
+        src = ast.unparse(ast.parse((ROOT / "setup.py").read_text(encoding="utf-8")))
+        for line, launcher in wanted.items():
+            self.assertIn(line, src, "setup.py stopped offering: " + line)
+            self.assertIn(line, launcher, "a launcher stopped offering: " + line)
+        self.assertTrue(setup.python_install_line.__doc__)
+
+    def test_the_windows_launcher_recovers_the_interpreter_it_just_installed(self):
+        """A fresh install is not on an already-open window's PATH, so the launcher has to look
+        where winget puts it before telling anyone to reopen anything."""
+        self.assertIn("Programs", self.bat)
+        self.assertIn("Python3*", self.bat)
+        self.assertIn("call :findpy", self.bat, "the probe must be reusable after the install")
+
+    def test_nothing_is_installed_without_being_asked_first(self):
+        """Both launchers install software. Neither may do it silently.
+
+        The check has to find the line that RUNS the installer, not the one that prints it for the
+        reader: the printed copy comes first, so a naive search finds it and the test passes while
+        proving nothing.
+        """
+        run_bat = re.search(r"^winget install ", self.bat, re.M)
+        self.assertIsNotNone(run_bat, "the launcher no longer runs winget")
+        self.assertIn("set /p", self.bat[:run_bat.start()],
+                      "winget runs before anyone is asked")
+
+        run_sh = re.search(r"^\s*sh -c \"\$INSTALL\"", self.sh, re.M)
+        self.assertIsNotNone(run_sh, "the launcher no longer runs the install line")
+        self.assertIn("read -r ans", self.sh[:run_sh.start()],
+                      "the install line runs before anyone is asked")
+
+    def test_the_shell_launcher_checks_the_debian_venv_package(self):
+        """`python3 -m venv` fails on Debian and Ubuntu without python3-venv, and the error it
+        prints ("ensurepip is not available") reads like a bug in the kit."""
+        self.assertIn("import ensurepip", self.sh)
+        self.assertIn("python3-venv", self.sh)
+        self.assertIn("import ensurepip", (ROOT / "setup.py").read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()

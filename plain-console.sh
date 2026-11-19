@@ -17,7 +17,61 @@ for cand in python3 python; do
     PY="$cand"; break
   fi
 done
-[ -n "$PY" ] || fail "No Python 3.9 or newer was found. Install it (macOS: https://www.python.org/downloads/ or brew install python; Linux: your package manager) and run this file again."
+if [ -z "$PY" ]; then
+  echo "No Python 3.9 or newer was found on this computer."
+  echo
+  # Only the manager this machine actually has gets offered, so nobody is told to run brew on Fedora.
+  INSTALL=""
+  if command -v brew >/dev/null 2>&1; then INSTALL="brew install python@3.12"
+  elif command -v apt-get >/dev/null 2>&1; then INSTALL="sudo apt-get update && sudo apt-get install -y python3 python3-venv"
+  elif command -v dnf >/dev/null 2>&1; then INSTALL="sudo dnf install -y python3"
+  elif command -v pacman >/dev/null 2>&1; then INSTALL="sudo pacman -S --noconfirm python"
+  fi
+  [ -n "$INSTALL" ] || fail "Install Python 3.9 or newer (https://www.python.org/downloads/, or your package manager) and run this file again."
+  echo "This computer can install it with:"
+  echo
+  echo "    $INSTALL"
+  echo
+  case "$INSTALL" in
+    sudo*) echo "That line starts with sudo, so it will ask for YOUR OWN password, not a Duke one."; echo ;;
+  esac
+  printf 'Run that now? [Y/n]: '
+  read -r ans || ans=""
+  case "$ans" in
+    [nN]*) fail "Nothing was installed. Run this file again once Python is there." ;;
+  esac
+  echo
+  sh -c "$INSTALL" || fail "That did not finish. Run the line yourself in a terminal and read the error it prints."
+  echo
+  for cand in python3.12 python3 python; do
+    if command -v "$cand" >/dev/null 2>&1 &&
+       "$cand" -c 'import sys;raise SystemExit(0 if sys.version_info>=(3,9) else 1)' >/dev/null 2>&1; then
+      PY="$cand"; break
+    fi
+  done
+  [ -n "$PY" ] || fail "Python was installed, but this shell still has the PATH it started with.
+Close this window, open a new one, and run this file again."
+fi
+
+# Debian and Ubuntu split the venv machinery into a separate package, and the failure only shows up
+# at creation time as "ensurepip is not available", which reads like a bug in this script.
+if ! "$PY" -c 'import ensurepip' >/dev/null 2>&1; then
+  echo "This Python cannot create virtual environments: the ensurepip module is missing."
+  if command -v apt-get >/dev/null 2>&1; then
+    echo "On Debian and Ubuntu that is a separate package:"
+    echo
+    echo "    sudo apt-get install -y python3-venv"
+    echo
+    printf 'Run that now? [Y/n]: '
+    read -r ans || ans=""
+    case "$ans" in
+      [nN]*) fail "Nothing was installed." ;;
+    esac
+    sudo apt-get install -y python3-venv || fail "That did not finish. Run it yourself and read the error."
+  else
+    fail "Install the venv or ensurepip package for your Python and run this file again."
+  fi
+fi
 
 # The environment is built BEFORE the profile is checked: a fresh clone has no profile yet,
 # and the setup itself needs this venv to run the console's tests.

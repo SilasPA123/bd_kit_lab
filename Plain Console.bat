@@ -10,14 +10,42 @@ echo Plain Console
 echo.
 
 set "PY="
-py -3 -c "import sys;raise SystemExit(0 if sys.version_info>=(3,9) else 1)" >nul 2>&1 && set "PY=py -3"
-if not defined PY python -c "import sys;raise SystemExit(0 if sys.version_info>=(3,9) else 1)" >nul 2>&1 && set "PY=python"
-if not defined PY (
-  echo No Python 3.9 or newer was found on this computer.
-  echo Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH",
-  echo then run this file again.
-  goto :fail
-)
+call :findpy
+if defined PY goto :havepy
+
+echo No Python 3.9 or newer was found on this computer.
+echo.
+where winget >nul 2>&1 || goto :pymanual
+echo This computer has winget, Microsoft's own package manager, so it can be installed for you:
+echo.
+echo     winget install --id Python.Python.3.12 -e
+echo.
+echo It installs for your user only, needs no administrator rights, and touches nothing else.
+echo 3.12 and not the newest version, because every package the console needs has a ready-made
+echo build for 3.12.
+echo.
+set "ANS=Y"
+set /p "ANS=Install Python 3.12 now? [Y/n]: "
+if /i "%ANS%"=="n" goto :pymanual
+echo.
+winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+echo.
+call :findpy
+if defined PY goto :havepy
+rem A fresh install is not on THIS window's PATH: a process reads the PATH when it starts and keeps
+rem that copy. So look where winget actually put it before telling anyone to reopen anything.
+for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if exist "%%~D\python.exe" set PY="%%~D\python.exe"
+if defined PY goto :havepy
+echo Python was installed, but this window still has the PATH it started with.
+echo Close this window and double-click Plain Console.bat again.
+goto :fail
+
+:pymanual
+echo Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH",
+echo then close this window and run this file again.
+goto :fail
+
+:havepy
 
 rem The environment is built BEFORE the profile is checked: a fresh clone has no profile yet, and
 rem the setup itself needs this venv to run the console's tests.
@@ -69,3 +97,9 @@ exit /b 0
 echo.
 pause
 exit /b 1
+
+rem Called, not jumped to: `call` shares this window's variables, so PY set here is PY out there.
+:findpy
+py -3 -c "import sys;raise SystemExit(0 if sys.version_info>=(3,9) else 1)" >nul 2>&1 && set "PY=py -3"
+if not defined PY python -c "import sys;raise SystemExit(0 if sys.version_info>=(3,9) else 1)" >nul 2>&1 && set "PY=python"
+exit /b 0

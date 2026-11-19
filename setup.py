@@ -119,11 +119,48 @@ def accepted_fingerprint(netid, key, host):
 
 
 # ----------------------------------------------------------------- the steps
+def python_install_line():
+    """The one command that installs a current Python on THIS machine, or "" if we cannot tell.
+
+    Only the manager the machine actually has is offered: being told to run brew on Fedora, or apt
+    on a Mac, is worse than being told nothing. The launcher scripts choose the same way, so the
+    two never disagree.
+    """
+    if sys.platform == "win32":
+        return "winget install --id Python.Python.3.12 -e" if shutil.which("winget") else ""
+    for exe, line in (("brew", "brew install python@3.12"),
+                      ("apt-get", "sudo apt-get update && sudo apt-get install -y python3 python3-venv"),
+                      ("dnf", "sudo dnf install -y python3"),
+                      ("pacman", "sudo pacman -S --noconfirm python")):
+        if shutil.which(exe):
+            return line
+    return ""
+
+
 def step1_local_tools():
     step(1, "Local checks (nothing leaves this computer)")
     if sys.version_info < (3, 9):
-        stop("this is Python %d.%d; the toolbox needs 3.9 or newer" % sys.version_info[:2])
+        # This cannot install it for you: you are already inside the interpreter that is too old.
+        # So it hands over the exact line and gets out of the way.
+        line = python_install_line()
+        if line:
+            how = "Install a newer one with:\n\n    %s\n\n" % line
+        else:
+            how = "Install a newer one from https://www.python.org/downloads/\n"
+        stop("this is Python %d.%d, and the toolbox needs 3.9 or newer.\n%s"
+             "Then run the launcher again (Plain Console.bat, plain-console.command or"
+             " plain-console.sh), which will use the new one."
+             % (sys.version_info[:2] + (how,)))
     say("  Python %d.%d.%d  ok" % sys.version_info[:3])
+    say("  %-11s %s" % ("running", sys.executable))
+    # The console needs a virtual environment, and on Debian and Ubuntu the machinery for that is a
+    # separate package. Otherwise the failure appears much later as "ensurepip is not available",
+    # which reads like a bug in the kit. A warning, not a stop: the setup itself does not need it.
+    try:
+        import ensurepip                                            # noqa: F401
+    except ImportError:
+        say("  venv        MISSING. This Python cannot create virtual environments, so the console")
+        say("              will not start. On Debian or Ubuntu: sudo apt-get install -y python3-venv")
     for exe, why in (("ssh", "to reach the cluster"), ("scp", "to copy files"),
                      ("ssh-keygen", "to create your key")):
         found = shutil.which(exe)

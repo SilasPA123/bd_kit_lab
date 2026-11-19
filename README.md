@@ -4,8 +4,8 @@ A protein-design toolbox for the Duke DCC cluster, with a local console: a web p
 machine for your runs, their outputs, and what each tool needs in order to work for you.
 
 **Already have the folder? Read [START_HERE.md](START_HERE.md).** Double-click the launcher for your
-system and answer the setup questions. You do not need Claude, and you do not need to know what a
-virtual environment is.
+system and answer the setup questions. It checks for Python and offers to install it if the machine
+has none. You do not need Claude, and you do not need to know what a virtual environment is.
 
 Everything below is only about getting the folder onto a computer.
 

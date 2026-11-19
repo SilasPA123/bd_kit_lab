@@ -7,7 +7,9 @@ or from the command line with `launch.py`.
 ## What you need before you start
 
 - A Duke NetID with access to the DCC cluster and the `dhvi-gpu` partition
-- Python 3.9 or newer and OpenSSH (Windows 10/11, macOS and Linux have both)
+- OpenSSH, which Windows 10 and 11, macOS and Linux all ship with
+- Python 3.9 or newer. macOS and Linux normally have it; Windows does not. You do not have to
+  install it yourself: the launcher checks, and offers to install it for you if it is missing
 - A GitHub account that has been given access to the repository (it is private; ask Silas).
   [README.md](README.md) has the whole route, including what to do when a sign-in or a clone fails
 
@@ -38,8 +40,9 @@ route**: installing git, ssh keys, a token, GitHub Desktop, and the error messag
 | macOS | `plain-console.command` |
 | Linux | `plain-console.sh` |
 
-The first run builds a small virtual environment inside this folder (about a minute, needs the internet), then sees
-that the machine is not set up yet and offers to do it. Say yes. The setup is ten steps and takes about five minutes:
+The first run checks that this computer has Python 3.9 or newer, and offers to install it if it does not. Then it
+builds a small virtual environment inside this folder (about a minute, needs the internet), sees that the machine
+is not set up for the cluster yet, and offers to do that too. Say yes. The setup is ten steps and takes about five minutes:
 
 1. it checks Python, ssh and scp on this computer;
 2. it asks for your NetID;
