@@ -15,6 +15,12 @@ Single-target design for now. Everything the toolbox does on the cluster is an `
 the login node.
 
 ## Layout
+- `Plain Console.bat`,   one per platform, for the colleague who should not have to know what a venv is: first run
+  `plain-console.command`,  creates `ui/.venv` and installs `ui/requirements.txt`, later runs just start the console and
+  `plain-console.sh`     open the browser. Arguments pass through (`plain-console.sh --read-only`). Nothing is installed
+                         outside this folder and no admin rights are needed
+- `tests/run_tests.py`   the suite, plus what did NOT run. `--strict` fails on a skip: without FastAPI the plain
+                         `unittest discover` prints `OK (skipped=50)` and those 50 ARE the console
 - `launch.py`            local CLI: tools, recommend, doctor, run, plan, make-inputs, setup-bin, push, status, logs, optimize
 - `plain_api.py`         READ-ONLY CLI over the API: me, health, runs, queue, log, script, outputs, fetch (download)
 - `lab_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
@@ -138,7 +144,10 @@ Things that bite (details in the registry notes):
    and your reading of it in `LOG.md` so the next session can resume.
 
 ## Tests and checks (no cluster)
-`python -m unittest discover -s tests/unit -v` (the `ui` tests skip if FastAPI is not installed);
+`ui/.venv/Scripts/python tests/run_tests.py --strict` (`ui/.venv/bin/python` on macOS and Linux) is the real one: it
+must end with `skipped 0`. With the system Python the console's tests skip and `unittest` still says OK, which is
+exactly the trap this runner exists to close. Plain discovery still works for a quick loop:
+`python -m unittest discover -s tests/unit -v`;
 `python -m unittest optimization.tests.test_optimization`;
 `python -m py_compile launch.py plain_api.py plain/*.py`. After you edit anything in `plain/`, the golden sbatch snapshots in
 `tests/snapshots/` fail on any unintended change; update them only for an intended change and review the diff like code.
@@ -242,3 +251,13 @@ One thing this exposed and that is now pinned: `health` keys its verdicts by pat
 profile belong to two tools, so one `OK` can overwrite another tool's failure for the same path. That is safe only
 because the check kind comes from the profile KEY, not from the tool. `test_no_path_is_checked_two_different_ways`
 fails if a future tool breaks that.
+
+### Paths the kit does not ship
+Two installs belong to other people: the HBPLUS build and the PyRosetta conda env. Their paths run through that
+person's own directory, so the path carries their NetID, and this kit is cloned by colleagues. They ship as an
+EMPTY STRING, which is a marker, not a typo: `health` reports the tool `missing` with an `UNSET` problem and the
+advice says to ask the lab and names the profile key to put the answer in, while the adapter raises `KeyError`
+rather than render. That refusal is the point. An empty `env_path` rendered naively becomes `/bin/python`, which
+exists on the cluster, so the job would run under the wrong interpreter and return plausible nonsense.
+`tests/unit/test_kit_contents.py` pins both halves, and its first test fails if any shipped file ever contains a
+path under another member's directory again.

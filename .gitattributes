@@ -1,3 +1,6 @@
 * text=auto eol=lf
 *.pdb binary
 *.ckpt binary
+# cmd.exe mis-parses a batch file with LF line endings (labels and goto), so this one keeps CRLF
+# even though the rest of the repo is LF.
+*.bat text eol=crlf

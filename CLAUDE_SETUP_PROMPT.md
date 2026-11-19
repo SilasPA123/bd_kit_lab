@@ -32,9 +32,19 @@ Then work through the phases below IN ORDER. Do not skip a phase and do not batc
    out, say so and ask), (d) which lab or group directory they normally use on the cluster.
 
 ## Phase 1: Local checks (no cluster)
-1. `python -m unittest discover -s tests/unit` must pass (some `ui` tests skip without FastAPI; that is fine).
-2. `python -m py_compile launch.py plain_api.py setup_profile.py`.
-3. Report the result in one line. If anything fails, stop and diagnose before touching the cluster.
+1. Create the console's virtual environment FIRST, because a third of the test suite lives behind it. Either run the
+   launcher for this platform (`Plain Console.bat`, `plain-console.command`, `plain-console.sh`), which creates
+   `ui/.venv`, installs `ui/requirements.txt` and then stops because there is no profile yet, or do it by hand:
+   `python -m venv ui/.venv` then `ui/.venv/Scripts/python -m pip install -r ui/requirements.txt`
+   (`ui/.venv/bin/python` on macOS and Linux). It needs the internet, about a minute and about 50 MB.
+2. `ui/.venv/Scripts/python tests/run_tests.py --strict` (or `ui/.venv/bin/python ...`). It must end with
+   `skipped 0`. Do NOT use `python -m unittest discover -s tests/unit` for this check: without FastAPI it prints
+   `OK (skipped=50)`, and those 50 are the whole console (typed form, preflight, submit, outputs, cancel). A skip
+   is not a pass.
+3. `python -m py_compile launch.py plain_api.py setup_profile.py`.
+4. Report the result in one line, including the skipped count. If the venv cannot be created (no internet, blocked
+   proxy), say so plainly, note that the console is unavailable on this machine, run the suite with the system
+   Python anyway, and go on with the command line only.
 
 ## Phase 2: SSH access to dcc-login.oit.duke.edu (the cluster; the person does the interactive part)
 The toolbox calls `ssh` with `BatchMode=yes`, so it needs key authentication that works without any prompt.
@@ -79,8 +89,14 @@ directory the person already uses if they have one.
 2. `python plain_api.py health`. This tests every path in the profile AS THIS USER (read, execute, write) and gives each tool a
    status: `ok`, `blocked` (exists but this user cannot read or execute it), `missing`, `unwired`.
    Also run `python plain_api.py runs --days 7` and `python plain_api.py queue`.
-3. Write `docs/ACCESS_REPORT.md` locally: date, NetID, `user_paths_ok`, a table tool -> status -> problems, and for every
-   non-`ok` tool one line saying what the person should ask the owner of that install for. Do not attempt fixes.
+3. Write `docs/ACCESS_REPORT.md` locally: date, NetID, `user_paths_ok`, a table tool -> status -> problems. For the
+   "what to do" column do NOT write your own sentence: `health` already attaches an `advice` block per tool (cause,
+   action, whom to ask, what is usable instead), built from the failure, the owner of the directory that is actually
+   closed, and the registry. Copy that. It is the same sentence the console and the preflight show, and inventing a
+   second one is how two different instructions for the same problem end up in circulation. Do not attempt fixes.
+   Two paths are empty in the shipped profile on purpose (`protonpotts.hbplus_path`, `pyrosetta.env_path`): they live
+   under another person's directory, so the kit does not carry them. Those tools report `missing` with an `UNSET`
+   problem until the person asks the lab for the path and puts it in `cluster_profile.json`.
 4. Tell the person plainly which tools they can use today and which they cannot. Group them by purpose (design, sequence,
    structure prediction, scoring).
 5. If `user_paths_ok` is false, stop: the working directory is not writable or does not exist. Fix that before going on.
@@ -122,8 +138,16 @@ directory the person already uses if they have one.
    }
    ```
    Never add `launch.py run`, `ssh`, `scp` or `sbatch` to an allow-list: submissions must always ask.
-4. Optional UI (ask first): `python -m venv ui/.venv`, install `ui/requirements.txt` into it, run `ui/server.py`. It opens a local
-   read-only page (runs, logs, tool access) on 127.0.0.1. It cannot submit or cancel.
+4. Show them the console (the venv already exists from Phase 1). They start it by double-clicking the launcher for
+   their platform: `Plain Console.bat` on Windows, `plain-console.command` on macOS, `plain-console.sh` on Linux.
+   It opens `http://127.0.0.1:8765` in the browser and the window it leaves open is the server log; closing that
+   window stops it. The page has: the runs with their logs, the outputs and the parsed results, a Tools screen that
+   says per tool why it will not run and what to do, and a New run form that renders the exact sbatch, runs the
+   preflight and can submit. Tell them three things about it: it binds to 127.0.0.1 only and every call carries a
+   token embedded in the page, so another site in the same browser cannot drive it; everything it reads goes through
+   a transport that refuses to write; and a submit from the page is a real job on their account, with their own
+   approval, exactly like one from here. If they want a console that cannot submit at all, the launcher passes its
+   arguments through: `plain-console.sh --read-only`.
 5. Final message to the person, five lines maximum: what works, what is blocked and who to ask, where the access report is, the
    one-line way to start a new run ("tell me the target and goal"), and where the guide is (`docs/PIPELINE_GUIDE.md`).
 

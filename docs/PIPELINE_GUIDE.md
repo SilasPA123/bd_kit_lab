@@ -67,8 +67,12 @@ The API is the **read-only window** onto your runs. It answers "what is running,
 did it make" without being able to change anything. It has two forms:
 
 - **Command line** (what Claude uses): `python plain_api.py <command>` prints JSON.
-- **Local web page** (optional): `ui/server.py` starts a page at `http://127.0.0.1:8765` with a table of runs, log viewer and
-  a tools tab. It only listens on your own machine.
+- **Local console**: double-click `Plain Console.bat` (Windows), `plain-console.command` (macOS) or `plain-console.sh`
+  (Linux). The first run builds its own virtual environment inside the folder; after that it opens
+  `http://127.0.0.1:8765`: your runs and their logs, the outputs and the parsed results, a Tools screen that says why a
+  tool will not run and what to do, and a New run form that shows the exact `sbatch`, runs the preflight and can submit.
+  It listens on your own machine only, every call carries a token embedded in the page, and everything it reads goes
+  through a transport that cannot write. Start it with `--read-only` if you want one that cannot submit at all.
 
 | Command | Answers |
 |---|---|
@@ -151,6 +155,7 @@ Prompts that work well:
 ## 9. Keeping the toolbox up to date
 
 The kit is a snapshot (see the date in `CLAUDE.md`). Tool installs on the cluster belong to the lab members who built them,
-and they can change. When something that used to work stops working, run `health` first. New versions of the kit arrive as a
-new zip. Unzip it over the old folder, or into a new one, and keep your own `cluster_profile.json`, `projects/` and
-`outputs/` (copy them across if you use a new folder).
+and they can change. When something that used to work stops working, run `health` first. New versions arrive through git: run `git pull` in this
+folder. Your own `cluster_profile.json`, `projects/`, `outputs/` and `ui/.venv` are not tracked, so a pull never touches
+them. If `git pull` reports a conflict in a file you edited yourself, keep your copy and tell the person who maintains
+the kit.

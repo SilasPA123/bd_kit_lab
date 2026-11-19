@@ -392,12 +392,27 @@ rather than from the tool, which is true today in both profiles and is now pinne
 
 ## Launching it
 
-The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
+**Built and validated, 2026-11-19.** The colleague must not have to know what a venv is. One file per
+platform, next to `START_HERE.md`: `Plain Console.bat` (Windows), `plain-console.command` (macOS),
+`plain-console.sh` (Linux). First run creates `ui/.venv`, installs `ui/requirements.txt`, starts the server
+and opens the browser; later runs start it straight away. The window stays open and is the server's log. No
+admin rights, no PATH changes, nothing installed outside the folder. Arguments pass through, so
+`plain-console.sh --read-only` gives a console that cannot submit.
 
-- `Plain Console.bat` (Windows), `plain-console.command` (macOS), `plain-console.sh` (Linux).
-- First run: create `ui/.venv`, install `ui/requirements.txt` into it, start the server, open the browser.
-  Later runs: start the server, open the browser. The window stays open and is the server's log.
-- No admin rights, no PATH changes, nothing installed outside the folder.
+Three details that are not decoration:
+
+- **The install marker.** `ui/.venv/.ready` is written only after `pip install` succeeds. Testing for the
+  venv directory instead would skip the install forever after one interrupted first run, and the console
+  would then fail on `import fastapi` with no way back short of deleting the folder.
+- **CRLF.** `.gitattributes` gives `*.bat` `eol=crlf`. The repo is otherwise LF, and cmd.exe mis-parses a
+  batch file with LF line endings in exactly the places this one uses them (labels and `goto`).
+- **No profile, no console.** Both launchers stop with the setup sentence when `cluster_profile.json` is
+  absent, which is the state every new machine starts in.
+
+Verified on Windows: with no profile it prints the setup instruction and exits 1; first run built the venv,
+wrote the marker and served the page (`200`, and `/api/me` without the token is `401`); second run started
+in seconds; the suite then ran under `ui/.venv` with **246 tests and 0 skipped**, against 50 skipped under
+the system Python.
 
 ## Build order, with the validation ladder
 
@@ -418,7 +433,9 @@ short GPU job into an empty output directory.
 4. **Built and validated live, 2026-11-18.** `plain/submit.py`, `POST /api/runs`, the submit panel. See
    "Sending a plan" below.
 5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
-   so test it on a second machine or a fresh user account, not on a machine already set up.
+   so test it on a second machine or a fresh user account, not on a machine already set up. NOT BUILT: the first
+   install is still Claude Code following `CLAUDE_SETUP_PROMPT.md`, which was rewritten on 2026-11-19 to create
+   `ui/.venv` before the tests run and to hand the console over at the end.
 6. **Built, 2026-11-18.** `plain/outputs.py`, `plain/metrics.py`, `GET /api/runs/{id}/outputs` and `/metrics`,
    `POST /{id}/fetch`, and the Outputs and Results tabs. See "Getting the outputs back" below. The structure
    viewer for a downloaded result is NOT part of it: the viewer draws a target to pick hotspots off, and
