@@ -15,6 +15,7 @@ nonsense instead of failing.
     python -m unittest discover -s tests/unit -v
 """
 import json
+import os
 import re
 from fnmatch import fnmatch
 import subprocess
@@ -192,6 +193,48 @@ class Esmfold2PinTests(unittest.TestCase):
             self.assertIn("Dead config", note, name)
             self.assertIn("esmfold2.lock.json", note, name)
 
+
+
+class LauncherModeTests(unittest.TestCase):
+    """The Unix launchers have to be executable, and they were not.
+
+    They went in as mode 100644 and stayed there for several commits. On Windows nothing shows it:
+    core.filemode is false, so a chmod never reaches the index. On macOS the Finder refuses to open
+    a .command file without the bit ("you do not have appropriate access privileges"), which is
+    exactly the double-click START_HERE.md tells a Mac user to do.
+
+    Unlike the NetID guard above, this one is allowed to be inconclusive: on POSIX the filesystem is
+    the authority and is always there, and on Windows the bit has no meaning locally, so git is the
+    only source and its absence leaves nothing to check.
+    """
+
+    FILES = ("plain-console.sh", "plain-console.command")
+
+    def test_they_are_executable(self):
+        if os.name == "posix":
+            for name in self.FILES:
+                self.assertTrue(os.access(ROOT / name, os.X_OK), name + " is not executable")
+            return
+        try:
+            out = subprocess.run(["git", "ls-files", "-s"] + list(self.FILES),
+                                 cwd=ROOT, capture_output=True, text=True)
+        except (OSError, subprocess.SubprocessError):
+            return
+        rows = [L.split() for L in out.stdout.splitlines() if L.strip()]
+        if not rows:
+            return
+        for row in rows:
+            self.assertEqual(row[0], "100755", row[-1] + " is mode " + row[0] + " in git")
+
+    def test_the_batch_file_is_not_marked_executable(self):
+        """cmd.exe does not care, and a 100755 .bat only confuses a diff."""
+        try:
+            out = subprocess.run(["git", "ls-files", "-s", "Plain Console.bat"],
+                                 cwd=ROOT, capture_output=True, text=True)
+        except (OSError, subprocess.SubprocessError):
+            return
+        if out.stdout.strip():
+            self.assertEqual(out.stdout.split()[0], "100644")
 
 if __name__ == "__main__":
     unittest.main()
