@@ -41,9 +41,21 @@ If it prints a version, skip this step.
 
 | System | How |
 |---|---|
-| Windows | https://git-scm.com/download/win, or `winget install --id Git.Git`. Accept the defaults; they include the credential helper that signs you in through the browser |
+| Windows | `winget install --id Git.Git -e` in PowerShell, or the installer from https://git-scm.com/download/win if `winget` is not recognized either. Accept the defaults; they include the credential helper that signs you in through the browser |
 | macOS | run `git --version` and accept the Command Line Tools prompt, or `brew install git` |
 | Linux | `sudo apt install git` (Debian, Ubuntu) or `sudo dnf install git` (Fedora, RHEL) |
+
+Then **close the terminal and open a new one**. A window that was already open keeps the PATH it started
+with, so it will go on saying `git is not recognized` no matter what you install. This is the first thing
+to try when an install seems to have done nothing.
+
+One more Windows trap worth knowing: GitHub Desktop carries its own private copy of git and does not put
+it on the PATH. So a machine can clone perfectly well with Desktop's buttons and still answer
+`'git' is not recognized` in a terminal. Do not point your PATH at that copy; Desktop moves it on every
+update and your PATH breaks silently. Install Git for Windows as above, which stands on its own.
+
+Nothing in the kit itself ever runs git: it is needed only to get this folder and to update it. Once the
+folder is on your machine, the launcher and the console work on a computer with no git at all.
 
 ### 3. Get the folder
 
@@ -120,7 +132,7 @@ directory, which is a real tradeoff and your call.
 | `Permission denied (publickey)` | The ssh route, with the key not yet on https://github.com/settings/keys |
 | Windows keeps using the wrong account | Control Panel, Credential Manager, Windows Credentials, delete the `git:https://github.com` entry, then clone again |
 | macOS keeps using the wrong account | Keychain Access, search `github.com`, delete the internet password, then clone again |
-| `git: command not found` | Step 2 |
+| `git: command not found`, `'git' is not recognized` | Step 2. If you just installed it, open a NEW terminal |
 | None of the above | Ask Silas for a copy of the folder. It is lab code, not a secret |
 
 ### If you do want `gh`

@@ -16,6 +16,7 @@ nonsense instead of failing.
 """
 import json
 import re
+from fnmatch import fnmatch
 import subprocess
 import sys
 import unittest
@@ -38,9 +39,53 @@ UNSHIPPED = {("protonpotts", "hbplus_path"), ("protonpotts_design", "hbplus_path
              ("pyrosetta", "env_path")}
 
 
+def _ignore_patterns():
+    """The kit's own .gitignore, so the fallback below does not have to repeat it and drift."""
+    text = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    return [L.strip() for L in text.splitlines() if L.strip() and not L.startswith("#")]
+
+
+def _is_local_state(rel, patterns):
+    """Would git ignore this? Only the plain forms .gitignore actually uses here: a directory name,
+    a `*.ext` glob, or a literal name or path. git remains the authority; this is the fallback."""
+    parts = set(rel.parts)
+    for pat in patterns:
+        if pat.endswith("/"):
+            if pat.rstrip("/").split("/")[-1] in parts:
+                return True
+        elif "*" in pat:
+            if fnmatch(rel.name, pat):
+                return True
+        elif rel.as_posix() == pat or rel.name == pat:
+            return True
+    return False
+
+
 def tracked():
-    out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True)
-    return [ROOT / f for f in out.stdout.split("\n") if f.strip()]
+    """The files this kit ships: by `git ls-files` when that can answer, by walking the tree when not.
+
+    The fallback is not a nicety. The README now offers a ZIP download as a last resort, and a ZIP has
+    no `.git`, so `git ls-files` printed nothing, the scan below ran over zero files, and the test
+    PASSED. A guard that passes when it cannot look is worse than no guard. The same happens on a
+    machine with no git on the PATH, which on Windows is common enough that someone was going to hit
+    it. So: ask git, believe the answer only if it is non-empty, otherwise walk the tree minus
+    whatever .gitignore names; and the caller asserts the list is not empty either way.
+
+    The walk has to skip ignored files, not just be tidy: a developer's own `cluster_profile.json`
+    holds the real paths, including the ones under another person's directory, and scanning it would
+    fail the guard below for a file that is never shipped.
+    """
+    try:
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True)
+        files = [ROOT / f for f in out.stdout.split("\n") if f.strip()]
+    except (OSError, subprocess.SubprocessError):
+        files = []
+    if files:
+        return files
+    patterns = _ignore_patterns()
+    return [f for f in ROOT.rglob("*")
+            if f.is_file() and ".git" not in f.relative_to(ROOT).parts
+            and not _is_local_state(f.relative_to(ROOT), patterns)]
 
 
 class NetIdTests(unittest.TestCase):
@@ -48,6 +93,7 @@ class NetIdTests(unittest.TestCase):
         """The guard against this coming back. A new tool that needs somebody else's install must
         ship an empty string and ask the lab, not the path."""
         files = tracked()
+        self.assertTrue(files, "nothing to scan: a guard that cannot look must not pass")
         self.assertGreater(len(files), 20, "git ls-files found nothing: is this a checkout?")
         hits = []
         for f in files:
