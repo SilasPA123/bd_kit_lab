@@ -93,6 +93,47 @@ class HealthTests(unittest.TestCase):
         no_pred = api.health(prof, FakeTransport({"chk()": "\n".join(base + ["OK|/lab/ProteinMPNN", "NOEXEC|/g/af3.sif"])}))
         self.assertNotEqual(no_pred["tools"]["optimize_mpnn"]["status"], "ok")      # no usable predictor at all
 
+    def test_no_path_is_checked_two_different_ways(self):
+        """health keys its verdicts by PATH, and 13 paths in the real profile belong to two tools
+        (af3 and alphafast share a model directory, boltz and mosaic a weights directory). That is
+        safe only while the check KIND follows the profile key rather than the tool, so the same path
+        always gets the same verdict. A new tool whose `source_bin` is another tool's `install_path`
+        would break that silently, and the last line printed would decide. This is the guard."""
+        for name in ("lab_profile.json", "tests/snapshots/profile_frozen.json"):
+            kinds = {}
+            for tool, key, kind, path in api.profile_paths(json.loads((ROOT / name).read_text())):
+                self.assertEqual(kinds.setdefault(path, kind), kind,
+                                 "%s: %s is checked as both %s and %s (%s/%s)"
+                                 % (name, path, kinds[path], kind, tool, key))
+
+    def test_a_closed_directory_comes_back_with_its_owner(self):
+        """The `whose` lines are what turns "NOACCESS /hpc/home/xyz12/..." into "ask xyz12". They are
+        extra lines in the same output, so a verdict parser that ignores them keeps working."""
+        out = "\n".join([
+            "OK|/lab/ProteinMPNN", "NOACCESS|/g/spa/rfd4/.venv",
+            "WHO|/g/spa/rfd4/.venv|/hpc/home/xyz12|xyz12",
+            "OK|/g/spa/hf", "MISSING|/g/spa/boltz_venv", "WHO|/g/spa/boltz_venv|/g/spa|spa",
+            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/PipelinePlain",
+        ])
+        h = api.health(PROF, FakeTransport({"chk()": out}))
+        self.assertEqual(h["tools"]["rfd4"]["advice"]["ask"], {"user": "xyz12", "dir": "/hpc/home/xyz12"})
+        self.assertIn("xyz12", h["tools"]["rfd4"]["advice"]["action"])
+        # A missing path has an owner too (the deepest directory that does exist), but nobody to ask:
+        # it is not a permission problem, so the action is the install, not a request to a person.
+        self.assertIsNone(h["tools"]["boltz"]["advice"]["ask"])
+        self.assertIsNone(h["tools"]["mpnn"]["advice"], "a working tool has nothing to advise")
+
+    def test_an_unmapped_nfs_owner_cannot_inject_anything_into_the_page(self):
+        """stat prints whatever the id maps to, and that string is about to be shown to a person."""
+        out = "\n".join([
+            "OK|/lab/ProteinMPNN", "NOACCESS|/g/spa/rfd4/.venv",
+            "WHO|/g/spa/rfd4/.venv|/hpc/home/x|<script>alert(1)</script>",
+            "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
+            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/PipelinePlain",
+        ])
+        h = api.health(PROF, FakeTransport({"chk()": out}))
+        self.assertEqual(h["tools"]["rfd4"]["advice"]["ask"]["user"], "scriptalert1script")
+
     def test_script_is_read_only_and_valid_bash(self):
         script = api.health_script(api.profile_paths(PROF))
         ReadOnlyTransport(FakeTransport())._check(script, "script")       # must not raise

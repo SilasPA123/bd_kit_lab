@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 
+from . import advice
 from .adapters import ADAPTERS
 from .registry import REGISTRY
 
@@ -71,17 +72,30 @@ def profile_paths(prof):
     return items
 
 
-_CHK = r'''chk() {
+# `whose` answers the question a failed check leaves behind: whom do I ask? It walks up from the path
+# until something can still be seen, and reports that directory and its owner. The first directory you
+# cannot enter is exactly where the permission stops, and for a MISSING path the deepest one that does
+# exist is where the trail ends. Only called for a path that already failed, so it costs nothing when
+# everything is fine, and like the rest of this script it only reads.
+_CHK = r'''whose() {
+  q="$2"; n=0
+  while [ -n "$q" ] && [ "$q" != "/" ] && [ "$n" -lt 16 ]; do
+    if u=$(stat -c %U "$q" 2>/dev/null); then echo "WHO|$1|$q|$u"; return; fi
+    q="${q%/*}"; n=$((n+1))
+  done
+  echo "WHO|$1||"
+}
+chk() {
   k="$1"; p="$2"
   if ! s=$(stat -c %F "$p" 2>&1); then
-    case "$s" in *ermission*) echo "NOACCESS|$p";; *) echo "MISSING|$p";; esac; return
+    case "$s" in *ermission*) echo "NOACCESS|$p";; *) echo "MISSING|$p";; esac; whose "$p" "$p"; return
   fi
   case "$k" in
     interp) t=$(readlink -f "$p/bin/python" 2>/dev/null)
-            if [ -n "$t" ] && [ -x "$t" ]; then echo "OK|$p"; else echo "NOEXEC|$p|$t"; fi;;
-    exec)   if [ -x "$p" ]; then echo "OK|$p"; else echo "NOEXEC|$p"; fi;;
-    write)  if [ -w "$p" ]; then echo "OK|$p"; else echo "NOWRITE|$p"; fi;;
-    *)      if [ -r "$p" ]; then echo "OK|$p"; else echo "NOREAD|$p"; fi;;
+            if [ -n "$t" ] && [ -x "$t" ]; then echo "OK|$p"; else echo "NOEXEC|$p|$t"; whose "$p" "${t:-$p}"; fi;;
+    exec)   if [ -x "$p" ]; then echo "OK|$p"; else echo "NOEXEC|$p"; whose "$p" "$p"; fi;;
+    write)  if [ -w "$p" ]; then echo "OK|$p"; else echo "NOWRITE|$p"; whose "$p" "$p"; fi;;
+    *)      if [ -r "$p" ]; then echo "OK|$p"; else echo "NOREAD|$p"; whose "$p" "$p"; fi;;
   esac
 }
 '''
@@ -96,6 +110,7 @@ def health_script(items):
 
 
 _BLOCKING = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE")
+_USERNAME = re.compile(r"[^A-Za-z0-9._-]")
 
 
 _SEVERITY = ("ok", "unwired", "no_profile", "missing", "blocked")      # worst last
@@ -134,11 +149,17 @@ def health(prof, transport):
     if r.returncode != 0:
         raise ApiError("cluster_unreachable", "health check failed: %s" % (r.stderr or r.stdout).strip()[:200],
                        "check ssh key and network, then run `python launch.py doctor`")
-    verdict = {}
+    # Keyed by path, so two tools that name the same directory share its verdict. That holds
+    # because the check kind comes from the profile KEY, not from the tool, and a test pins it.
+    verdict, owners = {}, {}
     for line in r.stdout.splitlines():
         parts = line.split("|")
         if len(parts) >= 2 and parts[0] in ("OK", "MISSING") + _BLOCKING:
             verdict[parts[1]] = parts[0]
+        elif parts[0] == "WHO" and len(parts) >= 4 and parts[3]:
+            # On NFS an unmapped uid comes back as a number or as nobody; it is reported as given and
+            # only sanitised, because a username is about to be shown to someone as "ask this person".
+            owners[parts[1]] = {"dir": parts[2], "user": _USERNAME.sub("", parts[3])[:32]}
     tools = {}
     for name in sorted(REGISTRY):
         wired = _is_wired(name)
@@ -158,6 +179,13 @@ def health(prof, transport):
             status = "ok"
         tools[name] = {"status": status, "problems": probs}
     _derive_driver_status(tools)
+    # The diagnosis above says WHAT is wrong. advice says what to do about it, which is the only part
+    # a lab member can act on, and it needs the owners (from the cluster) and ACCESS (from the
+    # registry) together. Attached here so every consumer, page and CLI and preflight, gets the same
+    # sentence instead of writing its own.
+    ok_tools = {n for n, t in tools.items() if t["status"] == "ok"}
+    for name, t in tools.items():
+        t["advice"] = advice.for_tool(name, t["status"], t["problems"], owners, prof["ssh"]["user"], ok_tools)
     user =[{"key": k, "path": p, "status": verdict.get(p, "UNCHECKED")} for t, k, _kind, p in items if t == "_user"]
     return {"user": prof["ssh"]["user"], "tools": tools, "user_paths": user,
             "user_paths_ok": all(x["status"] == "OK" for x in user)}

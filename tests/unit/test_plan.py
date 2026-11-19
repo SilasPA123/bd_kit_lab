@@ -271,9 +271,22 @@ class PlanTests(unittest.TestCase):
         p = self.run_plan(health=health)
         c = next(c for c in p["checks"] if c["id"] == "tool_access")
         self.assertEqual(c["status"], "fail")
-        self.assertIn("NOACCESS", c["message"])
+        self.assertIn("closed to your account", c["message"])     # the cause, not the raw status word
+        self.assertIn("/home/x/.local", c["message"])               # the path stays, for whoever debugs it
         self.assertIn("chmod 711", c["hint"])
         self.assertFalse(p["ok"])
+
+    def test_the_plan_says_the_same_thing_the_tools_screen_says(self):
+        """The hint is api.health's advice, not a second opinion written here: two screens that
+        disagree about why a run is refused send the person to ask which one is right."""
+        adv = {"cause": "its weights are not where your profile says it is", "path": "/g/w",
+               "action": "ask OTHERGROUP to let your account in", "instead": ["esmfold2", "boltz"]}
+        health = {"tools": {"mpnn": {"status": "blocked", "problems": [], "advice": adv}}}
+        self.t.responses = facts("P|/hpc/x/t.pdb|file|10\n")
+        c = next(c for c in self.run_plan(health=health)["checks"] if c["id"] == "tool_access")
+        self.assertIn(adv["cause"], c["message"])
+        self.assertIn(adv["action"], c["hint"])
+        self.assertIn("esmfold2, boltz", c["hint"])
 
     def test_access_not_checked_is_unknown_not_a_pass(self):
         self.t.responses = facts("P|/hpc/x/t.pdb|file|10\n")

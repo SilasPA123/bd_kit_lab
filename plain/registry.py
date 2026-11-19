@@ -415,3 +415,57 @@ REGISTRY = {
 
 #: Tools whose adapter needs a binary copied into the user's own space by `launch.py setup-bin`.
 LOCAL_BIN = {name: t["needs_local_bin"] for name, t in REGISTRY.items() if t.get("needs_local_bin")}
+
+
+#: What to DO when `health` says a tool is blocked or missing, as facts rather than prose.
+#:
+#: `health` can say a path is unreadable and who owns it, because it asks the cluster. What it cannot
+#: know is whether the thing has an install script, whether this user can fix it alone, or whether it
+#: belongs to the lab at all. That is what this table carries, and `plain/advice.py` turns the two
+#: halves into one sentence a lab member can act on.
+#:
+#:   owner_kind  lab     built by a lab member in the group space: its owner can re-run the install
+#:               foreign another group's or Duke OIT's install: not ours to fix
+#:               module  an environment module, loaded with `module load`, not a directory we own
+#:   install     the job in the lab's toolbox copy (pipeline_plain/maintenance/) that builds it. Those
+#:               scripts are NOT in this kit on purpose: an install is a compute-node job, run by
+#:               whoever owns the install directory.
+#:   self_fix    a command THIS user can run themselves, right now, to fix it
+#:   note        one clause appended to the action, where the install has a quirk that changes it
+#:
+#: A tool absent from this table is not a mistake: it gets the generic action for its status, which is
+#: still true. An invented install script would not be.
+ACCESS = {
+    "rfd1": dict(owner_kind="lab"),
+    "rfd3": dict(owner_kind="lab"),
+    "rfd4": dict(owner_kind="lab", install="maintenance/create_rfd4_env.sbatch"),
+    "rfd4_search": dict(owner_kind="lab", install="maintenance/create_rfd4_env.sbatch"),
+    "rfd4_evaluate": dict(owner_kind="lab", install="maintenance/create_rfd4_env.sbatch"),
+    "rfdesign": dict(owner_kind="lab", install="maintenance/create_rfdesign_env.sbatch"),
+    "bindcraft": dict(owner_kind="lab", note="never pip-install into this env, it is shared"),
+    "bindcraft2": dict(owner_kind="lab"),
+    "colabdesign": dict(owner_kind="lab", note="it rides the shared BindCraft conda env"),
+    "mosaic": dict(owner_kind="lab"),
+    "boltzgen": dict(owner_kind="lab", install="maintenance/add_boltzgen_to_boltz_venv.sbatch"),
+    "boltz": dict(owner_kind="lab", install="maintenance/create_boltz_venv.sbatch"),
+    "mpnn": dict(owner_kind="lab"),
+    "af3": dict(owner_kind="lab"),
+    "alphafast": dict(owner_kind="lab"),
+    "esmfold2": dict(owner_kind="lab", note="its two pins live in your profile; do not remove them"),
+    "colabfold": dict(owner_kind="module", note="it is the Duke OIT module ColabFold/1.5.5, so there is "
+                                                "nothing of ours to repair: check `module avail` on a node"),
+    "rfaa": dict(owner_kind="lab", install="maintenance/create_rfaa_env.sbatch",
+                 note="its code, weights and sequence DBs are the WieheLab copy, used in place"),
+    "pyrosetta": dict(owner_kind="foreign",
+                      note="it runs in another dhvi member's conda env (OTHERGROUP), not an install of ours"),
+    "protonpotts": dict(owner_kind="lab", install="maintenance/create_protonpotts_venv.sbatch",
+                        note="it also needs HBPLUS, which belongs to another group and is run in place"),
+    "protonpotts_design": dict(owner_kind="lab", install="maintenance/create_protonpotts_venv.sbatch"),
+    "novelty": dict(owner_kind="lab", install="maintenance/create_novelty_env.sbatch",
+                    note="that job also downloads about 8 GB of weights and four reference databases"),
+    "evopro": dict(owner_kind="lab", install="maintenance/create_evopro_env.sbatch"),
+    "raygun": dict(owner_kind="lab", install="maintenance/create_raygun_env.sbatch"),
+    "mmseqs2": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
+    "cdhit": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
+    "seqkit": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
+}

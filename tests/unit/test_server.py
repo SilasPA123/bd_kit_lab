@@ -556,6 +556,22 @@ class PageTests(unittest.TestCase):
         self.assertRegex(self.PAGE, r'id="romode"[^>]*hidden')
         self.assertIn("m.read_only", self.PAGE)
 
+    def test_a_tool_that_cannot_run_says_what_to_do_and_not_only_which_path_failed(self):
+        """"blocked, NOACCESS /hpc/home/xyz12/.local/..." is a diagnosis for whoever built the kit.
+        The advice is the part a lab member can act on, so the card leads with it, and the new-run
+        form warns before the fields rather than after the preflight refuses them."""
+        self.assertIn("adviceHTML(h[t.name] && h[t.name].advice", self.PAGE, "the tool card dropped the advice")
+        self.assertIn("acc.advice", self.PAGE, "the new-run form does not warn about the chosen tool")
+        self.assertNotIn("Why blocked: ", self.PAGE, "that label belonged to the old raw-problem panel")
+
+    def test_the_page_shows_the_servers_sentences_and_writes_none_of_its_own(self):
+        """Two screens explaining the same failure differently send the person to ask which is right.
+        Every word comes from plain/advice.py; the page only marks up `code` spans."""
+        for invented in ("chmod 711", "setup_profile.py --netid", "maintenance/create"):
+            self.assertNotIn(invented, self.PAGE, "the page is writing its own advice: %r" % invented)
+        self.assertIn('esc(s).replace(/`([^`]+)`/g, "<code>$1</code>")', self.PAGE,
+                      "mark() must escape before it marks up, or a path could carry HTML into the page")
+
 
 if __name__ == "__main__":
     unittest.main()

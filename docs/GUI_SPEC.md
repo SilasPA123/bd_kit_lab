@@ -333,6 +333,56 @@ driven by what the server says (`/api/me` carries `read_only`), and `PageTests` 
 the page against denying a capability it has. A page that lies in the reassuring direction is worse than one that
 says nothing.
 
+## When a tool will not run (built 2026-11-19)
+
+`health` was already precise about WHAT is wrong: it checks every path in the profile as the user who runs it, and
+tells a venv whose Python cannot be executed from a directory that does not exist. What it could not do was tell a
+lab member what to do about it. `bindcraft2: blocked, NOACCESS /hpc/home/xyz12/.local/...` is a diagnosis for
+whoever built the kit and a dead end for everybody else: is the tool broken, not installed, or simply somebody
+else's, and who is that somebody?
+
+`plain/advice.py` turns the same facts into one cause, one action and the alternatives, from three sources that
+are deliberately kept apart:
+
+- **The failure statuses** give the cause, in words rather than in profile keys: "its virtual environment exists,
+  but a directory on the way to it is closed to your account".
+- **The cluster gives the owner.** The health script now has a `whose` helper that walks up from a failed path
+  until something can still be seen, and prints that directory and its owner. The first directory you cannot
+  enter is exactly where the permission stops, so that is the person to ask, and for a missing path the deepest
+  directory that does exist is where the trail ends. It only runs for a path that already failed.
+- **`registry.ACCESS` gives what the cluster cannot know:** whether an install job exists (`maintenance/*.sbatch`,
+  in the lab's toolbox copy, never in this kit), whether this user can fix it alone (`setup-bin` copies mmseqs,
+  cd-hit and seqkit into their own space, which is the one case that needs nobody's permission), and whose the
+  install is (lab, another group, or an OIT module).
+
+Plus one thing that is none of the three: the **alternatives are the tools that came back `ok` in that same health
+run**, filtered to the same category or an overlapping `best_for`, so the suggestion cannot go stale and never
+offers a tool that is itself broken.
+
+Two rules it keeps:
+
+- **Never invent an action.** A tool with no ACCESS entry and no discoverable owner gets the generic action for
+  its status, which is still true. A made-up install command sends someone to run a job that does not exist.
+- **One sentence, everywhere.** The advice is attached to `health`, so the Tools screen, the New run form and the
+  preflight all print the same words. Two screens explaining the same failure differently send the person to ask
+  which one is right, and `PageTests` now fails if the page starts writing advice of its own.
+
+In the page: the tool card leads with the advice and keeps the raw paths under it for whoever is debugging; the
+alternatives are buttons (in the tools list a capture-phase listener catches them, because the expanded panel
+stops the click bubbling); and the New run form warns **before** the fields, since filling in eight parameters for
+a tool this account cannot reach is work nobody gets back.
+
+Verified 2026-11-19 against the fake transport, with three failures seeded one per shape (a venv behind a private
+home, an env that is simply absent, a shared binary with no execute bit): the card, the New run banner and
+`POST /api/runs/plan` printed the same sentence, and clicking `colabdesign` in bindcraft2's "usable instead" moved
+the form to colabdesign and dropped the banner. 235 tests pass.
+
+**Something this exposed.** `health` keys its verdicts by path, and 13 paths in the real profile belong to two
+tools (af3 and alphafast share a model directory, boltz and mosaic a weights directory), so one `OK` can overwrite
+another tool's failure for the same path. That is correct only while the check KIND comes from the profile key
+rather than from the tool, which is true today in both profiles and is now pinned by a test. A future tool whose
+`source_bin` is another tool's `install_path` would otherwise decide the verdict by whichever line printed last.
+
 ## Launching it
 
 The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
@@ -377,8 +427,8 @@ design. They belong after step 4 has been used in anger for a while.
 ## Open questions
 
 - Nine tools are blocked for everyone but their owner, because their Python interpreter sits under a home
-  directory that is not traversable. The GUI will report this correctly and cannot fix it. The fix is
-  `chmod 711 ~/.local` on the owner's account.
+  directory that is not traversable. The GUI reports this correctly, names the owner it found, and cannot fix
+  it. The fix is `chmod 711 ~/.local` on the owner's account. (See "When a tool will not run" above.)
 - The AF3 weights have their own terms of use. Whether shared lab use is covered is a question for the PI, not
   for this code.
 - `health` can only prove the colleague case when a colleague runs it. Everything here is written from one

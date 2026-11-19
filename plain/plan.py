@@ -19,7 +19,7 @@ import json
 import os
 import shlex
 
-from . import api, core
+from . import advice, api, core
 from .adapters import ADAPTERS
 from .registry import REGISTRY
 
@@ -288,12 +288,20 @@ def _tool_check(tool, health):
         return _check("tool_access", "Tool access", "unknown",
                       "the health check returned no verdict for %s" % tool,
                       "open the Tools screen and refresh, then read the reason there")
+    # The cause and the action come from api.health, which built them from the failure, the owner of
+    # the directory where the permission stops, and the registry. The preflight does not write its own
+    # version: the screen that refuses the run and the screen that lists the tools must say the same
+    # thing, or the person is left deciding which of the two to believe.
+    # Fall back to computing it here if the caller handed over a health dict that predates advice:
+    # it is a pure function of the problems, so the only thing lost is the owner the cluster found.
+    adv = ((health.get("tools", {}).get(tool) or {}).get("advice")
+           or advice.for_tool(tool, st, probs) or {})
     detail = "; ".join("%s %s" % (p.get("status"), p.get("path")) for p in probs[:3]) or st
-    hint = {"blocked": "the install belongs to another user; ask its owner for `chmod 711` on their home "
-                       "and ~/.local, or use a tool marked ok",
-            "no_profile": "your cluster_profile.json has no block for this tool; re-run setup_profile.py",
-            "missing": "the paths in your profile do not exist on the cluster any more",
-            "unwired": "this tool has no adapter in this kit"}.get(st, "")
+    if adv.get("cause"):
+        detail = adv["cause"] + (" (%s)" % adv["path"] if adv.get("path") else "")
+    hint = adv.get("action", "")
+    if adv.get("instead"):
+        hint += "  Usable instead: %s." % ", ".join(adv["instead"])
     return _check("tool_access", "Tool access", "fail", "%s is %s: %s" % (tool, st, detail), hint)
 
 

@@ -2,7 +2,8 @@
 """Read-only command line over plain/api.py: what is running, what finished, what a run printed.
 
     python plain_api.py me                       # who/where this profile points at (no cluster call)
-    python plain_api.py health                   # which tools YOU can use (one read-only ssh call)
+    python plain_api.py health                   # which tools YOU can use, and for each one that you
+                                                 # cannot, why and what to do (one read-only ssh call)
     python plain_api.py runs [--days 14] [--limit 30]
     python plain_api.py queue                    # who holds the GPU partition right now
     python plain_api.py log <run_id> [--lines 80]

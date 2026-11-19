@@ -41,6 +41,9 @@ the login node.
 - `plain/metrics.py`     reads the numbers out of what was DOWNLOADED (local files only, never a cluster call):
                          ProteinMPNN FASTA headers, AF3/AlphaFast summary confidences, small CSVs. Histidine count is
                          a column of every sequence, not an option
+- `plain/advice.py`      why a tool will not run and what to DO about it: one cause, one action, whom to ask, and
+                         the alternatives that are usable right now. Pure, no cluster call. Attached to `health`,
+                         so the Tools screen, the New run form and the preflight all say the same sentence
 - `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
@@ -211,3 +214,31 @@ refusal from outside, which is correct, since both mean this user cannot cancel 
 Note a duplication: `plain_api.py outputs|fetch` is the older CLI version of the same two operations, with its own
 shape (`--only` patterns, `--max-mb`). The GUI does not use it, and `plain/outputs.py` is what the API routes call.
 Changing one does not change the other.
+
+### When a tool will not run
+`health` says WHAT is wrong (`blocked`, `missing`, `no_profile`, `unwired`, with the paths that failed). That is a
+diagnosis, and for anyone who did not build this kit it is a dead end. `plain/advice.py` turns it into a cause, an
+action and the alternatives, and `health` attaches it to every tool, so the Tools screen, the New run form and the
+preflight print the same words instead of three versions of them.
+
+It is built from three sources that must stay apart:
+- the failure statuses, which give the cause in words ("its virtual environment exists, but a directory on the way
+  to it is closed to your account");
+- the cluster, which gives the owner: the health script's `whose` helper walks up from a failed path until
+  something can still be seen and prints that directory and its owner, because the first directory you cannot
+  enter is where the permission stops. It runs only for a path that already failed;
+- `registry.ACCESS`, which carries what the cluster cannot know: the install job (`maintenance/*.sbatch`, in the
+  lab's toolbox copy, deliberately NOT in this kit, since an install is a compute-node job run by whoever owns
+  the directory), the one case the user can fix alone (`setup-bin`, for mmseqs/cd-hit/seqkit), and whose install
+  it is (lab, another group, an OIT module).
+The alternatives are neither: they are the tools that came back `ok` in that same health run, in the same category
+or sharing a `best_for`, so they cannot go stale and never offer a tool that is itself broken.
+
+Two rules. **Never invent an action**: a tool with no ACCESS entry and no discoverable owner gets the generic
+action for its status, which is still true, while a made-up install command sends someone to run a job that does
+not exist. **Never write a second version of it**: a test fails if the page starts producing advice of its own.
+
+One thing this exposed and that is now pinned: `health` keys its verdicts by path, and 13 paths in the real
+profile belong to two tools, so one `OK` can overwrite another tool's failure for the same path. That is safe only
+because the check kind comes from the profile KEY, not from the tool. `test_no_path_is_checked_two_different_ways`
+fails if a future tool breaks that.

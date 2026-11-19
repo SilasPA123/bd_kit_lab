@@ -104,6 +104,16 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .tool .more{margin-top:4px;border-top:1px solid var(--soft);padding-top:8px;font-size:13px;cursor:auto;display:grid;gap:8px}
 .tool dl{display:grid;grid-template-columns:minmax(120px,max-content) 1fr;gap:3px 14px;margin:0}
 .tool dt{font-family:var(--mono);font-size:12px} .tool dd{margin:0;color:var(--muted)}
+/* why a tool will not run, and what to do about it. The sentences come from plain/advice.py: the
+   page never writes its own, or the Tools screen and the preflight would disagree. */
+.adv{border:1px solid var(--line);border-left:3px solid var(--pend);border-radius:6px;padding:8px 10px;display:grid;gap:5px;font-size:13px}
+.adv.stop{border-left-color:var(--bad)}
+.adv .why{font-weight:600}
+.adv .do,.adv .alt{color:var(--muted)}
+.adv code{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.adv .where{font-family:var(--mono);font-size:11.5px;color:var(--muted);word-break:break-all}
+.adv .alt button{font:inherit;font-family:var(--mono);font-size:12px;color:var(--accent);background:none;border:1px solid var(--line);border-radius:4px;padding:0 5px;cursor:pointer}
+.adv .alt button:hover{border-color:var(--accent)}
 .tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px}
 .note{color:var(--muted);font-size:13px;margin:0 0 12px;max-width:80ch}
 .loading{color:var(--muted);padding:24px 16px}
@@ -583,8 +593,26 @@ function doRerun() {
   }).catch(showError);
 }
 
-/* ---------- tools ---------- */
+/* ---------- tools ----------
+   A tool that will not run is useless to a lab member until the page says what to do about it, so the
+   card leads with the advice the server computed (cause, action, who to ask) and keeps the raw paths
+   underneath for whoever is debugging. The sentences are never written here: plain/advice.py builds
+   them once, and the preflight shows the same ones. */
 var ORDER = ["backbone", "sequence", "structure", "optimize", "score", "analysis"];
+function mark(s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>"); }   /* escape FIRST, then mark up */
+function adviceHTML(a, st, probs, pick) {
+  if (!a) return "";
+  var alt = a.instead || [];
+  return '<div class="adv' + (st === "blocked" || st === "missing" ? " stop" : "") + '">' +
+    '<div class="why">' + esc(a.cause) + '</div>' +
+    '<div class="do">' + mark(a.action) + '</div>' +
+    (a.note ? '<div class="do">' + esc(a.note) + '</div>' : "") +
+    (alt.length ? '<div class="alt">Usable instead: ' + alt.map(function (n) {
+      return '<button data-' + pick + '="' + esc(n) + '">' + esc(n) + '</button>'; }).join(" ") + '</div>' : "") +
+    ((probs || []).length ? '<div class="where">' + probs.map(function (p) {
+      return esc(String(p.status).toLowerCase() + "  " + p.key + "  " + p.path); }).join("<br>") + '</div>'
+      : (a.path ? '<div class="where">' + esc(a.path) + '</div>' : "")) + '</div>';
+}
 function renderTools() {
   if (!S.tools.length) return;
   var h = S.health ? S.health.tools : {};
@@ -600,8 +628,9 @@ function renderTools() {
       var probs = (h[t.name] && h[t.name].problems || []);
       var more = open ? '<div class="more" onclick="event.stopPropagation()">' +
         '<div>' + esc(t.summary) + '</div>' +
-        (t.blocked ? '<div class="dim">Why blocked: ' + esc(t.blocked) + '</div>' : "") +
-        (probs.length ? '<dl>' + probs.map(function (p) { return '<dt>' + esc(p.status.toLowerCase()) + '</dt><dd class="mono">' + esc(p.key) + ' ' + esc(p.path) + '</dd>'; }).join("") + '</dl>' : "") +
+        adviceHTML(h[t.name] && h[t.name].advice, st, probs, "alt") +
+        (!(h[t.name] && h[t.name].advice) && t.blocked      /* catalogue arrives before health, and health can fail */
+          ? '<div class="dim">Why it has no adapter: ' + esc(t.blocked) + '</div>' : "") +
         (Object.keys(t.params).length ? '<dl>' + Object.keys(t.params).map(function (k) { return '<dt>' + esc(k) + '</dt><dd>' + esc(t.params[k]) + '</dd>'; }).join("") + '</dl>' : "") +
         (t.outputs ? '<div class="dim">Outputs: ' + esc(t.outputs) + '</div>' : "") +
         (t.notes ? '<div class="dim">' + esc(t.notes) + '</div>' : "") + '</div>' : "";
@@ -614,7 +643,8 @@ function renderTools() {
     var n = {ok: 0, blocked: 0, missing: 0};
     Object.keys(h).forEach(function (k) { if (n[h[k].status] !== undefined) n[h[k].status]++; });
     $("toolsnote").textContent = "Tested for " + S.health.user + " on the cluster: " + n.ok + " ready, " + n.blocked + " blocked, " + n.missing +
-      " not installed. Blocked means the tool exists but this account cannot read or execute part of it.";
+      " not installed. Blocked means the tool exists but this account cannot read or execute part of it. " +
+      "Open any tool that is not ready: it says why, and what to do about it.";
   }
 }
 
@@ -705,7 +735,13 @@ function renderForm() {
   var gnote = Object.keys(groups).map(function (g) {
     return "Give exactly one of " + groups[g].join(" or ") + ".";
   }).join(" ");
-  var html = '<div class="card sec"><h3>Parameters for ' + esc(S.newTool) + '</h3>' +
+  // Said BEFORE the form, not after the preflight refuses it: filling in eight parameters for a tool
+  // this account cannot reach is work nobody gets back.
+  var acc = S.health && S.health.tools ? S.health.tools[S.newTool] : null;
+  var html = (acc && acc.advice
+    ? '<div class="card sec"><h3>' + esc(S.newTool) + " is " + esc(String(acc.status).replace("_", " ")) + '</h3>' +
+      adviceHTML(acc.advice, acc.status, acc.problems, "newtool") + '</div>' : "") +
+    '<div class="card sec"><h3>Parameters for ' + esc(S.newTool) + '</h3>' +
     (gnote ? '<p class="note">' + esc(gnote) + '</p>' : "") +
     '<div class="fields">' + basic.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs); }).join("") + '</div>';
   if (adv.length) {
@@ -1163,6 +1199,7 @@ $("nform").addEventListener("change", onFormChange);
 $("nform").onclick = function (e) {
   if (e.target.id === "nprevbtn") doPreview();
   if (e.target.id === "nplanbtn") doPlan();
+  pickTool(e);                 /* "usable instead: esmfold2" switches the form to that tool */
 };
 $("nview").onclick = function (e) {
   var id = e.target.id;
@@ -1252,6 +1289,12 @@ function toggleTool(e) {
 }
 $("groups").onclick = toggleTool;
 $("groups").onkeydown = function (ev) { if (ev.key === "Enter") toggleTool(ev); };
+// Capture phase on purpose: the expanded panel stops the click bubbling (so reading it does not
+// collapse the card), which would swallow this one on the way back up. Going down, it arrives first.
+$("groups").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-alt]");
+  if (b) { S.open = b.dataset.alt; renderTools(); document.getElementById("groups").scrollIntoView({block: "start"}); }
+}, true);
 
 call("/api/me").then(function (m) {
   $("who").innerHTML = '<b>' + esc(m.user) + '</b><span class="dim">@' + esc(m.host.split(".")[0]) + '</span>';
