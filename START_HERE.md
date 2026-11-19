@@ -1,14 +1,15 @@
 # START HERE
 
 This folder is the **pipeline_plain lab kit**: a protein-design toolbox for the Duke DCC cluster. You operate it
-through Claude Code, and it comes with a local console (a web page on your own machine) for your runs, their outputs
-and what each tool needs.
+through a local console (a web page on your own machine) that shows your runs, their outputs and what each tool needs,
+or from the command line with `launch.py`.
 
 ## What you need before you start
 
 - A Duke NetID with access to the DCC cluster and the `dhvi-gpu` partition
 - Python 3.9 or newer and OpenSSH (Windows 10/11, macOS and Linux have both)
-- A GitHub account that has been given access to the repository (it is private; ask Silas)
+- A GitHub account that has been given access to the repository (it is private; ask Silas).
+  [README.md](README.md) has the whole route, including what to do when a sign-in or a clone fails
 
 You do NOT need Claude Code. The setup and the console both work without it. If you do have it, there is
 a second path below that uses it.
@@ -18,12 +19,16 @@ a second path below that uses it.
 The kit lives at **https://github.com/SilasPA123/pipeline_plain_labkit** (private). Clone it, do not download a zip:
 cloning is what lets you get later versions with `git pull`.
 
-    gh auth login                                        # once per computer, opens the browser
-    gh repo clone SilasPA123/pipeline_plain_labkit       # or: git clone https://github.com/SilasPA123/pipeline_plain_labkit.git
+    git clone https://github.com/SilasPA123/pipeline_plain_labkit.git
 
-GitHub Desktop does the same thing with buttons: File, Clone repository, pick `pipeline_plain_labkit`, choose where it
-goes. Put it somewhere permanent (for example `C:\Users\<you>\PipelinePlain` or `~/PipelinePlain`), not in Downloads,
+On Windows and macOS that opens a browser window once, you sign in to GitHub, and it is done. GitHub Desktop does the
+same thing with buttons: File, Clone repository, pick `pipeline_plain_labkit`, choose where it goes. Put it somewhere
+permanent (for example `C:\Users\<you>\PipelinePlain` or `~/PipelinePlain`), not in Downloads,
 and avoid paths with spaces.
+
+If the clone or the sign-in fails, or you are on Linux with no browser helper, **[README.md](README.md) has every
+route**: installing git, ssh keys, a token, GitHub Desktop, and the error messages one by one. You do not need the
+`gh` command for any of it.
 
 ## 2. Double-click the launcher
 
@@ -34,18 +39,20 @@ and avoid paths with spaces.
 | Linux | `plain-console.sh` |
 
 The first run builds a small virtual environment inside this folder (about a minute, needs the internet), then sees
-that the machine is not set up yet and offers to do it. Say yes. The setup is nine steps and takes about five minutes:
+that the machine is not set up yet and offers to do it. Say yes. The setup is ten steps and takes about five minutes:
 
 1. it checks Python, ssh and scp on this computer;
 2. it asks for your NetID;
 3. it makes key-based ssh work. If your key is not on the cluster yet, it prints one line for you to run in another
-   window, because that step needs your Duke password and a Duo approval and no script should handle those;
+   window, because that step needs your Duke password and a Duo approval and no script should handle those. It also
+   checks which key the server actually accepted, because `ssh -i` offers your other keys as well;
 4. it looks at what you can write to on the cluster, read-only, and lets you choose where your runs will live;
 5. it writes your profile, `cluster_profile.json`, on this computer;
 6. it creates your directories on the cluster, after showing you exactly which ones;
-7. it tests every tool path as your account and tells you what you can use, what you cannot, and what to ask for;
-8. it copies the job scripts into your own directory on the cluster;
-9. it offers one tiny test job, so you know the whole chain works.
+7. it copies the job scripts into your own directory on the cluster;
+8. it copies the small CPU utilities into your own space, because the lab's copies are not executable by you;
+9. it tests every tool path as your account and tells you what you can use, what you cannot, and what to ask for;
+10. it offers one tiny test job, so you know the whole chain works.
 
 Everything that writes on the cluster is described first and asks you. You can stop at any point and run it again:
 `python setup.py`.

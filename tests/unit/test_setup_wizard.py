@@ -7,6 +7,7 @@ profile-writing call, and both have to keep agreeing with the rest of the toolbo
     python -m unittest discover -s tests/unit -v
 """
 import ast
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -76,6 +77,32 @@ class SmokeCommandTests(unittest.TestCase):
                 if "seqkit" in items:
                     return items
         self.fail("the smoke-test command line is no longer a literal list in setup.py")
+
+
+class StartHereTests(unittest.TestCase):
+    """START_HERE.md walks a lab member through the same steps the wizard prints.
+
+    It said "nine steps" and listed them in the wrong order for a while after step 8 (setup-bin) was
+    added, which is how a reader ends up looking for a step that is not there and skipping the one that
+    matters. The count is cheap to check, so it is checked.
+    """
+
+    def setUp(self):
+        self.text = (ROOT / "START_HERE.md").read_text(encoding="utf-8")
+
+    def test_the_numbered_walkthrough_has_exactly_as_many_items_as_the_wizard_has_steps(self):
+        import setup
+        steps = setup.STEPS
+        items = re.findall(r"^(\d+)\. it ", self.text, re.M)
+        self.assertEqual([int(i) for i in items], list(range(1, steps + 1)),
+                         "START_HERE's list and setup.py's STEPS have drifted apart")
+
+    def test_it_does_not_lead_with_the_optional_gh_command(self):
+        """`gh` is not installed by default on any system and nothing in the kit needs it. It was the
+        first command a new reader saw, and it failed on a real machine."""
+        head = self.text.split("## 2.")[0]
+        self.assertNotIn("gh auth login", head)
+        self.assertIn("git clone https://github.com/", head)
 
 
 if __name__ == "__main__":
