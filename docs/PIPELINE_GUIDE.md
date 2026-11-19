@@ -61,6 +61,13 @@ Three ideas to remember:
 | `projects/` | Your own work: one folder per project with inputs and a `LOG.md` |
 | `outputs/` | Files you downloaded from the cluster |
 
+## 3b. Setting a machine up
+
+`python setup.py`, or just double-click the launcher, which offers it. Nine steps, about five minutes, and it asks
+before anything that writes on the cluster. One step it cannot do for you: adding your public key to your cluster
+account needs your Duke password and a Duo approval, so it prints the exact line to run in another window and waits.
+If you use Claude Code, `CLAUDE_SETUP_PROMPT.md` is the same setup with someone who can diagnose what goes wrong.
+
 ## 4. The API: what it is for
 
 The API is the **read-only window** onto your runs. It answers "what is running, what finished, what did it print, what files

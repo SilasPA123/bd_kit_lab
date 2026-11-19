@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Set this computer up for the Duke DCC cluster. Standard library only, no Claude needed.
+
+Nine steps, in order: check the local tools, ask for your NetID, get key-based ssh working, look at
+what you can write to on the cluster, write your profile, create your directories, find out which
+tools you can actually use, copy the job scripts across, and (optional) run one tiny test job.
+
+    python setup.py
+
+Everything that would WRITE on the cluster is described first and asks you before it happens, and it
+says which side it happens on. Reading is never asked about. One step cannot be automated at all:
+installing your public key needs your Duke password and a Duo prompt, so the script prints the exact
+command and waits while you run it yourself in another window.
+
+Run it again whenever you want: it offers to keep or replace what is already there.
+"""
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PROFILE = ROOT / "cluster_profile.json"
+NETID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
+PATH_OK = re.compile(r"^/[A-Za-z0-9._/@+-]+$")
+WINDOWS = os.name == "nt"
+STEPS = 9
+
+
+# ----------------------------------------------------------------- talking to the person
+def say(msg=""):
+    print(msg, flush=True)
+
+
+def step(n, title):
+    say()
+    say("=" * 72)
+    say("Step %d of %d: %s" % (n, STEPS, title))
+    say("=" * 72)
+
+
+def stop(msg):
+    say()
+    say("Stopped: %s" % msg)
+    say("Nothing was left half-done on the cluster. Fix this and run `python setup.py` again.")
+    sys.exit(1)
+
+
+def ask(question, default=""):
+    suffix = " [%s]: " % default if default else ": "
+    while True:
+        try:
+            answer = input(question + suffix).strip()
+        except EOFError:
+            stop("no answer given (the script needs a terminal it can read from)")
+        if answer or default:
+            return answer or default
+
+
+def confirm(question, default=True):
+    """Every cluster write goes through here. The question always names what will be created."""
+    hint = "[Y/n]" if default else "[y/N]"
+    try:
+        answer = input("%s %s " % (question, hint)).strip().lower()
+    except EOFError:
+        stop("no answer given")
+    if not answer:
+        return default
+    return answer.startswith("y")
+
+
+# ----------------------------------------------------------------- running things
+def local(cmd, capture=True, timeout=None):
+    """Run a LOCAL command, printing it first so nothing happens that was not shown."""
+    say("  $ %s" % " ".join(cmd))
+    return subprocess.run(cmd, capture_output=capture, text=True, timeout=timeout)
+
+
+def ssh_read(netid, key, host, remote, timeout=60):
+    """A read-only command on the login node. BatchMode means it never waits for a password."""
+    cmd = ["ssh"]
+    if key:
+        cmd += ["-i", os.path.expanduser(key)]
+    cmd += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "%s@%s" % (netid, host), remote]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+# ----------------------------------------------------------------- the steps
+def step1_local_tools():
+    step(1, "Local checks (nothing leaves this computer)")
+    if sys.version_info < (3, 9):
+        stop("this is Python %d.%d; the toolbox needs 3.9 or newer" % sys.version_info[:2])
+    say("  Python %d.%d.%d  ok" % sys.version_info[:3])
+    for exe, why in (("ssh", "to reach the cluster"), ("scp", "to copy files"),
+                     ("ssh-keygen", "to create your key")):
+        found = shutil.which(exe)
+        if not found:
+            stop("%s was not found on your PATH, and it is needed %s.\n"
+                 "Windows 10 and 11: Settings, Apps, Optional features, add 'OpenSSH Client'.\n"
+                 "macOS and Linux: it is normally already installed." % (exe, why))
+        say("  %-11s %s" % (exe, found))
+    if not (ROOT / "lab_profile.json").exists():
+        stop("lab_profile.json is missing, so this is not a complete copy of the kit")
+
+
+def step2_netid():
+    step(2, "Who you are")
+    say("Your Duke NetID is the name you log in with, lower case, letters then digits (like abc12).")
+    while True:
+        netid = ask("NetID").lower()
+        if NETID.match(netid):
+            return netid
+        say("  That does not look like a NetID. Expected lower-case letters and digits, e.g. abc12.")
+
+
+def step3_ssh(netid, host):
+    step(3, "Key-based ssh to %s" % host)
+    say("The toolbox never types a password: it uses an ssh key. This step makes sure yours works.")
+    default_key = "~/.ssh/id_ed25519"
+    key = ask("Private key to use", default_key)
+    expanded = Path(os.path.expanduser(key))
+    if not expanded.exists():
+        say()
+        say("There is no key at %s." % expanded)
+        say("A key with NO passphrase is simplest, and it is what the toolbox expects: every call runs")
+        say("without a prompt. A key WITH a passphrase works only while an ssh-agent holds it, and")
+        say("every command fails when it does not.")
+        if not confirm("Create a new ed25519 key with no passphrase at %s?" % expanded, True):
+            stop("no key to use. Create one yourself and run setup again.")
+        expanded.parent.mkdir(parents=True, exist_ok=True)
+        r = local(["ssh-keygen", "-t", "ed25519", "-f", str(expanded), "-N", "", "-C",
+                   "%s@%s" % (netid, platform.node())], capture=False)
+        if r.returncode or not expanded.exists():
+            stop("ssh-keygen failed")
+        say("  Created. The private half stays on this computer and is never shown, copied or sent.")
+
+    for attempt in range(1, 4):
+        say()
+        say("Testing the connection (read-only)...")
+        r = ssh_read(netid, key, host, "echo CONNECTED; hostname", timeout=45)
+        if r.returncode == 0 and "CONNECTED" in r.stdout:
+            say("  Connected to %s" % r.stdout.split()[-1])
+            return key
+        why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no answer"]
+        say("  Not yet: %s" % why[0])
+        if "denied" not in (r.stderr or "").lower() and "Connection" in (r.stderr or ""):
+            stop("the cluster did not answer at all. If you are off campus, connect the Duke VPN and "
+                 "run setup again. Do not keep retrying.")
+        if attempt == 3:
+            stop("ssh still does not work with the key. Ask someone in the lab to look at it with you.")
+        say()
+        say("Your public key has to be added to your account on the cluster, and only you can do that:")
+        say("it needs your Duke password and a Duo approval, which this script must not handle.")
+        say()
+        say("Open a NORMAL terminal window (not this one) and run this one line:")
+        say()
+        if WINDOWS:
+            say('  type %s | ssh %s@%s "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> '
+                '~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"'
+                % (str(expanded) + ".pub", netid, host))
+            say()
+            say("  (PowerShell or Command Prompt. It asks for your Duke password, then Duo.)")
+        else:
+            say("  ssh-copy-id -i %s.pub %s@%s" % (expanded, netid, host))
+            say()
+            say("  (It asks for your Duke password, then Duo.)")
+        say()
+        ask("Press Enter here when that finished", " ")
+
+
+def step4_look(netid, key, host):
+    step(4, "What you can write to on the cluster (read-only look)")
+    say("Reading only: nothing is created in this step.")
+    probe = (
+        "echo HOME=$HOME; "
+        "df -h $HOME 2>/dev/null | tail -1 | awk '{print \"HOMEFREE=\"$4\" of \"$2}'; "
+        "for d in $HOME /hpc/group/*/%s /hpc/group/*/*/%s; do "
+        "  [ -d \"$d\" ] && [ -w \"$d\" ] && echo \"CANWRITE=$d\"; done; "
+        "[ -d /cwork/%s ] && echo SCRATCH=/cwork/%s || echo NOSCRATCH"
+    ) % (netid, netid, netid, netid)
+    r = ssh_read(netid, key, host, probe, timeout=90)
+    if r.returncode:
+        stop("the look failed: %s" % (r.stderr or r.stdout).strip()[:200])
+    home, free, scratch, cands = "", "", "", []
+    for line in r.stdout.splitlines():
+        if line.startswith("HOME="):
+            home = line[5:]
+        elif line.startswith("HOMEFREE="):
+            free = line[9:]
+        elif line.startswith("CANWRITE="):
+            cands.append(line[9:])
+        elif line.startswith("SCRATCH="):
+            scratch = line[8:]
+    say("  Your home: %s%s" % (home, " (free: %s)" % free if free else ""))
+    if not cands:
+        cands = [home]
+    say()
+    say("Directories you can write to:")
+    for i, d in enumerate(cands, 1):
+        note = "  <- your home, only 25 GB" if d == home else ""
+        say("  %d) %s%s" % (i, d, note))
+    say()
+    say("Runs, downloaded models and caches go in here and grow to tens of GB, so a lab or group")
+    say("directory is better than your home if you have one.")
+    choice = ask("Choose a number, or type a full path", "1" if cands else "")
+    base = cands[int(choice) - 1] if choice.isdigit() and 1 <= int(choice) <= len(cands) else choice
+    workdir = ask("Directory to use (a subfolder is fine)", base.rstrip("/") + "/plain")
+    workdir = workdir.rstrip("/")
+    if not PATH_OK.match(workdir):
+        stop("that path has characters the job scripts cannot carry: %r" % workdir)
+    if not scratch:
+        say()
+        say("You have no /cwork/%s. Scratch is fast temporary space some tools use." % netid)
+        scratch_dir = ask("Scratch directory to use", workdir + "/scratch")
+    else:
+        scratch_dir = scratch + "/scratch/plain"
+    return workdir, scratch_dir
+
+
+def step5_profile(netid, key, workdir, scratch_dir):
+    step(5, "Your profile (a local file)")
+    if PROFILE.exists():
+        say("%s already exists." % PROFILE.name)
+        if not confirm("Replace it?", False):
+            stop("keeping the profile you have. Delete it yourself if you want a fresh one.")
+    import setup_profile
+    prof = setup_profile.write_profile(netid, workdir, key, PROFILE)
+    if prof["runs"]["scratch_dir"] != scratch_dir:
+        prof["runs"]["scratch_dir"] = scratch_dir
+        PROFILE.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
+    say("  wrote %s" % PROFILE)
+    say("  user    %s" % prof["ssh"]["user"])
+    say("  runs    %s" % prof["runs"]["base_dir"])
+    say("  scratch %s" % prof["runs"]["scratch_dir"])
+    say()
+    say("This file is yours. It is not tracked by git and is not meant to be shared.")
+    return prof
+
+
+def step6_dirs(prof, netid, key, host):
+    step(6, "Create your directories ON THE CLUSTER")
+    runs, bins = prof["runs"]["base_dir"], prof["runs"]["local_bin_dir"]
+    msa = prof["tools"]["af3"]["msa_cache_dir"]
+    repo, scratch = prof["ssh"]["remote_repo_dir"], prof["runs"]["scratch_dir"]
+    wanted = [runs, bins, msa, repo, scratch]
+    say("This is the first thing that writes anything. On the cluster, it creates:")
+    for d in wanted:
+        say("  %s" % d)
+    say("All of them are inside your own space. Nothing else is touched.")
+    if not confirm("Create them?", True):
+        stop("without these directories nothing can run")
+    import shlex
+    cmd = "mkdir -p " + " ".join(shlex.quote(d) for d in wanted) + " && echo MADE"
+    r = ssh_read(netid, key, host, cmd, timeout=90)
+    if r.returncode or "MADE" not in r.stdout:
+        stop("mkdir failed: %s" % (r.stderr or r.stdout).strip()[:300])
+    say("  Done.")
+
+
+def step7_health(prof):
+    step(7, "Which tools can YOU use")
+    say("Testing every path in your profile as your own account. Reading only, one connection.")
+    sys.path.insert(0, str(ROOT))
+    from plain import api
+    from plain.transport import ReadOnlyTransport, SshTransport
+    try:
+        health = api.health(prof, ReadOnlyTransport(SshTransport(prof)))
+    except Exception as exc:                            # noqa: BLE001  (shown, not swallowed)
+        stop("the health check failed: %s" % exc)
+    if not health["user_paths_ok"]:
+        say("  WARNING: one of your own directories is not usable:")
+        for p in health["user_paths"]:
+            if p["status"] != "OK":
+                say("    %s  %s" % (p["status"], p["path"]))
+        stop("your working directory is not writable. Choose another one and run setup again.")
+
+    tools = health["tools"]
+    ok = sorted(n for n, t in tools.items() if t["status"] == "ok")
+    bad = sorted(n for n, t in tools.items() if t["status"] not in ("ok", "unwired"))
+    say()
+    say("Usable right now (%d):" % len(ok))
+    say("  " + ", ".join(ok))
+    if bad:
+        say()
+        say("Not usable (%d), with what to do about each:" % len(bad))
+        for n in bad:
+            adv = tools[n].get("advice") or {}
+            say("  %s (%s)" % (n, tools[n]["status"]))
+            if adv.get("cause"):
+                say("     why: %s" % adv["cause"])
+            if adv.get("action"):
+                say("     do:  %s" % adv["action"])
+    report = ROOT / "docs" / "ACCESS_REPORT.md"
+    lines = ["# What %s can use" % health["user"], "",
+             "Written by `setup.py` on %s. Re-run `python plain_api.py health` for a fresh answer."
+             % date.today().isoformat(), "",
+             "| Tool | Status | Why | What to do |", "|---|---|---|---|"]
+    for n in sorted(tools):
+        t = tools[n]
+        adv = t.get("advice") or {}
+        lines.append("| `%s` | %s | %s | %s |"
+                     % (n, t["status"], adv.get("cause", ""), adv.get("action", "")))
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    say()
+    say("  Written to %s" % report)
+    return health
+
+
+def step8_push():
+    step(8, "Copy the job scripts to your directory ON THE CLUSTER")
+    say("`launch.py push` copies this kit's scripts/ folder into your own PipelinePlain directory.")
+    say("It writes only inside your own space, and overwrites its own earlier copy.")
+    if not confirm("Push them?", True):
+        say("  Skipped. Tools that need those scripts will fail until you run `python launch.py push`.")
+        return
+    r = local([sys.executable, "launch.py", "push"], capture=False)
+    if r.returncode:
+        stop("push failed (see above)")
+
+
+def step9_smoke(prof):
+    step(9, "One tiny test job (optional)")
+    say("This submits a real job to the shared queue: seqkit counting the sequences in a 2 KB test")
+    say("file, on a CPU node, a few seconds of work. It is the only way to know the whole chain")
+    say("works end to end. You can say no and do it later.")
+    if not confirm("Submit it?", False):
+        say("  Skipped.")
+        return
+    r = local([sys.executable, "launch.py", "run", "seqkit", "--cpu",
+               "-p", "infile=tests/smoke.fasta", "-p", "args=stats $IN",
+               "--label", "setup_smoke", "--submit"], capture=True)
+    out = (r.stdout or "") + (r.stderr or "")
+    say(out.strip()[:500])
+    if r.returncode or "Submitted batch job" not in out:
+        say("  The job was not submitted. Nothing is broken on the cluster; read the message above.")
+        return
+    state_file = ROOT / ".last_run.json"
+    run_dir = json.loads(state_file.read_text())["run_dir"] if state_file.exists() else None
+    if not run_dir:
+        say("  Submitted. Open the console to watch it.")
+        return
+    run_id = run_dir.rstrip("/").split("/")[-1]
+    sys.path.insert(0, str(ROOT))
+    from plain import api
+    from plain.transport import ReadOnlyTransport, SshTransport
+    transport = ReadOnlyTransport(SshTransport(prof))
+    say()
+    say("Waiting for it (up to 5 minutes). The queue is shared, so PENDING is normal.")
+    last = ""
+    for _ in range(20):
+        time.sleep(15)
+        try:
+            runs = api.list_runs(prof, transport, days=1)
+        except Exception:                               # noqa: BLE001  transient ssh hiccup
+            continue
+        mine = [r for r in runs if r.get("run_id") == run_id]
+        state = (mine[0].get("state") if mine else "") or ""
+        if state != last:
+            say("  %s" % (state or "..."))
+            last = state
+        if state in ("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"):
+            break
+    try:
+        log = api.tail_log(prof, transport, run_id).get("log", "")
+    except Exception:                                   # noqa: BLE001
+        log = ""
+    if "finished rc=0" in log and "num_seqs" in log:
+        say()
+        say("  It worked. The job ran, wrote its output and exited cleanly.")
+    else:
+        say()
+        say("  Not proven. Exit status alone is not success, and the log does not show the table yet.")
+        say("  Open the console and read the log for %s." % run_id)
+
+
+def main():
+    say(__doc__.split("\n")[0])
+    say()
+    say("This asks before anything that writes on the cluster, and tells you which side each step")
+    say("happens on. You can stop at any point with Ctrl+C and run it again later.")
+    host = json.loads((ROOT / "lab_profile.json").read_text())["ssh"]["host"]
+    step1_local_tools()
+    netid = step2_netid()
+    key = step3_ssh(netid, host)
+    workdir, scratch_dir = step4_look(netid, key, host)
+    prof = step5_profile(netid, key, workdir, scratch_dir)
+    step6_dirs(prof, netid, key, host)
+    step7_health(prof)
+    step8_push()
+    step9_smoke(prof)
+    say()
+    say("=" * 72)
+    say("Done. This computer is set up.")
+    say("=" * 72)
+    say("Start the console by double-clicking %s"
+        % ("Plain Console.bat" if WINDOWS else
+           "plain-console.command (macOS) or plain-console.sh (Linux)"))
+    say("What you can and cannot use is in docs/ACCESS_REPORT.md.")
+    say("The guide is docs/PIPELINE_GUIDE.md.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        say()
+        say("Interrupted. Nothing was left half-done; run `python setup.py` again when you want.")
+        sys.exit(130)

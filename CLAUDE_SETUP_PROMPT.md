@@ -3,6 +3,12 @@
 You (Claude Code) are going to set up the "plain" protein-design toolbox for the person sitting at this computer, connect it
 to the Duke DCC cluster, and leave behind the context you will need to operate it in later sessions.
 
+There is also `setup.py`, which does these same phases as a terminal wizard for colleagues who do not have Claude.
+Do NOT just run it: you are here because the person has you, and the value you add is judging what to do when a step
+does not go as written (a key that exists but is not installed, a lab directory nobody can write to, a tool blocked by
+somebody else's permissions). Use it as the specification of the happy path, and keep its properties: every cluster
+write described and confirmed first, and the key install left to the person because of the Duo prompt.
+
 Read first, in this order: `CLAUDE.md` (rules and architecture), `docs/PIPELINE_GUIDE.md` (plain-language overview).
 Then work through the phases below IN ORDER. Do not skip a phase and do not batch phases together.
 

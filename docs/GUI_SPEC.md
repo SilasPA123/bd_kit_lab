@@ -432,10 +432,17 @@ short GPU job into an empty output directory.
    "The preflight" below.
 4. **Built and validated live, 2026-11-18.** `plain/submit.py`, `POST /api/runs`, the submit panel. See
    "Sending a plan" below.
-5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
-   so test it on a second machine or a fresh user account, not on a machine already set up. NOT BUILT: the first
-   install is still Claude Code following `CLAUDE_SETUP_PROMPT.md`, which was rewritten on 2026-11-19 to create
-   `ui/.venv` before the tests run and to hand the console over at the end.
+5. **Built, 2026-11-19, as a terminal wizard rather than a page.** `setup.py`, offered by the launcher when there
+   is no profile. A page was the wrong shape for it: the console cannot start before there is a profile, and the one
+   step nobody can automate (installing the public key, which needs a Duo approval) has to happen in a terminal
+   anyway. So the wizard runs in the window the launcher already opens. Nine steps, read-only until step 6, and
+   every cluster write is printed and confirmed first. It shares `setup_profile.write_profile` with the documented
+   CLI, and step 7 prints the same `advice` sentences as the Tools screen instead of inventing a second wording.
+   Validated live on 2026-11-19 through steps 1 to 7 (ssh, the writable-directory probe, the profile, mkdir,
+   health, `docs/ACCESS_REPORT.md`); steps 8 and 9 shell out to `launch.py push` and `launch.py run ... --submit`
+   and were exercised only through their decline branch, because they write on the cluster.
+   This can still only be fully proven on a machine that has never connected: a second computer or a fresh user
+   account, not one already set up.
 6. **Built, 2026-11-18.** `plain/outputs.py`, `plain/metrics.py`, `GET /api/runs/{id}/outputs` and `/metrics`,
    `POST /{id}/fetch`, and the Outputs and Results tabs. See "Getting the outputs back" below. The structure
    viewer for a downloaded result is NOT part of it: the viewer draws a target to pick hotspots off, and

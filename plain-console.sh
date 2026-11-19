@@ -34,12 +34,20 @@ if [ ! -f ui/.venv/.ready ]; then
   echo
 fi
 
-[ -f cluster_profile.json ] || fail "The environment is ready, but this computer has not been set up for the
-cluster yet: there is no cluster_profile.json, so there is nothing for the console to show.
-
-Open Claude Code in this folder and say:
-    Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
-Then run this file again. See START_HERE.md."
+if [ ! -f cluster_profile.json ]; then
+  echo "The environment is ready, but this computer is not set up for the cluster yet."
+  echo "The setup asks you a few questions and takes about five minutes. You will need your"
+  echo "Duke password and a Duo approval once, to install your ssh key."
+  echo
+  printf 'Run the setup now? [Y/n]: '
+  read -r ans || ans=""
+  case "$ans" in
+    [nN]*) ;;
+    *) echo; ui/.venv/bin/python setup.py; echo ;;
+  esac
+fi
+[ -f cluster_profile.json ] || fail "There is no cluster_profile.json, so the console has nothing to show.
+Run this file again when you want to set the machine up, or read START_HERE.md."
 
 echo "Starting the console. The browser opens on its own."
 echo "Keep this window open while you use it. Press Ctrl+C here to stop."

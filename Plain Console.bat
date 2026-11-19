@@ -34,15 +34,27 @@ if not exist "ui\.venv\.ready" (
   echo.
 )
 
-if not exist "cluster_profile.json" (
-  echo The environment is ready, but this computer has not been set up for the cluster yet:
-  echo there is no cluster_profile.json, so there is nothing for the console to show.
-  echo.
-  echo Open Claude Code in this folder and say:
-  echo     Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
-  echo Then run this file again. See START_HERE.md.
-  goto :fail
-)
+rem Labels instead of a parenthesised block: `set /p` inside a block needs delayed expansion,
+rem which is one more thing to get wrong in a file nobody will read.
+if exist "cluster_profile.json" goto :haveprofile
+echo The environment is ready, but this computer is not set up for the cluster yet.
+echo The setup asks you a few questions and takes about five minutes. You will need your
+echo Duke password and a Duo approval once, to install your ssh key.
+echo.
+set "ANS=Y"
+set /p "ANS=Run the setup now? [Y/n]: "
+if /i "%ANS%"=="n" goto :nosetup
+echo.
+"ui\.venv\Scripts\python.exe" setup.py
+echo.
+if exist "cluster_profile.json" goto :haveprofile
+:nosetup
+echo.
+echo There is no cluster_profile.json, so the console has nothing to show.
+echo Run this file again when you want to set the machine up, or read START_HERE.md.
+goto :fail
+
+:haveprofile
 
 echo Starting the console. The browser opens on its own.
 echo Keep this window open while you use it. Press Ctrl+C here to stop.

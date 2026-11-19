@@ -19,6 +19,12 @@ the login node.
   `plain-console.command`,  creates `ui/.venv` and installs `ui/requirements.txt`, later runs just start the console and
   `plain-console.sh`     open the browser. Arguments pass through (`plain-console.sh --read-only`). Nothing is installed
                          outside this folder and no admin rights are needed
+- `setup.py`             the setup as an interactive terminal wizard, for a colleague with no Claude: local checks,
+                         NetID, key-based ssh (it prints the key-install line for them to run, since that needs a Duo
+                         approval), a read-only look at what they can write to, the profile, their directories, the
+                         health report, `push`, and one optional tiny job. Every cluster write is described and asked
+                         about first. Stdlib only, and it shares `setup_profile.write_profile` with the documented CLI
+                         so the two cannot drift
 - `tests/run_tests.py`   the suite, plus what did NOT run. `--strict` fails on a skip: without FastAPI the plain
                          `unittest discover` prints `OK (skipped=50)` and those 50 ARE the console
 - `launch.py`            local CLI: tools, recommend, doctor, run, plan, make-inputs, setup-bin, push, status, logs, optimize

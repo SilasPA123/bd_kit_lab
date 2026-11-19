@@ -19,6 +19,21 @@ NETID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 PATH_OK = re.compile(r"^/[A-Za-z0-9._/@+-]+$")          # no spaces or shell metacharacters: these paths go into sbatch scripts
 
 
+def write_profile(netid, workdir, key, out):
+    """Fill the template for one user and write it. Shared by the CLI below and by setup.py, so the
+    wizard cannot drift from the documented command. Local only: nothing here touches the cluster."""
+    text = (ROOT / "lab_profile.json").read_text(encoding="utf-8").replace(
+        "__NETID__", netid).replace("__WORKDIR__", workdir.rstrip("/"))
+    prof = json.loads(text)
+    prof.pop("_readme", None)
+    prof["ssh"]["key_path"] = key
+    left = re.findall(r"__[A-Z]+__", json.dumps(prof))
+    if left:
+        sys.exit("unfilled placeholders remain: %s" % sorted(set(left)))
+    Path(out).write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
+    return prof
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--netid", required=True, help="your Duke NetID (lower case)")
@@ -35,14 +50,7 @@ def main():
     out = Path(a.out)
     if out.exists() and not a.force:
         sys.exit("%s already exists; re-run with --force to overwrite it" % out)
-    text = (ROOT / "lab_profile.json").read_text(encoding="utf-8").replace("__NETID__", a.netid).replace("__WORKDIR__", work)
-    prof = json.loads(text)
-    prof.pop("_readme", None)
-    prof["ssh"]["key_path"] = a.key
-    left = re.findall(r"__[A-Z]+__", json.dumps(prof))
-    if left:
-        sys.exit("unfilled placeholders remain: %s" % sorted(set(left)))
-    out.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
+    prof = write_profile(a.netid, work, a.key, out)
     print("wrote %s" % out)
     print("user=%s  runs=%s  scratch=%s" % (prof["ssh"]["user"], prof["runs"]["base_dir"], prof["runs"]["scratch_dir"]))
     print("next: python plain_api.py health      (read-only check of what YOU can use)")

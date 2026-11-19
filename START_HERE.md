@@ -8,8 +8,10 @@ and what each tool needs.
 
 - A Duke NetID with access to the DCC cluster and the `dhvi-gpu` partition
 - Python 3.9 or newer and OpenSSH (Windows 10/11, macOS and Linux have both)
-- Claude Code installed
 - A GitHub account that has been given access to the repository (it is private; ask Silas)
+
+You do NOT need Claude Code. The setup and the console both work without it. If you do have it, there is
+a second path below that uses it.
 
 ## 1. Get the folder
 
@@ -23,19 +25,34 @@ GitHub Desktop does the same thing with buttons: File, Clone repository, pick `p
 goes. Put it somewhere permanent (for example `C:\Users\<you>\PipelinePlain` or `~/PipelinePlain`), not in Downloads,
 and avoid paths with spaces.
 
-## 2. Set it up
+## 2. Double-click the launcher
 
-Open a terminal in that folder, start Claude Code (`claude`) and tell it:
+| System | File |
+|---|---|
+| Windows | `Plain Console.bat` |
+| macOS | `plain-console.command` |
+| Linux | `plain-console.sh` |
 
-> Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
+The first run builds a small virtual environment inside this folder (about a minute, needs the internet), then sees
+that the machine is not set up yet and offers to do it. Say yes. The setup is nine steps and takes about five minutes:
 
-Claude checks your Python and SSH, asks for your NetID and a cluster directory you can write to, creates your personal
-profile, finds out which tools you can actually use, runs one tiny test job and leaves notes for later sessions. It asks
-before anything that writes on the cluster. You will need your Duke password and Duo once, to install your SSH key.
+1. it checks Python, ssh and scp on this computer;
+2. it asks for your NetID;
+3. it makes key-based ssh work. If your key is not on the cluster yet, it prints one line for you to run in another
+   window, because that step needs your Duke password and a Duo approval and no script should handle those;
+4. it looks at what you can write to on the cluster, read-only, and lets you choose where your runs will live;
+5. it writes your profile, `cluster_profile.json`, on this computer;
+6. it creates your directories on the cluster, after showing you exactly which ones;
+7. it tests every tool path as your account and tells you what you can use, what you cannot, and what to ask for;
+8. it copies the job scripts into your own directory on the cluster;
+9. it offers one tiny test job, so you know the whole chain works.
 
-## 3. Open the console (optional, but it is the nice part)
+Everything that writes on the cluster is described first and asks you. You can stop at any point and run it again:
+`python setup.py`.
 
-Double-click the launcher for your system:
+## 3. Open the console
+
+Double-click the same launcher again:
 
 | System | File |
 |---|---|
@@ -50,6 +67,16 @@ checks it against the cluster and can submit it. Keep the terminal window open w
 console. It listens on your own machine only.
 
 If you would rather have a console that cannot submit anything, start it with `--read-only`.
+
+## If you do have Claude Code
+
+Open a terminal in this folder, start it (`claude`) and say:
+
+> Read CLAUDE_SETUP_PROMPT.md and set up this machine for me.
+
+It does the same nine things, but it can also look at whatever goes wrong, explain it and work around it, and it leaves
+itself notes for later sessions. Afterwards you can describe a design problem in words and it will pick the tools, write
+the inputs and run them for you. The console works either way.
 
 ## Files
 
