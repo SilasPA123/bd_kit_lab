@@ -198,6 +198,46 @@ copy and no CDN request: a real click on the canvas produced `[B142]` in the rfd
 `[A11-95/0 90]` after changing the length; typing `[B20-60/0 55-70]` by hand moved the orange range to B20-60;
 rfd4 took `30-80` plus chain `C`, and two ranges accumulated as `C30-80,C100-140` in the advanced field.
 
+## The preflight (built 2026-11-18, step 3)
+
+`plain/plan.py` renders the exact script and then answers the questions that need the cluster. It creates nothing,
+uploads nothing and submits nothing, and everything it asks goes in ONE `bash -s` round trip (`stat`, `ls`, `df`,
+`squeue`, `sinfo`) through the same `ReadOnlyTransport` the rest of the API uses. `sinfo ` was added to that
+transport's allow-list; `scontrol` stays refused, because it can write.
+
+Both front ends call the same function, so a problem reads the same in either: `launch.py plan <tool> -p ...`
+(`--json`, `--quick` to skip the access and history lookups) and `POST /api/runs/plan` for the page.
+
+| Check | Verdict it can give | Why it is here |
+|---|---|---|
+| Tool access | pass / fail / unknown | from the cached `health`; a blocked tool names what to ask its owner for |
+| Input *param* | pass / fail | a local file is listed as an upload with its real size; an absolute cluster path is checked where it is; a relative path is refused rather than resolved against somebody's cwd |
+| Output directory | pass / fail | the run dir must be new; a reused id means a label is needed |
+| Directory *param* | pass / warn | a populated output directory is how BindCraft and friends exit 0 having done nothing. Warn, never fail: reusing one on purpose is legitimate |
+| Free space | pass / warn / fail | `df` on the runs directory, labelled as the filesystem, because `df` cannot see a group quota |
+| Your GPU jobs | pass / warn | above one, the partition is shared and this asks for confirmation |
+| GPU availability | pass / warn / fail | idle GPUs of the requested type, with the types that are free named when it is not |
+| Reserved GPU time | pass / warn | `--time` x GPUs, with a warning above 12 GPU-hours |
+
+Three rules the checks follow: a check that could not be made is `unknown`, never `pass`; every number comes from the
+cluster or is absent (the comparison beside the reservation is the median Elapsed of this user's own finished runs of
+that tool, and with no history it says so); and Slurm is asked with `%` codes and a delimiter, never fixed-width `-O`
+fields, because a narrow `sinfo -O NodeHost:18` runs the node name into the next column and an invalid `squeue -O`
+field name is dropped with exit code 0. Both were seen on this cluster while building this.
+
+The page shows the verdict, the rows, the walltime and history, the Slurm block, idle GPUs per type, the first 16
+characters of the `plan_token`, and the script. Editing any field voids the plan and says so, because a plan describes
+one exact script. There is no submit button yet and no route that could serve one.
+
+The Slurm fold's placeholders now come from the profile (`slurm_defaults` in `/api/schema`) and switch to the
+`cpu_slurm` block when `cpu` is ticked. They were hardcoded examples before, and `time` showed 04:00:00 in a field
+flagged `profile` while the job would get 12:00:00.
+
+Verified: 139 unit tests with no cluster; the demo page driven in the browser (plan rendered, two warnings, the GPU
+hint naming the idle types, editing a field discarding the plan); and two real read-only plans against dcc-login, one
+CPU (`mpnn`, which found 76 past runs and a median of 0.01 h) and one GPU (`rfd1` with a local input listed as a
+284.4 KB upload, 4 of 4 a6000 idle, which matched `sinfo` run by hand).
+
 ## Launching it
 
 The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
@@ -221,8 +261,8 @@ short GPU job into an empty output directory.
    from the schema, validated on the server (every problem at once, not the first), and the only output is the
    exact sbatch script, rendered with no cluster call at all. An adapter that refuses a combination becomes a
    message, not a crash, and so does a profile missing a key. 2b added the structure viewer above.
-3. `plan` for every tool: the preview plus the preconditions that need the cluster (does the input path exist,
-   is the tool healthy, is there room). Still nothing written on the cluster.
+3. **Built, 2026-11-18.** `plain/plan.py`, `POST /api/runs/plan`, `launch.py plan`, and the review panel. See
+   "The preflight" below.
 4. Submit with the token, the audit log and the guardrails. Validate with `mpnn` on CPU first.
 5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
    so test it on a second machine or a fresh user account, not on a machine already set up.

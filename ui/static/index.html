@@ -139,6 +139,29 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .btn.go{border-color:var(--accent);background:var(--accent-bg);color:var(--accent);font-weight:500}
 .ulist{margin:0;padding:0;list-style:none;display:grid;gap:4px;font-size:12.5px}
 .ulist li{display:flex;gap:8px;flex-wrap:wrap}
+/* --- the plan: one row per precondition, so a fail is never a colour alone --- */
+.chks{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.chk{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;border:1px solid var(--line);
+     border-radius:6px;padding:7px 10px;background:var(--panel);font-size:13px}
+.chk .v{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:1px 7px;
+        border-radius:999px;border:1px solid;align-self:start;white-space:nowrap}
+.chk .l{font-weight:500}
+.chk .m{grid-column:2;color:var(--ink);overflow-wrap:anywhere}
+.chk .h{grid-column:2;color:var(--muted);font-size:12.5px}
+.chk.pass .v{color:var(--ok);background:var(--ok-bg);border-color:var(--ok)}
+.chk.warn{border-color:var(--pend)} .chk.warn .v{color:var(--pend);background:var(--pend-bg);border-color:var(--pend)}
+.chk.fail{border-color:var(--bad)} .chk.fail .v{color:var(--bad);background:var(--bad-bg);border-color:var(--bad)}
+.chk.unknown .v{color:var(--off);background:var(--off-bg);border-color:var(--off)}
+.verdict{border:1px solid;border-radius:8px;padding:10px 12px;margin:0 0 12px;font-size:13px}
+.verdict.go{border-color:var(--ok);background:var(--ok-bg);color:var(--ok)}
+.verdict.stop{border-color:var(--bad);background:var(--bad-bg);color:var(--bad)}
+.verdict.ask{border-color:var(--pend);background:var(--pend-bg);color:var(--pend)}
+.verdict b{display:block}
+.verdict span{color:var(--ink)}
+.caps{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 0}
+.cap{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:1px 7px}
+.cap.free{border-color:var(--ok);color:var(--ok);background:var(--ok-bg)}
+.cap.want{font-weight:600;border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
 /* --- structure viewer: pick hotspots off the target itself --- */
 .vbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px}
 .vbar select{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:4px 7px;font-family:var(--mono);font-size:12.5px}
@@ -211,7 +234,7 @@ var TOKEN = document.querySelector('meta[name="plain-token"]').content;
 var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines: 80, tools: [], health: null,
          fetchedAt: 0, open: null, view: "runs",
          schema: null, newTool: null, values: {}, run: {label: "", cpu: "false"}, slurm: {},
-         adv: false, problems: [], preview: null,
+         adv: false, problems: [], preview: null, plan: null, planning: false, voided: false,
          struct: null, viewer: null, hot: [], vchain: "", molLoad: null,
          pick: "hot", range: null, vlen: "60-80"};
 var $ = function (id) { return document.getElementById(id); };
@@ -440,10 +463,14 @@ function runFieldsHTML() {
     esc(S.run.label) + '" placeholder="' + esc(rf.label.placeholder || "") + '"><span class="hint">' + esc(rf.label.help) + '</span></div>';
   out += '<div class="field wide"><label>cpu</label><span class="check"><input type="checkbox" id="r-cpu" data-r="cpu"' +
     (S.run.cpu === "true" ? " checked" : "") + '><span class="hint">' + esc(rf.cpu.help) + '</span></span></div>';
+  // The placeholder is what THIS profile would really give the job (cpu_slurm when cpu is ticked),
+  // not an example: a greyed value in a field flagged "profile" is read as the value in force.
+  var sd = (S.schema.slurm_defaults || {})[S.run.cpu === "true" ? "cpu" : "gpu"] || {};
   ["partition", "gres", "time", "mem"].forEach(function (k) {
+    var dflt = sd[k] == null ? "" : String(sd[k]);
     out += '<div class="field"><label for="s-' + k + '">' + k + '<span class="flag">profile</span></label>' +
       '<input type="text" id="s-' + k + '" data-s="' + k + '" class="mono" value="' + esc(S.slurm[k] || "") +
-      '" placeholder="' + esc(rf[k] && rf[k].placeholder || "from your profile") + '"></div>';
+      '" placeholder="' + esc(dflt || (k === "gres" ? "no GPU" : "from your profile")) + '"></div>';
   });
   return out;
 }
@@ -467,34 +494,93 @@ function renderForm() {
         adv.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs); }).join("") + '</div>' : "") + '</div>';
   }
   html += '</div><div class="card sec"><h3>The job</h3><div class="fields">' + runFieldsHTML() + '</div>' +
-    '<div class="actions"><button class="btn go" id="nprevbtn">Show the script</button>' +
-    '<span class="dim">Nothing is created or sent.</span></div></div>';
+    '<div class="actions"><button class="btn" id="nprevbtn">Show the script</button>' +
+    '<button class="btn go" id="nplanbtn"' + (S.planning ? " disabled" : "") + '>' +
+    (S.planning ? "Checking the cluster..." : "Check the cluster") + '</button>' +
+    '<span class="dim">Neither one creates, uploads or submits anything.</span></div></div>';
   $("nform").innerHTML = html;
 }
+function bytesText(n) {
+  if (n == null) return "";
+  var u = ["B", "KB", "MB", "GB"], i = 0, v = Number(n);
+  while (v >= 1024 && i < 3) { v /= 1024; i++; }
+  return (i ? v.toFixed(1) : v.toFixed(0)) + " " + u[i];
+}
+function hoursText(h) {
+  if (h == null) return "unknown";
+  return h < 1 ? Math.round(h * 60) + " min" : (Math.round(h * 10) / 10) + " h";
+}
+function scriptCardHTML(j, heading) {
+  return '<h3>' + esc(heading) + '</h3>' +
+    '<dl class="meta" style="padding:0 0 10px"><dt>Run id</dt><dd class="mono">' + esc(j.run_id) + '</dd>' +
+    '<dt>Run dir</dt><dd class="mono">' + esc(j.run_dir) + '</dd>' +
+    '<dt>Uploads</dt><dd>' + (j.uploads.length
+      ? '<ul class="ulist">' + j.uploads.map(function (u) {
+          return '<li><b class="mono">' + esc(u.param) + '</b><span class="mono dim">' + esc(u.local) + '</span>' +
+            (u.bytes != null ? '<span class="dim">' + esc(bytesText(u.bytes)) + '</span>' : "") + '</li>'; }).join("") + '</ul>'
+      : '<span class="dim">none; every path is already a cluster path</span>') + '</dd></dl>' +
+    '<pre class="out" id="nscript" style="max-height:52vh">' + esc(j.script) + '</pre>' +
+    '<div class="actions"><button class="btn" id="ncopy">Copy</button></div>';
+}
+function planHTML(p) {
+  var fails = p.checks.filter(function (c) { return c.status === "fail"; }).length;
+  var warns = p.checks.filter(function (c) { return c.status === "warn"; }).length;
+  var unk = p.checks.filter(function (c) { return c.status === "unknown"; }).length;
+  var cls = fails ? "stop" : (warns || unk) ? "ask" : "go";
+  var head = fails ? fails + " check" + (fails > 1 ? "s" : "") + " failed: do not submit this"
+    : warns ? "Ready, with " + warns + " thing" + (warns > 1 ? "s" : "") + " to confirm"
+    : unk ? "Ready, but " + unk + " check" + (unk > 1 ? "s" : "") + " could not be made"
+    : "All checks passed";
+  var e = p.estimate || {}, h = e.history || {}, cap = p.capacity;
+  var est = e.gpu_hours ? hoursText(e.requested_hours) + " reserved on " + (e.gpu_count || 1) + " " +
+      esc(e.gpu_type || "gpu") + " (" + e.gpu_hours + " GPU-hours)"
+    : hoursText(e.requested_hours) + " reserved, no GPU";
+  var hist = h.n ? h.n + " earlier run" + (h.n > 1 ? "s" : "") + " of " + esc(p.tool) + " took " +
+      hoursText(h.median_hours) + " on average, longest " + hoursText(h.max_hours)
+    : "no finished run of " + esc(p.tool) + " in your history, so there is nothing to compare the reservation with";
+  return '<div class="verdict ' + cls + '"><b>' + esc(head) + '</b><span>' +
+      esc(p.confirm_required
+        ? "Submitting will ask you to confirm, because something here affects other people on the partition."
+        : "Nothing has been created, uploaded or submitted.") + '</span></div>' +
+    '<ul class="chks">' + p.checks.map(function (c) {
+      return '<li class="chk ' + esc(c.status) + '"><span class="v">' + esc(c.status) + '</span>' +
+        '<span class="l">' + esc(c.label) + '</span><span class="m">' + esc(c.message) + '</span>' +
+        (c.hint ? '<span class="h">' + esc(c.hint) + '</span>' : "") + '</li>';
+    }).join("") + '</ul>' +
+    '<dl class="meta" style="padding:12px 0 10px"><dt>Walltime</dt><dd>' + est + '</dd>' +
+    '<dt>History</dt><dd>' + hist + '</dd>' +
+    '<dt>Slurm</dt><dd class="mono">' + esc([p.slurm.partition, p.slurm.gres, p.slurm.mem,
+      p.slurm.cpus_per_task + " cpu", p.slurm.time].filter(Boolean).join("  ")) + '</dd>' +
+    (cap && cap.by_type ? '<dt>GPUs idle now</dt><dd><div class="caps">' +
+      Object.keys(cap.by_type).sort().map(function (t) {
+        var v = cap.by_type[t];
+        return '<span class="cap' + (t === cap.type ? " want" : v.idle ? " free" : "") + '">' +
+          esc(t) + " " + v.idle + "/" + v.total + '</span>';
+      }).join("") + '</div></dd>' : "") +
+    '<dt>Plan token</dt><dd class="mono dim">' + esc(String(p.plan_token).slice(0, 16)) + '...</dd></dl>' +
+    scriptCardHTML(p, "The script this plan describes") +
+    '<p class="note" style="margin:12px 0 0">Sending a run is step 4 and is not built yet, so there is no ' +
+    'submit button. This page has no route that can write on the cluster.</p>';
+}
 function renderPreview() {
-  var box = $("nprev"), j = S.preview;
-  var general = (S.problems || []).filter(function (p) { return !p.param; });
-  var warn = (S.problems || []).filter(function (p) { return p.severity === "warning"; });
-  var list = general.concat(warn.filter(function (p) { return general.indexOf(p) < 0; }));
-  $("nsplit").className = "nsplit" + (j ? " two" : "");
-  box.hidden = !j && !list.length;
-  if (box.hidden) { box.innerHTML = ""; return; }
+  var box = $("nprev"), j = S.preview, p = S.plan;
+  var general = (S.problems || []).filter(function (p2) { return !p2.param; });
+  var warn = (S.problems || []).filter(function (p2) { return p2.severity === "warning"; });
+  var list = general.concat(warn.filter(function (p2) { return general.indexOf(p2) < 0; }));
+  var any = p || j || list.length || S.voided;
+  $("nsplit").className = "nsplit" + (p || j ? " two" : "");
+  box.hidden = !any;
+  if (!any) { box.innerHTML = ""; return; }
   box.className = "card sec";
   box.innerHTML =
-    (list.length ? '<ul class="probs">' + list.map(function (p) {
-      return '<li class="prob ' + esc(p.severity) + '">' + (p.param ? '<b>' + esc(p.param) + '</b> ' : "") + esc(p.message) + '</li>';
+    (S.voided && !p ? '<div class="verdict ask"><b>The form changed, so the plan was discarded</b>' +
+      '<span>A plan and its token describe one exact script. Check the cluster again when you are done editing.</span></div>' : "") +
+    (list.length ? '<ul class="probs">' + list.map(function (p2) {
+      return '<li class="prob ' + esc(p2.severity) + '">' + (p2.param ? '<b>' + esc(p2.param) + '</b> ' : "") + esc(p2.message) + '</li>';
     }).join("") + '</ul>' : "") +
-    (!j ? "" :
-      '<h3>The script this would send</h3>' +
-      '<dl class="meta" style="padding:0 0 10px"><dt>Run id</dt><dd class="mono">' + esc(j.run_id) + '</dd>' +
-      '<dt>Run dir</dt><dd class="mono">' + esc(j.run_dir) + '</dd>' +
-      '<dt>Uploads</dt><dd>' + (j.uploads.length
-        ? '<ul class="ulist">' + j.uploads.map(function (u) {
-            return '<li><b class="mono">' + esc(u.param) + '</b><span class="mono dim">' + esc(u.local) + '</span></li>'; }).join("") + '</ul>'
-        : '<span class="dim">none; every path is already a cluster path</span>') + '</dd></dl>' +
-      '<pre class="out" id="nscript" style="max-height:52vh">' + esc(j.script) + '</pre>' +
-      '<div class="actions"><button class="btn" id="ncopy">Copy</button>' +
-      '<span class="dim">The run id carries the current time, so the real one is taken when a run is actually sent.</span></div>');
+    (p ? planHTML(p) : j ? scriptCardHTML(j, "The script this would send") +
+      '<p class="note" style="margin:12px 0 0">This is the script alone, rendered here with no cluster call at ' +
+      'all. "Check the cluster" adds the preconditions: access, inputs, space, GPUs.</p>' : "");
 }
 function doPreview() {
   call("/api/preview", {method: "POST", body: {
@@ -502,13 +588,28 @@ function doPreview() {
     .then(function (j) {
       S.problems = j.problems || [];
       S.preview = j.ok ? j : null;
+      S.plan = null; S.voided = false;
       showError(null); renderForm(); renderPreview();
     }).catch(showError);
+}
+function doPlan() {
+  S.planning = true; renderForm();
+  call("/api/runs/plan", {method: "POST", body: {
+    tool: S.newTool, label: S.run.label, cpu: S.run.cpu, params: S.values, slurm: S.slurm}})
+    .then(function (j) {
+      S.problems = j.problems || [];
+      S.plan = j.checks ? j : null;
+      S.preview = null; S.voided = false;
+      showError(null);
+    }).catch(function (e) {
+      // A plan needs the cluster, so being unable to reach it is a normal outcome here, not a bug.
+      S.plan = null; showError(e);
+    }).then(function () { S.planning = false; renderForm(); renderPreview(); });
 }
 function pickTool(e) {
   var b = e.target.closest("[data-newtool]"); if (!b) return;
   S.newTool = b.dataset.newtool; S.values = {}; S.problems = []; S.preview = null; S.adv = false;
-  S.hot = []; S.vchain = "";
+  S.hot = []; S.vchain = ""; S.plan = null; S.voided = false;
   renderPick(); renderForm(); renderViewer(); renderPreview();
 }
 
@@ -771,6 +872,11 @@ $("tab-tools").onclick = function () { setView("tools"); };
 $("npick").onclick = pickTool;
 function onFormChange(e) {
   var el = e.target;
+  // Any change to any field voids the plan and its token: a plan describes one exact script, and
+  // submitting a different one under a reviewed token is the single thing the write path must not do.
+  if (S.plan && el.dataset && (el.dataset.p || el.dataset.r || el.dataset.s)) {
+    S.plan = null; S.voided = true; renderPreview();
+  }
   if (el.dataset && el.dataset.p) {
     S.values[el.dataset.p] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
     if (el.dataset.p === roleField("hotspots")) {      // typed by hand: the picture follows the field
@@ -784,6 +890,7 @@ function onFormChange(e) {
     }
   } else if (el.dataset && el.dataset.r) {
     S.run[el.dataset.r] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
+    if (el.dataset.r === "cpu") renderForm();   // the Slurm placeholders switch block with it
   } else if (el.dataset && el.dataset.s) {
     S.slurm[el.dataset.s] = el.value;
   } else if (el.id === "advtoggle") {
@@ -792,7 +899,10 @@ function onFormChange(e) {
 }
 $("nform").addEventListener("input", onFormChange);
 $("nform").addEventListener("change", onFormChange);
-$("nform").onclick = function (e) { if (e.target.id === "nprevbtn") doPreview(); };
+$("nform").onclick = function (e) {
+  if (e.target.id === "nprevbtn") doPreview();
+  if (e.target.id === "nplanbtn") doPlan();
+};
 $("nview").onclick = function (e) {
   var id = e.target.id;
   if (id === "vload") { loadStructure(); return; }
@@ -819,9 +929,10 @@ $("nview").addEventListener("change", function (e) {
   if (e.target.id === "vlen") S.vlen = e.target.value;
 });
 $("nprev").onclick = function (e) {
-  if (e.target.id === "ncopy" && S.preview && navigator.clipboard) {
-    navigator.clipboard.writeText(S.preview.script).then(function () { e.target.textContent = "Copied"; },
-                                                        function () { e.target.textContent = "Copy failed"; });
+  var src = S.plan || S.preview;                 // whichever script the panel is currently showing
+  if (e.target.id === "ncopy" && src && navigator.clipboard) {
+    navigator.clipboard.writeText(src.script).then(function () { e.target.textContent = "Copied"; },
+                                                   function () { e.target.textContent = "Copy failed"; });
   }
 };
 $("refresh").onclick = function () { loadRuns(true); };

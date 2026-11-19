@@ -29,7 +29,7 @@ class SshTransport(Transport):
         return Result(r.returncode, r.stdout, r.stderr)
 
 
-_ALLOWED_PREFIXES = ("squeue ", "sacct ", "bash -s")
+_ALLOWED_PREFIXES = ("squeue ", "sacct ", "sinfo ", "bash -s")
 _DEVNULL = re.compile(r"\d?>\s*/dev/null|\d>&\d")     # discarding or merging stderr writes nothing
 # A write verb counts only in command position, so reading a file called job.sbatch is fine while
 # `sbatch x`, `; rm y` or `$(scancel 1)` are refused. Any redirect (>) is refused outright.

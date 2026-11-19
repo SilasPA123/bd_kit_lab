@@ -29,12 +29,37 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import api, core, schema, structure, validate                # noqa: E402
-from plain.transport import ReadOnlyTransport, SshTransport             # noqa: E402
+from plain import api, core, plan as planning, schema, structure, validate   # noqa: E402
+from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "squeue_failed": 502}
+
+
+def _refusal(exc, tool):
+    """An adapter refusal or an incomplete profile as a problem the page can show.
+
+    SystemExit is a BaseException: unguarded it escapes every exception handler FastAPI installs, so
+    an adapter that refuses a combination would kill the request instead of answering it. A KeyError
+    means the profile has no block for something an adapter subscripts (`prof["runtime"][...]`), which
+    is what a hand-edited or half-written cluster_profile.json looks like from in here.
+    """
+    if isinstance(exc, KeyError):
+        return {"param": None, "code": "profile_incomplete", "severity": "error",
+                "message": "your profile has no %s entry, which %s needs. Re-create it with "
+                           "setup_profile.py, or check that key in cluster_profile.json" % (exc, tool)}
+    return {"param": None, "code": "refused", "severity": "error", "message": str(exc)}
+
+
+def _job_request(body):
+    """The common shape of a job request: (tool, params, slurm overrides, label)."""
+    tool = str(body.get("tool") or "")
+    params = {k: str(v) for k, v in (body.get("params") or {}).items() if str(v) != ""}
+    overrides = {k: str(v) for k, v in (body.get("slurm") or {}).items() if str(v) != ""}
+    if str(body.get("cpu", "")).lower() == "true":
+        overrides["_force_cpu"] = True
+    return tool, params, overrides, str(body.get("label") or "") or None
 
 
 class TtlCache(object):
@@ -132,9 +157,16 @@ def create_app(prof, transport, token, ttl=30):
 
     @app.get("/api/schema")
     def schema_all():
-        """Typed parameters for every tool. Static data: no cluster call, so no cache either."""
+        """Typed parameters for every tool. Static data: no cluster call, so no cache either.
+
+        `slurm_defaults` carries what THIS profile would actually give the job, so the Slurm fold
+        shows the real values as placeholders. A hardcoded example there is read as the value in
+        force, and the schema's `time` example (04:00:00) is not the frozen profile's 12:00:00.
+        """
         return {"tools": schema.catalogue(), "run_fields": schema.RUN_FIELDS,
-                "drivers": list(schema.DRIVERS)}
+                "drivers": list(schema.DRIVERS),
+                "slurm_defaults": {"gpu": prof.get("slurm", {}),
+                                   "cpu": prof.get("cpu_slurm", prof.get("slurm", {}))}}
 
     @app.post("/api/preview")
     async def preview(request: Request):
@@ -146,38 +178,53 @@ def create_app(prof, transport, token, ttl=30):
         the run is actually sent.
         """
         body = await request.json()
-        tool = str(body.get("tool") or "")
-        params = {k: str(v) for k, v in (body.get("params") or {}).items() if str(v) != ""}
+        tool, params, overrides, label = _job_request(body)
         problems = validate.validate(tool, params)
         if validate.errors(problems):
             return {"ok": False, "problems": problems}
-        overrides = {k: str(v) for k, v in (body.get("slurm") or {}).items() if str(v) != ""}
-        if str(body.get("cpu", "")).lower() == "true":
-            overrides["_force_cpu"] = True
         try:
-            run_id = core.new_run_id(tool, str(body.get("label") or "") or None)
+            run_id = core.new_run_id(tool, label)
             run_dir = "%s/%s" % (prof["runs"]["base_dir"], run_id)
             # An adapter may refuse a combination the schema alone cannot express (rfd4's mode,
-            # rfaa's either/or, raygun's template length). SystemExit is a BaseException, so without
-            # this it would escape every handler below instead of becoming a message on the page.
+            # rfaa's either/or, raygun's template length).
             remote = core.prepare_files(tool, params, prof, run_dir, upload=False)
             script = core.render_sbatch(tool, remote, prof, run_dir, overrides)
-        except SystemExit as exc:
-            problems.append({"param": None, "code": "refused", "severity": "error", "message": str(exc)})
-            return {"ok": False, "problems": problems}
-        except KeyError as exc:
-            # An incomplete or hand-edited cluster_profile.json: the tool block, or a runtime key an
-            # adapter needs, is absent. Without this the page would show "KeyError" and the real
-            # message would be in the terminal, where the person running a GUI never looks.
-            problems.append({"param": None, "code": "profile_incomplete", "severity": "error",
-                             "message": "your profile has no %s entry, which %s needs. Re-create it with "
-                                        "setup_profile.py, or check that key in cluster_profile.json"
-                                        % (exc, tool)})
-            return {"ok": False, "problems": problems}
+        except (SystemExit, KeyError) as exc:
+            return {"ok": False, "problems": problems + [_refusal(exc, tool)]}
         uploads = [{"param": k, "local": params[k], "remote": remote[k]}
                    for k in sorted(params) if remote.get(k) != params.get(k)]
         return {"ok": True, "problems": problems, "run_id": run_id, "run_dir": run_dir,
                 "uploads": uploads, "script": script, "submitted": False}
+
+    def _cached_or_none(key, fn, ttl=None):
+        """Context a plan can do without. A plan must still answer when sacct or the health check is
+        unavailable; the affected check then reads `unknown`, which is not the same as a pass."""
+        try:
+            return cache.get(key, fn, ttl=ttl)[0]
+        except (api.ApiError, PermissionError):
+            return None
+
+    @app.post("/api/runs/plan")
+    async def plan_run(request: Request):
+        """Everything the user must see before a job exists. Writes nothing, anywhere.
+
+        One ssh round trip of its own (`stat`, `ls`, `df`, `squeue`, `sinfo`), plus the health and
+        sacct answers this server already caches. The returned `plan_token` is the sha256 of the exact
+        script; submit (step 4) re-renders and compares, so a changed field cannot ride an old token.
+        """
+        body = await request.json()
+        tool, params, overrides, label = _job_request(body)
+        problems = validate.validate(tool, params)
+        if validate.errors(problems):
+            return {"ok": False, "problems": problems}
+        health = _cached_or_none("health", lambda: api.health(prof, transport), ttl=300)
+        runs = _cached_or_none(("runs", 14), lambda: api.list_runs(prof, transport, days=14, limit=100000))
+        try:
+            p = planning.plan(tool, params, prof, transport, overrides=overrides, label=label,
+                              health=health, runs=runs)
+        except (SystemExit, KeyError) as exc:
+            return {"ok": False, "problems": problems + [_refusal(exc, tool)]}
+        return dict(p, problems=problems, submitted=False)
 
     @app.get("/api/structure")
     def structure_of(path: str):

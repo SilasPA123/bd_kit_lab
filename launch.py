@@ -96,13 +96,67 @@ def cmd_doctor(a, prof):
     print("\n%d path(s) missing" % bad)
 
 
-def cmd_run(a, prof):
+def _params(a):
     params = {}
     for kv in a.param or []:
         if "=" not in kv:
             sys.exit("--param needs key=value, got: " + kv)
         k, v = kv.split("=", 1)
         params[k] = v
+    return params
+
+
+def _slurm(a):
+    sl = {}
+    for key in ("partition", "gres", "mem", "time"):
+        if getattr(a, key, None):
+            sl[key] = getattr(a, key)
+    if getattr(a, "cpu", False):
+        sl["_force_cpu"] = True       # use the cpu_slurm block and drop --gres entirely
+    return sl
+
+
+def cmd_plan(a, prof):
+    """Preflight: the script plus the checks that need the cluster. Reads, never writes.
+
+    The same answer `POST /api/runs/plan` gives the GUI, so a problem found in one front end reads
+    the same in the other. Everything it runs on the cluster is stat, ls, df, squeue and sinfo, sent
+    through ReadOnlyTransport, which refuses anything else.
+    """
+    from plain import api
+    from plain import plan as planning
+    from plain.transport import ReadOnlyTransport, SshTransport
+    t = ReadOnlyTransport(SshTransport(prof))
+    health = runs = None
+    if not a.quick:
+        try:
+            health = api.health(prof, t)
+            runs = api.list_runs(prof, t, days=14, limit=100000)
+        except api.ApiError as exc:
+            print("# could not read access or history (%s); those checks will say unknown" % exc.code)
+    p = planning.plan(a.tool, _params(a), prof, t, overrides=_slurm(a), label=a.label,
+                      health=health, runs=runs)
+    if a.json:
+        print(json.dumps(p, indent=1, sort_keys=True))
+        return
+    print("# PLAN. Nothing created, uploaded or submitted.")
+    print("# run dir: %s" % p["run_dir"])
+    for c in p["checks"]:
+        print("%-8s %-22s %s" % (c["status"].upper(), c["label"], c["message"]))
+        if c["hint"] and c["status"] != "pass":
+            print("%-8s %-22s %s" % ("", "", c["hint"]))
+    e, h = p["estimate"], p["estimate"]["history"]
+    print("\n# reserving %s, %s GPU-hours; history: %s"
+          % (p["slurm"].get("time"), e["gpu_hours"],
+             "%s past runs, median %s h" % (h["n"], h["median_hours"]) if h["n"] else "none for this tool"))
+    print("# plan token %s\n" % p["plan_token"][:16])
+    print(p["script"])
+    if not p["ok"]:
+        sys.exit("\nA check failed. Fix it before submitting.")
+
+
+def cmd_run(a, prof):
+    params = _params(a)
     if a.backend == "modal":
         return cmd_run_modal(a, params)
     if REGISTRY.get(a.tool, {}).get("driver"):
@@ -117,13 +171,7 @@ def cmd_run(a, prof):
     run_id = core.new_run_id(a.tool, a.label)
     run_dir = "%s/%s" % (prof["runs"]["base_dir"], run_id)
     params = core.prepare_files(a.tool, params, prof, run_dir, upload=False)
-    sl = {}
-    for key in ("partition", "gres", "mem", "time"):
-        if getattr(a, key):
-            sl[key] = getattr(a, key)
-    if a.cpu:
-        sl["_force_cpu"] = True   # use the cpu_slurm block and drop --gres entirely
-    script = core.render_sbatch(a.tool, params, prof, run_dir, sl)
+    script = core.render_sbatch(a.tool, params, prof, run_dir, _slurm(a))
     if not a.submit:
         print("# DRY RUN. Nothing sent to the cluster. Run dir would be: %s\n" % run_dir)
         print(script)
@@ -228,6 +276,16 @@ def main():
     for k in ("partition", "gres", "mem", "time"):
         p.add_argument("--" + k)
     p.set_defaults(fn=cmd_run)
+    p = sub.add_parser("plan", help="preflight a run: the script plus the checks that need the cluster "
+                                    "(read-only, creates nothing)")
+    p.add_argument("tool", choices=sorted(REGISTRY))
+    p.add_argument("-p", "--param", action="append"); p.add_argument("--label")
+    p.add_argument("--cpu", action="store_true", help="force the cpu_slurm block and request no GPU")
+    p.add_argument("--quick", action="store_true", help="skip the access and history lookups (one ssh call)")
+    p.add_argument("--json", action="store_true")
+    for k in ("partition", "gres", "mem", "time"):
+        p.add_argument("--" + k)
+    p.set_defaults(fn=cmd_plan)
     p = sub.add_parser("make-inputs"); p.add_argument("--fasta", required=True); p.add_argument("--out", required=True)
     p.add_argument("--design-chains", required=True); p.add_argument("--target-fasta")
     p.add_argument("--target-chains"); p.add_argument("--empty-msa-all", action="store_true")

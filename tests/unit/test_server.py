@@ -120,6 +120,18 @@ class SchemaAndPreviewTests(unittest.TestCase):
         self.assertTrue(mpnn["pdb"]["upload"])
         self.assertIn("label", j["run_fields"])
 
+    def test_schema_carries_this_profiles_real_slurm_values(self):
+        """The Slurm fold shows these as placeholders in fields flagged `profile`, so they must be
+        what the job would really get. The schema's own `time` example says 04:00:00; the profile
+        says 12:00:00, and the job gets 12:00:00."""
+        import json
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        d = self.c.get("/api/schema", headers=self.h).json()["slurm_defaults"]
+        self.assertEqual(d["gpu"]["time"], prof["slurm"]["time"])
+        self.assertEqual(d["gpu"]["gres"], prof["slurm"]["gres"])
+        self.assertEqual(d["cpu"]["partition"], prof["cpu_slurm"]["partition"])
+        self.assertNotIn("gres", d["cpu"], "the CPU block must not advertise a GPU")
+
     def test_preview_renders_the_script_without_touching_the_cluster(self):
         j = self.post({"tool": "mpnn", "label": "demo",
                        "params": {"pdb": "/g/x.pdb", "chains": "A", "num_seqs": "4"}}).json()
@@ -203,6 +215,94 @@ class SchemaAndPreviewTests(unittest.TestCase):
         self.assertTrue(j["uploads"][0]["remote"].endswith("/inputs/smoke.fasta"))
         self.assertIn("/inputs/smoke.fasta", j["script"])
         self.assertEqual(self.t.calls, [], "listing an upload must not perform it")
+
+
+@unittest.skipIf(TestClient is None, "fastapi not installed")
+class PlanRouteTests(unittest.TestCase):
+    """POST /api/runs/plan: the preflight. Still no route that writes on the cluster."""
+
+    def setUp(self):
+        import json
+        from test_plan import NODES, SPACE                  # the real sinfo/df shapes
+        from plain import api as papi
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        # Every path in the profile reports OK. A health reply that names only ONE path leaves the
+        # rest UNCHECKED, which api.health correctly reads as `missing`, so the plan would fail its
+        # access check for a reason that has nothing to do with what is being tested.
+        ok = "".join("OK|%s\n" % p for _t, _k, _kind, p in papi.profile_paths(prof))
+        self.t = FakeTransport({"p_info": SPACE + NODES + "P|/hpc/x/t.pdb|file|4096\n",
+                                "sacct": SACCT, "chk()": ok})
+        app = server.create_app(prof, ReadOnlyTransport(self.t), TOKEN)
+        self.c = TestClient(app, base_url="http://127.0.0.1:8765")
+        self.h = {"X-Plain-Token": TOKEN}
+
+    def post(self, body):
+        return self.c.post("/api/runs/plan", headers=self.h, json=body)
+
+    def body(self, **kw):
+        return dict({"tool": "mpnn", "params": {"pdb": "/hpc/x/t.pdb", "chains": "A"}}, **kw)
+
+    def test_a_plan_returns_the_script_the_checks_and_a_token(self):
+        j = self.post(self.body(label="demo")).json()
+        self.assertTrue(j["ok"])
+        self.assertFalse(j["submitted"])
+        self.assertTrue(j["run_id"].endswith("_mpnn_demo"))
+        self.assertEqual(len(j["plan_token"]), 64)
+        self.assertIn("protein_mpnn_run.py", j["script"])
+        ids = [c["id"] for c in j["checks"]]
+        for cid in ("tool_access", "input_pdb", "run_dir", "space"):
+            self.assertIn(cid, ids)
+
+    def test_a_plan_writes_nothing_on_the_cluster(self):
+        self.post(self.body())
+        for cmd, stdin in self.t.calls:
+            self.assertTrue(cmd.startswith(("bash -s", "sacct", "squeue", "sinfo")), cmd)
+            for verb in ("sbatch", "scancel", "mkdir", "scp ", "rsync"):
+                self.assertNotIn(verb, (stdin or ""), verb)
+
+    def test_the_schema_is_validated_before_the_cluster_is_touched(self):
+        n = len(self.t.calls)
+        j = self.post({"tool": "mpnn", "params": {"num_seq": "4"}}).json()
+        self.assertFalse(j["ok"])
+        # pdb and chains are both required, and `num_seq` is a near-miss for `num_seqs`
+        self.assertEqual(sorted(p["code"] for p in j["problems"]), ["missing", "missing", "unknown"])
+        self.assertEqual(sorted(p["param"] for p in j["problems"] if p["code"] == "missing"),
+                         ["chains", "pdb"])
+        self.assertEqual(len(self.t.calls), n, "a bad form must not reach the cluster")
+
+    def test_an_adapter_refusal_is_a_message_not_a_crash(self):
+        r = self.post({"tool": "rfd4", "params": {"target": "/g/t.pdb", "mode": "hallucinate"}})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("not_a_choice", [p["code"] for p in r.json()["problems"]])
+
+    def test_an_unreachable_cluster_is_a_502_with_a_code(self):
+        bad = FakeTransport({}, returncode=255)
+        import json
+        prof = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
+        c = TestClient(server.create_app(prof, ReadOnlyTransport(bad), TOKEN),
+                       base_url="http://127.0.0.1:8765")
+        r = c.post("/api/runs/plan", headers=self.h, json=self.body())
+        self.assertEqual(r.status_code, 502)
+        self.assertEqual(r.json()["code"], "cluster_unreachable")
+
+    def test_a_plan_still_answers_when_sacct_and_health_are_unavailable(self):
+        """Degrading to `unknown` is the point: a plan that refused to render because accounting was
+        down would be worse than one that says it could not check the history."""
+        self.t.responses = {"p_info": self.t.responses["p_info"]}      # sacct and health answer ""
+        self.t.returncode = 0
+        j = self.post(self.body()).json()
+        self.assertTrue(j["ok"])
+        self.assertEqual(j["estimate"]["history"]["n"], 0)
+
+    def test_the_token_changes_when_a_parameter_changes(self):
+        a = self.post(self.body(label="x")).json()["plan_token"]
+        b = self.post(self.body(label="x", params={"pdb": "/hpc/x/t.pdb", "chains": "A",
+                                                   "num_seqs": "64"})).json()["plan_token"]
+        self.assertNotEqual(a, b)
+
+    def test_plan_is_the_only_new_route_and_it_does_not_submit(self):
+        for path in ("/api/runs", "/api/submit", "/api/cancel", "/api/runs/submit"):
+            self.assertIn(self.c.post(path, headers=self.h, json={}).status_code, (404, 405))
 
 
 if __name__ == "__main__":

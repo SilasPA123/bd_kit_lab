@@ -15,7 +15,7 @@ Single-target design for now. Everything the toolbox does on the cluster is an `
 the login node.
 
 ## Layout
-- `launch.py`            local CLI: tools, recommend, doctor, run, make-inputs, setup-bin, push, status, logs, optimize
+- `launch.py`            local CLI: tools, recommend, doctor, run, plan, make-inputs, setup-bin, push, status, logs, optimize
 - `plain_api.py`         READ-ONLY CLI over the API: me, health, runs, queue, log, script, outputs, fetch (download)
 - `lab_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
 - `setup_profile.py`     writes `cluster_profile.json` (this person's profile, git-ignored) from the template
@@ -28,6 +28,9 @@ the login node.
                          "did you mean": `-p num_design=20` is silently ignored by the CLI today
 - `plain/structure.py`   reads a PDB or CIF for the viewer (a local file, or a cluster path through the same read-only
                          transport) and parses the residue list the hotspot picker clicks. Columns, first model only
+- `plain/plan.py`        the preflight: renders the script and answers the questions that need the cluster (access,
+                         inputs, space, own GPU jobs, idle GPUs of the type asked for, reserved GPU-hours) in ONE
+                         read-only ssh call, and returns a `plan_token`, the sha256 of that exact script
 - `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
@@ -36,8 +39,9 @@ the login node.
 - `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
 - `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1). Read-only: runs, queue, logs, the tool
                          catalogue, a generated parameter form per tool, `/api/preview` (renders the sbatch without
-                         creating, uploading or submitting anything) and `/api/structure` (the target in 3D, click a
-                         residue to pick a hotspot). There is no route that writes on the cluster
+                         creating, uploading or submitting anything), `/api/runs/plan` (that plus the preconditions)
+                         and `/api/structure` (the target in 3D, click a residue to pick a hotspot). There is no
+                         route that writes on the cluster
 - `tests/unit/`          tests that never touch a cluster; `tests/smoke.fasta` etc. are tiny smoke inputs
 - `projects/`            THIS person's work: one folder per project (inputs, notes, LOG.md). Not part of the kit.
 - `outputs/`             files downloaded from the cluster (git-ignored)
@@ -140,3 +144,20 @@ another's field would produce a job that runs and silently ignores the field, so
 takes the first). Residue numbers shown are the input file's own, the same numbering the adapter passes on; nothing
 renumbers. 3Dmol.js 2.4.2 is vendored at `ui/static/vendor/3Dmol-min.js` and served by the `/vendor/{name}` route, with
 cdnjs only as a fallback, so a machine with no internet works; the rest of the page does not depend on it.
+
+The preflight (`launch.py plan`, `POST /api/runs/plan`) reads and never writes. Everything it asks the cluster goes in
+one `bash -s` script of `stat`, `ls`, `df`, `squeue` and `sinfo`, sent through `ReadOnlyTransport`, and a test asserts
+that script survives that transport, so a future `>` fails in the suite instead of in front of a user. Three rules it
+follows and that must not be relaxed:
+
+- A check that could not be made is `unknown`, never `pass`. `api.health` cannot tell "the check said nothing" from
+  "every path is missing" (both leave paths UNCHECKED), so a verdict nobody gave does not refuse a run either.
+- Numbers come from the cluster or they are absent. The walltime estimate is the reservation (`--time` x GPUs), and the
+  comparison beside it is the median Elapsed of this user's own finished runs of that tool, from `sacct`. With no
+  history it says so. There is no hardcoded table of how long a tool takes.
+- Ask Slurm with `%` codes and a delimiter, never fixed-width `-O` fields. On this cluster (25.11) a narrow
+  `sinfo -O NodeHost:18` runs the node name into the next column with no separator, and an invalid `squeue -O` field
+  name is dropped from the output with exit code 0. Both produce a confident wrong answer.
+
+The `plan_token` is the sha256 of the rendered script, and the script contains the run id, so a token is only valid for
+the run id it was issued with. Any change to any field voids it in the page; submit (step 4) re-renders and compares.
