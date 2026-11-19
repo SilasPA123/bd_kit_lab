@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from plain import adapters, advice                                      # noqa: E402
+from plain.registry import ACCESS, REGISTRY                             # noqa: E402
 
 #: A directory named like a Duke NetID (two to four letters, then digits) sitting directly under a
 #: group directory is a person's own space: /hpc/group/<lab>/<netid>. The kit's own author is a
@@ -110,6 +111,40 @@ class UnshippedPathTests(unittest.TestCase):
         probs = [{"key": "install_path", "path": "/x", "status": "MISSING"},
                  {"key": "hbplus_path", "path": "", "status": "UNSET"}]
         self.assertIn("ask the lab", advice.for_tool("protonpotts", "missing", probs, {}, "me", ())["action"])
+
+
+class Esmfold2PinTests(unittest.TestCase):
+    """Who owns the ESMFold2 pin.
+
+    It used to be the profile, and three documents said so. It is now the lab's shared
+    `esmfold2_module/esmfold2.lock.json`, and `scripts/fold_esmfold2.py` accepts `--revision` and
+    `--esmc-path` for old callers and ignores them. A lab member who believes the profile and edits
+    `revision` will see nothing change and conclude the tool is broken, so the wording is pinned here.
+    """
+
+    def test_the_script_really_does_ignore_both_arguments(self):
+        src = (ROOT / "scripts" / "fold_esmfold2.py").read_text(encoding="utf-8")
+        self.assertIn("ignored: the lock file owns them", src,
+                      "if the script starts honouring the pins again, every text below has to change back")
+
+    def test_the_access_note_does_not_send_the_person_to_their_profile(self):
+        note = ACCESS["esmfold2"]["note"]
+        self.assertIn("esmfold2_module", note)
+        if "your profile" in note:
+            self.assertIn("not in your profile", note,
+                          "the profile may only be named to say it is NOT where the pin lives")
+
+    def test_the_catalogue_marks_both_parameters_ignored(self):
+        params = REGISTRY["esmfold2"]["params"]
+        for key in ("revision", "esmc_path"):
+            self.assertIn("IGNORED", params[key], key)
+
+    def test_the_profile_note_says_the_values_are_dead_config(self):
+        for name in ("lab_profile.json", "cluster_profile.json"):
+            prof = json.loads((ROOT / name).read_text(encoding="utf-8"))
+            note = prof["tools"]["esmfold2"]["_revision_note"]
+            self.assertIn("Dead config", note, name)
+            self.assertIn("esmfold2.lock.json", note, name)
 
 
 if __name__ == "__main__":

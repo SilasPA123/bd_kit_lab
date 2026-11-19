@@ -130,7 +130,7 @@ directory. Others (rfd1, rfd3, mpnn, af3, alphafast, esmfold2, bindcraft, colabd
 `health` is the only authority; do not assume.
 
 Things that bite (details in the registry notes):
-- `esmfold2` needs two pins (model revision and ESMC path) already set in the profile; it runs offline on purpose. Never remove them.
+- `esmfold2` runs offline against a pinned model, and the pin is NOT in your profile: `scripts/fold_esmfold2.py` delegates to the lab's shared `esmfold2_module/`, whose `esmfold2.lock.json` owns the revision and the ESMC snapshot, and it ignores `--revision` and `--esmc-path`. The profile's `revision` and `esmc_path` are dead config. Changing the pin means editing the lock file in the lab copy and re-running its `preflight.py`, which is not a lab member's job. `allow_download=true` is the one switch that lifts the offline guard, and lifting it lets a download repoint the shared cache for everyone, so leave it alone.
 - `boltz` does not take the AF3 JSON that `make-inputs` produces; it has its own YAML/FASTA input.
 - `mosaic` and `colabdesign` are libraries: the adapter runs a Python script that you write, with `$OUT` exported.
 - `bindcraft`/`bindcraft2` change into the owner's install directory; give absolute paths in settings files.
@@ -157,6 +157,15 @@ exactly the trap this runner exists to close. Plain discovery still works for a 
 `python -m unittest optimization.tests.test_optimization`;
 `python -m py_compile launch.py plain_api.py plain/*.py`. After you edit anything in `plain/`, the golden sbatch snapshots in
 `tests/snapshots/` fail on any unintended change; update them only for an intended change and review the diff like code.
+
+Those snapshots are also the link back to the smoke tests. The kit is a copy of the lab's toolbox with the
+unshippable paths anonymised, so "the kit submits what the smoke-tested toolbox submitted" would otherwise be
+an assumption. It was checked on 2026-11-19 by comparing the two `tests/snapshots/` folders file by file: 45 of
+the 48 rendered sbatch scripts are byte-identical to the toolbox's, and the other 3 (`protonpotts__basic`,
+`protonpotts_design__basic`, `pyrosetta__basic`) differ in exactly one line each, the `OTHERGROUP` stand-in for
+another NetID in `HBPLUS_PATH` and in the pyrosetta interpreter path. `plain/adapters.py` differs by 34 lines,
+all of them the `_tpath` refusal and `LOCAL_BIN_EXE`. Re-run that comparison after any change to `plain/`, from
+a machine that has both folders; it cannot be a test here, because the kit does not ship the toolbox.
 
 Adding or changing a tool parameter: `test_schema.py` parses `adapters.py` for every `p.get("x")`, `p["x"]` and
 `_req(p, "x", ...)`, following the helpers an adapter calls, and requires `plain/schema.py` and `registry.params` to

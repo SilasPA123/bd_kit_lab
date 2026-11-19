@@ -83,13 +83,39 @@ def local(cmd, capture=True, timeout=None):
     return subprocess.run(cmd, capture_output=capture, text=True, timeout=timeout)
 
 
-def ssh_read(netid, key, host, remote, timeout=60):
+def ssh_read(netid, key, host, remote, timeout=60, verbose=False):
     """A read-only command on the login node. BatchMode means it never waits for a password."""
-    cmd = ["ssh"]
+    cmd = ["ssh"] + (["-v"] if verbose else [])
     if key:
         cmd += ["-i", os.path.expanduser(key)]
     cmd += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "%s@%s" % (netid, host), remote]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+#: Where ssh looks when nobody tells it which key to use.
+DEFAULT_KEYS = ("~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa")
+
+
+def fingerprint(path):
+    r = subprocess.run(["ssh-keygen", "-lf", str(os.path.expanduser(str(path)))],
+                       capture_output=True, text=True)
+    return next((t for t in (r.stdout or "").split() if t.startswith("SHA256:")), "")
+
+
+def accepted_fingerprint(netid, key, host):
+    """Which key the server actually took.
+
+    `-i` ADDS an identity, it does not restrict to it: an `IdentityFile` in ~/.ssh/config and the
+    default ~/.ssh/id_* files are offered too, and `IdentitiesOnly=yes` still keeps the ones the
+    config names. So a connection that succeeds does NOT prove the chosen key works. Without this
+    check the wizard could create a key, never tell the person to install it, report success on a
+    different key, and then write a profile naming a key that authenticates nothing.
+    """
+    r = ssh_read(netid, key, host, "true", timeout=45, verbose=True)
+    for line in reversed((r.stderr or "").splitlines()):
+        if "Server accepts key:" in line:
+            return next((t for t in line.split() if t.startswith("SHA256:")), "")
+    return ""
 
 
 # ----------------------------------------------------------------- the steps
@@ -147,14 +173,34 @@ def step3_ssh(netid, host):
         r = ssh_read(netid, key, host, "echo CONNECTED; hostname", timeout=45)
         if r.returncode == 0 and "CONNECTED" in r.stdout:
             say("  Connected to %s" % r.stdout.split()[-1])
-            return key
-        why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no answer"]
-        say("  Not yet: %s" % why[0])
-        if "denied" not in (r.stderr or "").lower() and "Connection" in (r.stderr or ""):
-            stop("the cluster did not answer at all. If you are off campus, connect the Duke VPN and "
-                 "run setup again. Do not keep retrying.")
+            chosen, used = fingerprint(expanded), accepted_fingerprint(netid, key, host)
+            if not (chosen and used) or chosen == used:
+                return key
+            other = next((c for c in DEFAULT_KEYS if fingerprint(c) == used), "")
+            say()
+            say("  Careful: the server accepted a DIFFERENT key, not the one you chose.")
+            say("  ssh also offers the keys named in ~/.ssh/config and the default ~/.ssh/id_*, so")
+            say("  this connection does not prove %s works." % expanded)
+            if other:
+                say("  The key it accepted is %s." % other)
+                if confirm("  Use that one in your profile?", True):
+                    return other
+            else:
+                say("  It is not one of %s, so it comes from your ~/.ssh/config." % ", ".join(DEFAULT_KEYS))
+                say("  Either install the key you chose, or run setup again naming the one that works.")
+                if confirm("  Keep going with %s in your profile anyway?" % expanded, False):
+                    return key
+            say()
+            say("  Install the key you chose, then. The line to run is below.")
+        else:
+            why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no answer"]
+            say("  Not yet: %s" % why[0])
+            if "denied" not in (r.stderr or "").lower() and "Connection" in (r.stderr or ""):
+                stop("the cluster did not answer at all. If you are off campus, connect the Duke VPN "
+                     "and run setup again. Do not keep retrying.")
         if attempt == 3:
-            stop("ssh still does not work with the key. Ask someone in the lab to look at it with you.")
+            stop("ssh still does not work with the key you chose. Ask someone in the lab to look at "
+                 "it with you.")
         say()
         say("Your public key has to be added to your account on the cluster, and only you can do that:")
         say("it needs your Duke password and a Duo approval, which this script must not handle.")

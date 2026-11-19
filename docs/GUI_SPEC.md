@@ -106,8 +106,10 @@ have been missing 45 parameters across 13 tools, five of them uploadable files:
 | `mosaic` | `data` |
 | `bindcraft2` | `args` |
 
-`esmfold2` is the one that matters beyond the GUI: `revision` and `esmc_path` are the two pins that keep the
-shared model cache from being silently repointed, and neither was in the catalogue a user reads.
+`esmfold2`'s `revision` and `esmc_path` were added to the schema before the pins moved: the shared
+`esmfold2_module` lock file now owns them and `fold_esmfold2.py` ignores both, so the catalogue marks
+them IGNORED rather than hiding them, because a profile in the wild still carries values for them.
+The field that does still change behaviour is `allow_download`, which lifts the offline guard.
 
 Four parameters are reachable in the shared rfd4 helpers only through a branch another tool takes
 (`preset` for `rfd4`; `fraction`, `t_backbone`, `t_latent`, `tsr_k` for `rfd4_search`). They are deliberately
