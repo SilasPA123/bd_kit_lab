@@ -20,13 +20,24 @@ the login node.
 - `lab_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
 - `setup_profile.py`     writes `cluster_profile.json` (this person's profile, git-ignored) from the template
 - `plain/registry.py`    catalogue of every tool (`wired` = has an adapter), params and notes
+- `plain/schema.py`      the same parameters, typed: type, default, choices, bounds, basic/advanced, uploaded or not.
+                         What a form generator reads. The adapters keep their own defaults; this only repeats them,
+                         and `tests/unit/test_schema.py` proves it by rendering with and without each default
+- `plain/validate.py`    checks a parameter set against the schema and returns problems (errors and warnings) instead
+                         of raising, so a form can show all of them at once. An unknown parameter is an error, with a
+                         "did you mean": `-p num_design=20` is silently ignored by the CLI today
+- `plain/structure.py`   reads a PDB or CIF for the viewer (a local file, or a cluster path through the same read-only
+                         transport) and parses the residue list the hotspot picker clicks. Columns, first model only
 - `plain/adapters.py`    one function per tool: returns the bash lines of the sbatch job
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
 - `plain/recommend.py`   problem type -> ordered tool routes
 - `scripts/`             code that runs ON the cluster (copied there by `launch.py push`)
 - `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
-- `ui/`                  optional local read-only web page (FastAPI, bound to 127.0.0.1)
+- `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1). Read-only: runs, queue, logs, the tool
+                         catalogue, a generated parameter form per tool, `/api/preview` (renders the sbatch without
+                         creating, uploading or submitting anything) and `/api/structure` (the target in 3D, click a
+                         residue to pick a hotspot). There is no route that writes on the cluster
 - `tests/unit/`          tests that never touch a cluster; `tests/smoke.fasta` etc. are tiny smoke inputs
 - `projects/`            THIS person's work: one folder per project (inputs, notes, LOG.md). Not part of the kit.
 - `outputs/`             files downloaded from the cluster (git-ignored)
@@ -112,3 +123,20 @@ Things that bite (details in the registry notes):
 `python -m unittest optimization.tests.test_optimization`;
 `python -m py_compile launch.py plain_api.py plain/*.py`. After you edit anything in `plain/`, the golden sbatch snapshots in
 `tests/snapshots/` fail on any unintended change; update them only for an intended change and review the diff like code.
+
+Adding or changing a tool parameter: `test_schema.py` parses `adapters.py` for every `p.get("x")`, `p["x"]` and
+`_req(p, "x", ...)`, following the helpers an adapter calls, and requires `plain/schema.py` and `registry.params` to
+describe exactly that set. So a new parameter fails the suite until all three agree. That is deliberate: a parameter an
+adapter reads but the catalogue does not mention is invisible in a generated form, and that was true of 45 parameters
+across 13 tools before the schema existed. A parameter reachable only through a branch another tool takes goes in `UNREACHABLE` in the
+test, with the reason.
+
+The structure viewer is driven by `role` in the schema, never by parameter names: `role="structure"` is the file to draw,
+`role="hotspots"` the field a clicked residue goes into, `role="contigs"`/`"segments"`/`"resrange"`/`"chain"`/`"chains"`
+the fields a two-click range goes into. Each carries a `syntax`, because rfd1 spells a residue list `[A30,A33]` and a
+contig `[A1-100/0 60-80]`, while rfd4 spells them `A56,A115` and `A17-60,A70-131`. Writing one tool's spelling into
+another's field would produce a job that runs and silently ignores the field, so `syntax` is per parameter and
+`test_structure.py` requires every written field to declare one (and at most one field per role per tool, since the page
+takes the first). Residue numbers shown are the input file's own, the same numbering the adapter passes on; nothing
+renumbers. 3Dmol.js 2.4.2 is vendored at `ui/static/vendor/3Dmol-min.js` and served by the `/vendor/{name}` route, with
+cdnjs only as a fallback, so a machine with no internet works; the rest of the page does not depend on it.

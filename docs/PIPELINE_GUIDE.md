@@ -151,6 +151,6 @@ Prompts that work well:
 ## 9. Keeping the toolbox up to date
 
 The kit is a snapshot (see the date in `CLAUDE.md`). Tool installs on the cluster belong to the lab members who built them,
-and they can change. When something that used to work stops working, run `health` first. New versions of the kit are published in the
-GitHub repository: run `git pull` in this folder. Your `cluster_profile.json`, `projects/` and `outputs/` are git-ignored
-and are not touched.
+and they can change. When something that used to work stops working, run `health` first. New versions of the kit arrive as a
+new zip. Unzip it over the old folder, or into a new one, and keep your own `cluster_profile.json`, `projects/` and
+`outputs/` (copy them across if you use a new folder).

@@ -1,0 +1,243 @@
+# Plain Console: design for a GUI that needs no Claude
+
+Written 2026-11-18. This is the design, not a record of built software. Nothing in it exists yet except
+where it says "built". It continues `docs/UI_PLAN.md` in the development repo (pipeline_plain), whose
+phase 1 is built and shipped in this kit as `ui/server.py` plus `ui/static/index.html`.
+
+## Who this is for
+
+A lab member with a Duke NetID and DCC access, a laptop, and no Claude. They must be able to set the machine
+up, pick a tool, set its parameters, submit a job, follow it, and get the outputs back, without reading code
+and without a terminal except for one authentication step.
+
+The audience for the Claude route does not change. Both front ends sit on the same Python package, so a
+behaviour fixed in one is fixed in the other.
+
+## Decisions taken
+
+1. **Local app, one per user.** A FastAPI server bound to 127.0.0.1 and a page in the browser, continuing
+   `ui/server.py`. Each person uses their own NetID, their own SSH key, their own directories. No server holds
+   anyone's credentials, because there is no server.
+2. **All 28 wired tools, forms generated from a schema.** Not a curated subset. This makes the schema layer
+   (below) the first and largest piece of work.
+3. **The GUI does the first-run setup itself**, including the SSH key, so the kit stands alone without Claude.
+4. **Zero build step.** Plain HTML, CSS and vanilla JS served by FastAPI, as today. No npm, no bundler, no
+   framework. A lab kit that needs a toolchain to start is a lab kit nobody starts. Third-party JS is limited
+   to one file, the structure viewer (3Dmol), vendored into `ui/static/vendor/`.
+5. **The cluster stays the source of truth.** Run state comes from `sacct` and from files in the run directory.
+   Any local index is a cache that can be thrown away and rebuilt.
+6. **Nothing is submitted that the user has not seen.** The write path is plan, then review, then submit with a
+   token, described under "The write path".
+
+## Authentication: the one interactive step
+
+The toolbox calls `ssh` with `BatchMode=yes`, so everything after setup needs key authentication that works
+with no prompt at all. Getting the key onto the cluster the first time needs a Duke password and a Duo
+approval. The console does not take part in that.
+
+- The console finds or creates `~/.ssh/id_ed25519` (it asks before creating one, and explains the passphrase
+  trade-off in two lines).
+- For the install step it **spawns a real terminal of the operating system** and hands it the command, then
+  returns to waiting. On Windows: `cmd.exe /k <command>` through `subprocess.Popen` with `CREATE_NEW_CONSOLE`,
+  preferring Windows Terminal when `wt.exe` exists. On macOS: `open -a Terminal` with a one-line script. On
+  Linux: the first of `x-terminal-emulator`, `gnome-terminal`, `konsole`.
+- That child process gets its own console. The console passes **no** `stdin`, `stdout` or `stderr` pipe, so
+  there is no channel on which a password could reach this process even by accident. It captures nothing,
+  echoes nothing to the page, and writes nothing about it to disk.
+- The command itself is shown on the page and can be copied, so a user who prefers their own terminal is not
+  forced through the button.
+- Success is established by the console alone, afterwards, with
+  `ssh -o BatchMode=yes -o ConnectTimeout=15 <netid>@<host> "echo ok"`. The only thing recorded is that this
+  test passed, with a timestamp, in `cluster_profile.json`.
+- A key with a passphrase works only while an `ssh-agent` holds it. The console detects that case and opens a
+  terminal for `ssh-add` the same way, with the same rules.
+- `known_hosts`: on the first connection the console shows the host key fingerprint and asks, instead of
+  silently accepting it. It never uses `StrictHostKeyChecking=no`.
+
+**Written into the UI, not only into this document:** the console never asks for, stores, forwards or reads a
+password, a Duo code or a key passphrase. The setup screen says so where the button is, because that is where
+the user needs to believe it.
+
+## The schema layer (the piece that does not exist yet)
+
+`plain/registry.py` documents parameters as prose: `num_designs="int, default 10"`. That is right for a
+developer reading the catalogue and useless for generating a form. A form built on it would be 153 text boxes.
+
+Add `plain/schema.py`: for every wired tool, one entry per parameter with
+
+| field | meaning |
+|---|---|
+| `type` | `str`, `int`, `float`, `bool`, `choice`, `file`, `dir`, `range` (for `50-120`), `kv` (for `extra`) |
+| `required` | drives the red asterisk and the submit gate |
+| `default` | the same default the adapter already applies, written once and read by both |
+| `choices` | for `mode`, `recycle`, `output_format`, `msa_mode` and friends |
+| `min`, `max`, `step` | numeric bounds that are real, not decoration |
+| `tier` | `basic` or `advanced`, which decides whether the field is behind the fold |
+| `help` | one sentence, the current registry prose, cleaned up |
+| `upload` | true when the parameter is in the adapter's `FILE_PARAMS` |
+| `pattern` | for strings with a real grammar (contigs, hotspots, `key=value`) |
+
+Three rules keep this honest:
+
+1. **One test asserts that schema and registry agree**, in both directions, for every wired tool. A new tool
+   without a schema entry fails the test rather than appearing in the GUI as a blank form.
+2. **The schema does not re-implement the defaults.** Where the adapter already has one, the schema points at
+   it. Two copies of a default drift, and the GUI would then show a number the job does not use.
+3. **The existing render snapshots are the safety net.** `tests/unit/test_render_snapshots.py` in the
+   development repo pins the rendered `sbatch` for all adapters. The schema work must leave every snapshot
+   byte-identical. If a snapshot changes, the refactor changed behaviour.
+
+### What the catalogue was missing (found and fixed, 2026-11-18)
+
+The registry documented 153 parameters. The adapters read 195. A form generated from the registry alone would
+have been missing 45 parameters across 13 tools, five of them uploadable files:
+
+| tool | was undocumented |
+|---|---|
+| `rfd4_search` | 20, because it shares rfd4's helpers and the catalogue described only its own six |
+| `rfd4` | `spec`, `name`, `task`, `seed`, `no_seq`, `min_seg`, `t_latent`, `hotspot_atoms`, `save_chain_of_interest` |
+| `esmfold2` | `designed_chains`, `revision`, `esmc_path`, `allow_download` |
+| `bindcraft` | `script`, `filters` |
+| `mpnn` | `tied_positions_jsonl`, `bias_by_res_jsonl` |
+| `mmseqs2`, `cdhit`, `seqkit` | `infile` |
+| `rfd3` | `pdb` |
+| `boltz` | `accelerator` |
+| `colabdesign` | `source_tree` |
+| `mosaic` | `data` |
+| `bindcraft2` | `args` |
+
+`esmfold2` is the one that matters beyond the GUI: `revision` and `esmc_path` are the two pins that keep the
+shared model cache from being silently repointed, and neither was in the catalogue a user reads.
+
+Four parameters are reachable in the shared rfd4 helpers only through a branch another tool takes
+(`preset` for `rfd4`; `fraction`, `t_backbone`, `t_latent`, `tsr_k` for `rfd4_search`). They are deliberately
+absent from the schema, listed in `UNREACHABLE` in the test with the reason, so no form offers a dead field.
+
+## The write path
+
+Three calls, so that a submit is always the user's second deliberate act.
+
+1. `POST /api/runs/plan`. No side effects at all: no upload, no `mkdir`, no `sbatch`. It returns the run id,
+   the run directory, the list of files it would upload with their sizes, the Slurm block, a walltime and
+   GPU-hour estimate, the current `dhvi-gpu` queue, the result of each precondition check, and a
+   `plan_token` that is a hash of the exact script.
+2. The review screen shows all of that, with the script itself. Changing any field voids the token.
+3. `POST /api/runs` with `plan_token` and `confirm: true`. The server re-renders the script, compares the hash,
+   and refuses if it differs. The same token twice returns the first job id rather than submitting again.
+
+Preconditions checked in `plan`, each as a visible pass or fail with a reason:
+
+- the output directory is empty (a populated one makes several tools exit 0 having done nothing)
+- the tool is `ok` for this user in the most recent `health`, and refused with the reason if it is `blocked`
+- every file parameter exists locally, or is an absolute remote path that exists
+- free space in the working directory
+- concurrent GPU jobs of this user, with an extra confirmation above one, and again above about 12 GPU-hours
+- the GPU type requested has idle capacity, with the alternative shown when it does not
+
+Guardrails that are not checks: the only write routes are submit, fetch and cancel; cancel accepts only this
+user's own job ids; every submit appends the run id, the script hash and the timestamp to a local `audit.log`;
+the loopback bind, per-session token and Origin check that `ui/server.py` already enforces stay as they are.
+
+## Screens
+
+Mockup: https://claude.ai/artifact/UBJ4XnR78akx4n6fgsJUZZ (clickable, six screens, invented data).
+
+1. **Setup**, first run only. Five steps: this computer, SSH key, put the key on the cluster (the terminal
+   step), NetID and directories, create the directories and run `health`. Ends by writing
+   `cluster_profile.json` and `docs/ACCESS_REPORT.md`.
+2. **Runs**. The `dhvi-gpu` state at the top, because it decides whether submitting now is reasonable. Then the
+   run table from `sacct`, with state chips, and a `no artifact` chip for a COMPLETED run whose `out/` is empty.
+3. **New run**. Tool picker grouped by category, each tool carrying its access status, blocked tools visible
+   but not selectable. Then the generated form: basic fields, an advanced fold, a Slurm fold.
+4. **Review and submit**. The plan, the checks, the exact script, and a typed confirmation.
+5. **Run detail**. Tabs for outputs (size-checked selective download), results (the parsed metrics table,
+   keeping Histidine count as a column), log (live tail, opening at the first error line for a failed run),
+   script, inputs. A 3Dmol viewer for a downloaded structure.
+6. **Tools and access**. The `health` table, what was tested, and for each blocked tool what to ask its owner
+   for. The console never changes anyone's permissions.
+
+## Picking hotspots off the structure (built 2026-11-18, step 2b)
+
+Typing `[A1156,A1192]` from memory is how a campaign ends up aimed at the wrong patch, and the numbering that
+matters is the input file's own, not a renumbered copy. So the New run screen draws the target and lets the
+person click it.
+
+- `GET /api/structure?path=...` reads the file where it already is: a local path with `open()`, a cluster path
+  with `cat` through the same read-only transport the rest of the API uses. Nothing is uploaded to be looked at,
+  and `plain/structure.py` parses PDB by column (never by splitting on whitespace) and the first model only.
+  Refused: any suffix that is not a structure, anything over 5 MB, anything missing on both sides. Each is a
+  message on the page, not a stack trace.
+- The page draws it with 3Dmol.js and colours by chain. Clicking a residue toggles it; typing in the field
+  re-reads it; the chips below the viewer remove one. The two directions stay in step because both write the
+  same `S.hot` list.
+- Which field a click writes to, and how it is spelled, come from `role` and `syntax` in `plain/schema.py`.
+  rfd1 wants `[A30,A33]` and rfd4 wants `A56,A115`; a tool whose hotspots live inside a JSON config (bindcraft)
+  or a spec (rfd3) gets the viewer for looking, with no field to write.
+- 3Dmol.js 2.4.2 is vendored at `ui/static/vendor/3Dmol-min.js` (513 KB, served by the one file route in
+  `ui/server.py`, which takes a plain `.js` or `.css` name and nothing else). The page loads that copy first and
+  falls back to cdnjs only if it is missing, so a machine with no internet works and deleting the file is a
+  supported way back to the CDN. The form and the script preview never depend on it.
+
+Ranges work the same way, with a radio that says what a click adds. Two clicks open and close a range, drawn in
+orange, and then the buttons that appear are the ones that tool can take:
+
+| Role | Field it writes | What it writes | Tools |
+|---|---|---|---|
+| `contigs` (`rfd_binder`) | `contigs` | `[A11-95/0 60-80]`, with the binder length typed beside the button | rfd1 |
+| `segments` (`comma`) | `target_contig`, `contigs` | `C30-80,C100-140`, appended one range at a time | rfd4, rfd4_search, rfdesign |
+| `resrange` + `chain` | `residues`, `chain` | `30-80` and `C`, the pair rfd4 builds its spec from | rfd4, rfd4_search |
+| `chains` | `chains` | the chain being shown, as a button in the toolbar | mpnn |
+
+The binder length is deliberately NOT read off the structure: it is the part of a contig that has nothing to do
+with the target, so it stays a field. Writing into a field that lives in the advanced fold opens the fold, so
+nothing is ever written where the person cannot see it.
+
+Verified in the browser against the TNF trimer (3 chains, 456 residues), with 3Dmol served from the vendored
+copy and no CDN request: a real click on the canvas produced `[B142]` in the rfd1 hotspots field and
+`ppi.hotspot_res=[B142]` in the rendered script; a two-click range produced `[A11-95/0 60-80]`, then
+`[A11-95/0 90]` after changing the length; typing `[B20-60/0 55-70]` by hand moved the orange range to B20-60;
+rfd4 took `30-80` plus chain `C`, and two ranges accumulated as `C30-80,C100-140` in the advanced field.
+
+## Launching it
+
+The colleague must not have to know what a venv is. One file per platform, next to `START_HERE.md`:
+
+- `Plain Console.bat` (Windows), `plain-console.command` (macOS), `plain-console.sh` (Linux).
+- First run: create `ui/.venv`, install `ui/requirements.txt` into it, start the server, open the browser.
+  Later runs: start the server, open the browser. The window stays open and is the server's log.
+- No admin rights, no PATH changes, nothing installed outside the folder.
+
+## Build order, with the validation ladder
+
+Each step ends with: fake transport tests, then read-only against the cluster, then one tiny CPU job, then one
+short GPU job into an empty output directory.
+
+1. **Built, 2026-11-18.** `plain/schema.py`: 195 parameters over the 27 tools with an adapter (140 basic, 55
+   advanced, 43 uploaded, 27 required), plus `RUN_FIELDS` for the job itself. `optimize_mpnn` is declared a
+   driver and has no form. `tests/unit/test_schema.py`: 14 tests, among them the AST agreement test and the
+   default-equivalence test. `registry.params` now documents every parameter. The suite is 49 tests and all 49
+   snapshots are byte-identical, so nothing about a rendered job changed.
+2. **Built, 2026-11-18.** `GET /api/schema`, `plain/validate.py` and `POST /api/preview`: the form is generated
+   from the schema, validated on the server (every problem at once, not the first), and the only output is the
+   exact sbatch script, rendered with no cluster call at all. An adapter that refuses a combination becomes a
+   message, not a crash, and so does a profile missing a key. 2b added the structure viewer above.
+3. `plan` for every tool: the preview plus the preconditions that need the cluster (does the input path exist,
+   is the tool healthy, is there room). Still nothing written on the cluster.
+4. Submit with the token, the audit log and the guardrails. Validate with `mpnn` on CPU first.
+5. Setup wizard, including the terminal step. This one can only be proven on a machine that has never connected,
+   so test it on a second machine or a fresh user account, not on a machine already set up.
+6. Outputs: selective fetch with the size check, the metrics parser, the viewer.
+7. Cancel, re-run with the same parameters, projects.
+
+Chained recipes (one button for a whole funnel, with `--dependency=afterok`) are deliberately not in this
+design. They belong after step 4 has been used in anger for a while.
+
+## Open questions
+
+- Nine tools are blocked for everyone but their owner, because their Python interpreter sits under a home
+  directory that is not traversable. The GUI will report this correctly and cannot fix it. The fix is
+  `chmod 711 ~/.local` on the owner's account.
+- The AF3 weights have their own terms of use. Whether shared lab use is covered is a question for the PI, not
+  for this code.
+- `health` can only prove the colleague case when a colleague runs it. Everything here is written from one
+  account's point of view until that happens.

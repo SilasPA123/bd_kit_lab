@@ -1,4 +1,9 @@
-"""Local web server for the plain toolbox. READ-ONLY for now (step 1 of docs/UI_PLAN.md).
+"""Local web server for the plain toolbox. READ-ONLY: it can show a job, it cannot send one.
+
+Steps 1 and 2 of docs/GUI_SPEC.md: the run list, the per-user tool access, the typed parameter
+schema, and `/api/preview`, which validates a parameter set and renders the exact sbatch script
+WITHOUT creating a run directory, uploading anything or submitting. There is still no route that
+writes on the cluster; `plan` with its preconditions and token, and `submit`, are step 3.
 
     ui/.venv/Scripts/python ui/server.py            # Windows;  ui/.venv/bin/python on Linux or macOS
     python ui/server.py --port 8765 --no-browser
@@ -9,6 +14,7 @@ can neither read the token nor trigger a call. The transport is ReadOnlyTranspor
 submit, cancel or write on the cluster even if a route asked it to.
 """
 import argparse
+import re
 import secrets
 import sys
 import threading
@@ -21,9 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, Request                                    # noqa: E402
-from fastapi.responses import HTMLResponse, JSONResponse                # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import api, core                                             # noqa: E402
+from plain import api, core, schema, structure, validate                # noqa: E402
 from plain.transport import ReadOnlyTransport, SshTransport             # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -95,6 +101,22 @@ def create_app(prof, transport, token, ttl=30):
         html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
+    @app.get("/vendor/{name}")
+    def vendor(name: str):
+        """The vendored browser libraries (3Dmol.js), so the page works with no internet.
+
+        Only a plain file name directly inside static/vendor, and only .js or .css: this is the one
+        route that serves a file from disk, so it must not become a way to read the folder.
+        """
+        if not re.match(r"^[A-Za-z0-9._-]+\.(js|css)$", name) or ".." in name:
+            return JSONResponse(api.ApiError("bad_path", "not a vendored file").to_dict(), status_code=404)
+        path = STATIC / "vendor" / name
+        if not path.is_file():
+            return JSONResponse(api.ApiError("not_found", "%s is not vendored here" % name,
+                                             "the page falls back to the CDN").to_dict(), status_code=404)
+        kind = "text/css" if name.endswith(".css") else "application/javascript"
+        return FileResponse(path, media_type=kind, headers={"Cache-Control": "max-age=86400"})
+
     @app.get("/favicon.ico")
     def favicon():
         return HTMLResponse(status_code=204)
@@ -107,6 +129,70 @@ def create_app(prof, transport, token, ttl=30):
     @app.get("/api/tools")
     def tools():
         return api.tool_catalog()
+
+    @app.get("/api/schema")
+    def schema_all():
+        """Typed parameters for every tool. Static data: no cluster call, so no cache either."""
+        return {"tools": schema.catalogue(), "run_fields": schema.RUN_FIELDS,
+                "drivers": list(schema.DRIVERS)}
+
+    @app.post("/api/preview")
+    async def preview(request: Request):
+        """Validate a parameter set and render the script it would produce. Creates nothing.
+
+        No directory, no upload, no sbatch: `core.prepare_files(..., upload=False)` only rewrites the
+        local paths to the remote ones they would be given, and `render_sbatch` is a pure function.
+        The run id is provisional, because it carries the current time and the real one is taken when
+        the run is actually sent.
+        """
+        body = await request.json()
+        tool = str(body.get("tool") or "")
+        params = {k: str(v) for k, v in (body.get("params") or {}).items() if str(v) != ""}
+        problems = validate.validate(tool, params)
+        if validate.errors(problems):
+            return {"ok": False, "problems": problems}
+        overrides = {k: str(v) for k, v in (body.get("slurm") or {}).items() if str(v) != ""}
+        if str(body.get("cpu", "")).lower() == "true":
+            overrides["_force_cpu"] = True
+        try:
+            run_id = core.new_run_id(tool, str(body.get("label") or "") or None)
+            run_dir = "%s/%s" % (prof["runs"]["base_dir"], run_id)
+            # An adapter may refuse a combination the schema alone cannot express (rfd4's mode,
+            # rfaa's either/or, raygun's template length). SystemExit is a BaseException, so without
+            # this it would escape every handler below instead of becoming a message on the page.
+            remote = core.prepare_files(tool, params, prof, run_dir, upload=False)
+            script = core.render_sbatch(tool, remote, prof, run_dir, overrides)
+        except SystemExit as exc:
+            problems.append({"param": None, "code": "refused", "severity": "error", "message": str(exc)})
+            return {"ok": False, "problems": problems}
+        except KeyError as exc:
+            # An incomplete or hand-edited cluster_profile.json: the tool block, or a runtime key an
+            # adapter needs, is absent. Without this the page would show "KeyError" and the real
+            # message would be in the terminal, where the person running a GUI never looks.
+            problems.append({"param": None, "code": "profile_incomplete", "severity": "error",
+                             "message": "your profile has no %s entry, which %s needs. Re-create it with "
+                                        "setup_profile.py, or check that key in cluster_profile.json"
+                                        % (exc, tool)})
+            return {"ok": False, "problems": problems}
+        uploads = [{"param": k, "local": params[k], "remote": remote[k]}
+                   for k in sorted(params) if remote.get(k) != params.get(k)]
+        return {"ok": True, "problems": problems, "run_id": run_id, "run_dir": run_dir,
+                "uploads": uploads, "script": script, "submitted": False}
+
+    @app.get("/api/structure")
+    def structure_of(path: str):
+        """A structure for the picker: the text 3Dmol draws, plus the residue list it clicks.
+
+        The file is read where it is, on this machine or on the cluster, and nothing is uploaded: a
+        hotspot is written in the INPUT's own numbering, so the person must click the same numbering
+        the adapter will pass on. Cached briefly because a cluster read is an ssh round trip.
+        """
+        try:
+            val, at = cache.get(("struct", path), lambda: structure.read(path, prof, transport), ttl=120)
+        except structure.StructureError as exc:
+            code = {"not_found": 404, "cluster_unreachable": 502}.get(exc.code, 400)
+            return JSONResponse(exc.to_dict(), status_code=code)
+        return dict(val, fetched_at=at)
 
     @app.get("/api/health")
     def health():

@@ -5,9 +5,8 @@ Claude Code, with a read-only API to follow your runs and outputs.
 
 ## Three steps
 
-1. Get this folder onto your computer in a permanent place (for example `C:\Users\<you>\PipelinePlain` or
-   `~/PipelinePlain`; avoid paths with spaces). Either clone the private repository you were given access to
-   (`git clone https://github.com/SilasPA123/plain-labkit.git <folder>`) or use the bootstrap prompt you were sent.
+1. Unzip `pipeline_plain_labkit.zip` into a permanent place on your computer (for example `C:\Users\<you>\PipelinePlain`
+   or `~/PipelinePlain`; avoid paths with spaces).
 2. Open a terminal in that folder and start Claude Code (`claude`).
 3. Tell it:
 

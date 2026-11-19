@@ -1,0 +1,25 @@
+REMARK   Hand-written fixture for the structure picker. Two chains, one water, one altLoc,
+REMARK   and a second model that must be ignored. Coordinates are plausible, not real.
+ATOM      1  N   ALA A  10      11.104  13.207  10.000  1.00 20.00           N
+ATOM      2  CA  ALA A  10      12.560  13.207  10.000  1.00 20.00           C
+ATOM      3  C   ALA A  10      13.100  14.620  10.100  1.00 20.00           C
+ATOM      4  O   ALA A  10      12.380  15.600  10.200  1.00 20.00           O
+ATOM      5  CB  ALA A  10      13.050  12.400  11.200  1.00 20.00           C
+ATOM      6  N   ARG A  11      14.420  14.740  10.080  1.00 21.00           N
+ATOM      7  CA AARG A  11      15.100  16.030  10.180  0.60 21.00           C
+ATOM      8  CA BARG A  11      15.180  16.110  10.300  0.40 24.00           C
+ATOM      9  C   ARG A  11      16.610  15.870  10.050  1.00 21.00           C
+ATOM     10  N   GLY A  12      17.300  16.990   9.900  1.00 22.00           N
+ATOM     11  CA  GLY A  12      18.750  17.000   9.800  1.00 22.00           C
+ATOM     12  C   GLY A  12      19.300  18.410   9.700  1.00 22.00           C
+ATOM     13  N   LEU B 200      25.000  10.000   5.000  1.00 30.00           N
+ATOM     14  CA  LEU B 200      26.400  10.100   5.100  1.00 30.00           C
+ATOM     15  C   LEU B 200      27.000  11.480   5.200  1.00 30.00           C
+ATOM     16  N   TRP B 201      28.330  11.600   5.150  1.00 31.00           N
+ATOM     17  CA  TRP B 201      29.000  12.890   5.250  1.00 31.00           C
+HETATM   18  O   HOH A 301      20.000  20.000  20.000  1.00 40.00           O
+TER
+MODEL        2
+ATOM     19  CA  ALA A  10      99.000  99.000  99.000  1.00 20.00           C
+ENDMDL
+END
