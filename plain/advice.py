@@ -24,8 +24,9 @@ from .registry import ACCESS, REGISTRY
 #: Owners nobody in the lab can negotiate with: /opt/apps and the OIT module tree live here.
 _SYSTEM = ("root", "bin", "daemon")
 
-#: Worst first. The problem that decides the cause sentence.
-_ORDER = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE", "MISSING", "UNCHECKED")
+#: Worst first. The problem that decides the cause sentence. UNSET outranks MISSING because it has a
+#: different answer: nothing is broken, the kit simply never carried that path.
+_ORDER = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE", "UNSET", "MISSING", "UNCHECKED")
 
 #: What a profile key is, in words. The key is matched as a substring, so the order matters:
 #: `install_path` must not be read as a plain "path", and `source_bin` is a binary, not a directory.
@@ -33,7 +34,9 @@ _ROLES = (
     (("venv", "conda", "env_path"), "its virtual environment"),
     (("weight", "param", "ckpt", "checkpoint"), "its weights directory"),   # every role is a SINGULAR noun: the cause sentences conjugate for one
     (("container", "image", "sif"), "its container image"),
-    (("bin", "exe", "binary", "script"), "its executable"),
+    # "hbplus" is in the list because a program name carries no generic word: hbplus_path is an
+    # executable, and without it the fallback below would call it an install directory.
+    (("bin", "exe", "binary", "script", "hbplus"), "its executable"),
     (("cache", "hf_home", "msa"), "its model cache"),
     (("install", "repo", "src", "dir", "path", "home"), "its install directory"),
 )
@@ -111,8 +114,8 @@ def for_tool(name, status, problems, owners=None, me=None, ok_tools=()):
     mine = bool(owner and me and owner == me)
 
     out = {"cause": _cause(status, bad),
-           "action": _action(name, status, acc, owner, owner_dir, mine),
-           "path": path,
+           "action": _action(name, status, acc, owner, owner_dir, mine, bad),
+           "path": path or None,
            "ask": ({"user": owner, "dir": owner_dir} if owner and not mine and status == "blocked" else None),
            "install": acc.get("install"), "self_fix": acc.get("self_fix"),
            "owner_kind": acc.get("owner_kind"), "instead": alternatives(name, ok_tools)}
@@ -144,13 +147,22 @@ def _cause(status, bad):
         return "%s is not readable by you" % role
     if st == "NOWRITE":
         return "%s is not writable by you" % role
+    if st == "UNSET":
+        return ("%s is not in your profile: it sits under another person's directory, so the kit does "
+                "not ship the path" % role)
     if st == "MISSING":
         return "%s is not where your profile says it is" % role
     return "the health check returned no verdict for %s" % role
 
 
-def _action(name, status, acc, owner, owner_dir, mine):
+def _action(name, status, acc, owner, owner_dir, mine, bad=None):
     kind = acc.get("owner_kind")
+    if (bad or {}).get("status") == "UNSET":
+        # Nothing is broken and nobody has to change a permission: the path was never shipped. The
+        # only move is to ask for it, so the sentence says exactly where to put the answer.
+        return ("ask the lab for %s and put it in `cluster_profile.json` under `tools.%s.%s`: it is "
+                "another group's install, so the kit does not carry its path."
+                % (acc.get("ask_lab") or "that path", name, bad.get("key")))
     if status == "blocked":
         if acc.get("self_fix"):
             return ("run `%s`: it copies what you need into your own space instead of changing anyone "

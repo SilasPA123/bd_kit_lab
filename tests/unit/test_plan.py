@@ -280,7 +280,7 @@ class PlanTests(unittest.TestCase):
         """The hint is api.health's advice, not a second opinion written here: two screens that
         disagree about why a run is refused send the person to ask which one is right."""
         adv = {"cause": "its weights are not where your profile says it is", "path": "/g/w",
-               "action": "ask OTHERGROUP to let your account in", "instead": ["esmfold2", "boltz"]}
+               "action": "ask abc12 to let your account in", "instead": ["esmfold2", "boltz"]}
         health = {"tools": {"mpnn": {"status": "blocked", "problems": [], "advice": adv}}}
         self.t.responses = facts("P|/hpc/x/t.pdb|file|10\n")
         c = next(c for c in self.run_plan(health=health)["checks"] if c["id"] == "tool_access")

@@ -149,6 +149,27 @@ class HealthTests(unittest.TestCase):
             r = subprocess.run(["bash", "-n"], input=script.encode(), capture_output=True)
             self.assertEqual(r.returncode, 0, r.stderr.decode())
 
+    def test_a_path_the_kit_does_not_ship_is_a_problem_not_a_pass(self):
+        """An empty value marks a path that lives under somebody else's directory, so the kit never
+        carried it. There is nothing to send to the cluster, which is exactly why it has to be
+        reported here: profile_paths skips it, so without this the tool would come back `ok` and the
+        person would find out at submit time."""
+        prof = json.loads(json.dumps(PROF))
+        prof["tools"]["pyrosetta"] = {"env_path": "", "_note": "ask the lab"}
+        out = "\n".join(["OK|/lab/ProteinMPNN", "OK|/g/spa/rfd4/.venv", "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
+                          "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin",
+                          "OK|/g/tester/PipelinePlain"])
+        h = api.health(prof, FakeTransport({"chk()": out}))
+        self.assertEqual(h["tools"]["pyrosetta"]["status"], "missing")
+        self.assertEqual([p["status"] for p in h["tools"]["pyrosetta"]["problems"]], ["UNSET"])
+        self.assertIn("ask the lab", h["tools"]["pyrosetta"]["advice"]["action"])
+
+    def test_an_unset_key_sends_nothing_to_the_cluster(self):
+        prof = json.loads(json.dumps(PROF))
+        prof["tools"]["pyrosetta"] = {"env_path": ""}
+        self.assertNotIn("chk ", "\n".join(l for l in api.health_script(api.profile_paths(prof)).splitlines()
+                                            if "pyrosetta" in l))
+
 
 class RunTests(unittest.TestCase):
     def test_list_runs_shows_every_job_with_its_kind(self):

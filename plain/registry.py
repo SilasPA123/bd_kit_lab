@@ -306,8 +306,8 @@ REGISTRY = {
                     controls="comma list PATH:CHAIN of control structures"),
         outputs="protonpotts_designs.csv, protonpotts_sites.csv, protonpotts_summary.json",
         notes="PREPRINT, not peer reviewed; its README cites the PottsMPNN PNAS DOI as if it were this paper. "
-              "g_bind is a model-unit proxy, only comparable against controls. Needs HBPLUS (the group copy "
-              "under OTHERGROUP is run in place). Labeller AUPR is ~0.70 for His and ~0.33 for acids per the authors.",
+              "g_bind is a model-unit proxy, only comparable against controls. Needs HBPLUS, another group's "
+              "build, run in place: its path is not shipped, ask the lab. Labeller AUPR is ~0.70 for His and ~0.33 for acids per the authors.",
     ),
     "protonpotts_design": dict(
         category="sequence", wired=True, gpu=True,
@@ -378,7 +378,8 @@ REGISTRY = {
         best_for=["interface_energy", "relax"],
         params=dict(script="Python script to run with PyRosetta (required)", args="arguments passed to the script"),
         outputs="whatever the script writes to $OUT",
-        notes="Runs from another dhvi member's conda env (OTHERGROUP, group-readable), not an install of ours: if that env moves, "
+        notes="Runs from another dhvi member's conda env (group-readable), not an install of ours: its path is not "
+              "shipped with the kit, so ask the lab for it. If that env moves, "
               "health reports the tool as blocked or missing. Licensed product: the lab's licence applies. Import and "
               "pyrosetta.init() NOT YET SMOKE-TESTED on a node. For energies without Python, the OIT modules Rosetta/3.9 "
               "and Rosetta/3.15 provide the C++ binaries.",
@@ -456,11 +457,13 @@ ACCESS = {
                                                 "nothing of ours to repair: check `module avail` on a node"),
     "rfaa": dict(owner_kind="lab", install="maintenance/create_rfaa_env.sbatch",
                  note="its code, weights and sequence DBs are the WieheLab copy, used in place"),
-    "pyrosetta": dict(owner_kind="foreign",
-                      note="it runs in another dhvi member's conda env (OTHERGROUP), not an install of ours"),
+    "pyrosetta": dict(owner_kind="foreign", ask_lab="the path to the PyRosetta conda env",
+                      note="it runs in another dhvi member's conda env, not an install of ours"),
     "protonpotts": dict(owner_kind="lab", install="maintenance/create_protonpotts_venv.sbatch",
+                        ask_lab="the path to the HBPLUS build",
                         note="it also needs HBPLUS, which belongs to another group and is run in place"),
-    "protonpotts_design": dict(owner_kind="lab", install="maintenance/create_protonpotts_venv.sbatch"),
+    "protonpotts_design": dict(owner_kind="lab", install="maintenance/create_protonpotts_venv.sbatch",
+                               ask_lab="the path to the HBPLUS build"),
     "novelty": dict(owner_kind="lab", install="maintenance/create_novelty_env.sbatch",
                     note="that job also downloads about 8 GB of weights and four reference databases"),
     "evopro": dict(owner_kind="lab", install="maintenance/create_evopro_env.sbatch"),

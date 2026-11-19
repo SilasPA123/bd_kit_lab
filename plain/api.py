@@ -72,6 +72,20 @@ def profile_paths(prof):
     return items
 
 
+def unset_keys(prof):
+    """(tool, key) for every path the kit deliberately does not ship, left as an empty string.
+
+    An empty value is not a typo and not an absent key: it marks a path that lives under another
+    person's directory, so shipping it would ship their NetID. There is nothing to check on the
+    cluster and nothing to guess, so it becomes a problem of its own and the advice says to ask the
+    lab for it. Skipping it silently would let the tool report `ok` and fail only at submit time.
+    """
+    return [(tool, key)
+            for tool, block in sorted(prof.get("tools", {}).items())
+            for key, val in sorted(block.items())
+            if not key.startswith("_") and isinstance(val, str) and not val.strip()]
+
+
 # `whose` answers the question a failed check leaves behind: whom do I ask? It walks up from the path
 # until something can still be seen, and reports that directory and its owner. The first directory you
 # cannot enter is exactly where the permission stops, and for a MISSING path the deepest one that does
@@ -145,6 +159,7 @@ def health(prof, transport):
     someone's private ~/.local.
     """
     items = profile_paths(prof)
+    unset = unset_keys(prof)
     r = transport.run("bash -s", stdin=health_script(items))
     if r.returncode != 0:
         raise ApiError("cluster_unreachable", "health check failed: %s" % (r.stderr or r.stdout).strip()[:200],
@@ -167,6 +182,7 @@ def health(prof, transport):
             continue                                  # derived from its dependencies below
         probs = [{"key": k, "path": p, "status": verdict.get(p, "UNCHECKED")}
                  for t, k, _kind, p in items if t == name and verdict.get(p) != "OK"]
+        probs += [{"key": k, "path": "", "status": "UNSET"} for t, k in unset if t == name]
         if not wired:
             status = "unwired"
         elif name not in prof.get("tools", {}):

@@ -25,6 +25,20 @@ def _req(p, key, tool):
     return p[key]
 
 
+def _tpath(t, key, tool):
+    """A profile path that must be filled in. Empty means the kit deliberately did not ship it,
+    because it lives under another person's directory and would carry their NetID.
+
+    Refusing matters more than it looks: an empty `env_path` would render as `/bin/python`, which
+    exists on the cluster and is the WRONG interpreter, so the job would run and give nonsense.
+    KeyError is deliberate: the console already turns it into "your profile has no X entry".
+    """
+    v = (t.get(key) or "").strip()
+    if not v:
+        raise KeyError("tools.%s.%s" % (tool, key))
+    return v
+
+
 def _rt(prof):
     return prof["runtime"]
 
@@ -425,7 +439,7 @@ def protonpotts(p, t, out, prof):
     return (
         "export HBPLUS_PATH=%s\n"
         "%s/.venv/bin/python \"$PLAIN_REPO/scripts/protonpotts_eval.py\" %s\n"
-    ) % (q(t["hbplus_path"]), q(t["install_path"]), args)
+    ) % (q(_tpath(t, "hbplus_path", "protonpotts")), q(t["install_path"]), args)
 
 
 protonpotts.FILE_PARAMS = ["indir"]
@@ -442,7 +456,7 @@ def protonpotts_design(p, t, out, prof):
     return (
         "export HBPLUS_PATH=%s\n"
         "%s/.venv/bin/python \"$PLAIN_REPO/scripts/protonpotts_design.py\" %s\n"
-    ) % (q(t["hbplus_path"]), q(t["install_path"]), args)
+    ) % (q(_tpath(t, "hbplus_path", "protonpotts_design")), q(t["install_path"]), args)
 
 
 protonpotts_design.FILE_PARAMS = ["indir"]
@@ -775,7 +789,7 @@ def pyrosetta(p, t, out, prof):
     """
     script = _req(p, "script", "pyrosetta")
     return _script_runner(
-        "%s/bin/python" % q(t["env_path"]), script, p.get("args", ""), out,
+        "%s/bin/python" % q(_tpath(t, "env_path", "pyrosetta")), script, p.get("args", ""), out,
         preamble="unset PYTHONPATH PYTHONHOME\nexport PYTHONNOUSERSITE=1\n")
 
 

@@ -1,5 +1,5 @@
 {
-  "_readme": "Lab profile. Shared tool installs (read/execute only) keep their absolute paths. The placeholders __NETID__ and __WORKDIR__ are per user: run `python setup_profile.py --netid <yours> --workdir <path>` to write cluster_profile.json. Never put keys, passwords or e-mail addresses in this file.",
+  "_readme": "Lab profile. Shared tool installs (read/execute only) keep their absolute paths. The placeholders __NETID__ and __WORKDIR__ are per user: run `python setup_profile.py --netid <yours> --workdir <path>` to write cluster_profile.json. An EMPTY string is a path the kit deliberately does not ship, because it sits under another person's directory and would carry their NetID: health reports that tool as missing and says to ask the lab, and the adapter refuses rather than guessing. Never put keys, passwords or e-mail addresses in this file.",
   "ssh": {
     "user": "__NETID__",
     "host": "dcc-login.oit.duke.edu",
@@ -63,15 +63,15 @@
     "protonpotts": {
       "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN",
       "ckpt": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN/checkpoints/potts_v6_afdb_edge_his0.3_acid0.06/epoch-0125.ckpt",
-      "hbplus_path": "/hpc/group/dhvi/OTHERGROUP/bin/hbplus/hbplus",
+      "hbplus_path": "",
       "commit": "09682abfa7d20e0abcdeea0490b7a4b1c190aee3",
-      "_note": "Pinned commit, own venv (.venv inside install_path). HBPLUS is another user's build, run in place and never modified."
+      "_note": "Pinned commit, own venv (.venv inside install_path). hbplus_path is EMPTY ON PURPOSE: HBPLUS is another group's build, run in place and never modified, and its path carries that person's NetID, so the kit does not ship it. Ask the lab for the path and put it here. Until then health reports protonpotts as missing and the adapter refuses to render."
     },
     "protonpotts_design": {
       "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN",
       "ckpt": "/hpc/group/dhvi/AzoiteiLab/spa29/ProtonPottsMPNN/checkpoints/potts_v6_afdb_edge_his0.3_acid0.06/epoch-0125.ckpt",
-      "hbplus_path": "/hpc/group/dhvi/OTHERGROUP/bin/hbplus/hbplus",
-      "_note": "Same install as protonpotts (the adapter reads its own tools block)."
+      "hbplus_path": "",
+      "_note": "Same install as protonpotts (the adapter reads its own tools block), including the empty hbplus_path: ask the lab for the HBPLUS path and put it in both blocks."
     },
     "boltzgen": {
       "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/boltz_venv",
@@ -128,8 +128,8 @@
       "_note": "Built by maintenance/create_raygun_env.sbatch (python 3.11 from OIT conda, torch 2.1.1+cu121, fair-esm 2.0.0, raygun commit a74d797). Weights (Raygun 8.8M from Zenodo, ESM-2 650M) are cached in torch_home."
     },
     "pyrosetta": {
-      "env_path": "/hpc/group/dhvi/OTHERGROUP/miniconda3/envs/pyrosetta",
-      "_note": "Another dhvi member's conda env (python 3.12.2, pyrosetta 2024.39+release.59628fb), group-readable and executable. Not ours: tell its owner before relying on it. Replaces the unusable python 3.8 release under WieheLab."
+      "env_path": "",
+      "_note": "EMPTY ON PURPOSE: this is another dhvi member's conda env (python 3.12.2, pyrosetta 2024.39+release.59628fb), group-readable and executable, and its path carries that person's NetID, so the kit does not ship it. Ask the lab for the path, tell the env's owner before relying on it, and put the path here. Not ours to install or change."
     },
     "foldx": {
       "install_path": "/hpc/group/dhvi/WieheLab/MMH/setup/software/foldx5_1Linux64_0.zip"
