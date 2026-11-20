@@ -205,6 +205,18 @@
         "ligandmpnn": "a03a0f8"
       },
       "_note": "Installed by the lab owner (conda env at stack_dir/env). Smoke passed 2026-11-11. The score_plddt_interface term is silently absent upstream, do not rely on it."
+    },
+    "filter_backbones": {
+      "_note": "no install of its own: this stage runs scripts/filter_backbones.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "filter_seqs": {
+      "_note": "no install of its own: this stage runs scripts/filter_seqs.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "filter_structures": {
+      "_note": "no install of its own: this stage runs scripts/filter_structures.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "combine_targets": {
+      "_note": "no install of its own: this stage runs scripts/combine_targets.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
     }
   }
 }

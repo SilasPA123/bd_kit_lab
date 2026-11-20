@@ -204,6 +204,18 @@
       "env_path": "/hpc/group/dhvi/AzoiteiLab/spa29/raygun/env",
       "torch_home": "/hpc/group/dhvi/AzoiteiLab/spa29/raygun/torch_home",
       "_note": "Built by maintenance/create_raygun_env.sbatch (python 3.11 from OIT conda, torch 2.1.1+cu121, fair-esm 2.0.0, raygun commit a74d797). Weights (Raygun 8.8M from Zenodo, ESM-2 650M) are cached in torch_home."
+    },
+    "filter_backbones": {
+      "_note": "no install of its own: this stage runs scripts/filter_backbones.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "filter_seqs": {
+      "_note": "no install of its own: this stage runs scripts/filter_seqs.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "filter_structures": {
+      "_note": "no install of its own: this stage runs scripts/filter_structures.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
+    },
+    "combine_targets": {
+      "_note": "no install of its own: this stage runs scripts/combine_targets.py from this repo, which `launch.py push` puts on the cluster, with the node's own python. The plan checks that the file is there."
     }
   }
 }

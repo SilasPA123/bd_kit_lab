@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""The AND-gate: one design, several targets, ranked by its WEAKEST side. Its own cluster job.
+
+This is pipeline_bdark's combine step (its stage 4.6b) and the only part of that pipeline that is
+method rather than plumbing. The question a dual-target binder has to answer is not "how good is its
+best side" but "how good is its worst side", because a design that engages target 1 at ipTM 0.9 and
+target 2 at 0.2 is a single-target binder with a good story. So:
+
+    weakest = min(metric over every target)        a design passes only if the weakest side passes
+
+Ranking by the mean, or reporting the best number per target separately, is exactly the mistake this
+exists to prevent: the two best numbers of a design can come from two different designs' models and
+describe no single molecule.
+
+Designs are matched across targets BY FILE STEM, which holds because every target was folded from
+the same sequence set, so the input JSON names (and therefore the output names) are the same on both
+sides. A design present on one side and missing on the other is reported as incomplete and never
+passes: a missing side is not a weak side, it is an unanswered question.
+
+    python3 combine_targets.py --out-dir <run>/out --metric iptm --min-weakest 0.7 \\
+        --dir primary=<run1>/out --dir secondary=<run2>/out
+
+Nothing is re-folded and nothing is re-scored: it reads what the predictor stages already wrote,
+through the same parser the single-target gate uses. Stdlib only.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+try:
+    from _metrics import FIELDS, cif_metrics
+    from _structio import find_structures
+except ImportError:                                  # imported as a module from the repo
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _metrics import FIELDS, cif_metrics
+    from _structio import find_structures
+
+
+def design_key(path):
+    """The design name a prediction belongs to, with the predictor's decorations removed."""
+    name = Path(str(path).replace(".gz", "")).stem
+    for tail in ("_model", "_seed-1_sample-0"):
+        if name.endswith(tail):
+            name = name[: -len(tail)]
+    return name.lower()
+
+
+def read_side(label, in_dir, designed_chains):
+    """{design key: metrics} for one target's predictions."""
+    out = {}
+    for p in find_structures(in_dir, patterns=("*.cif", "*.cif.gz"), skip_seed_dirs=True):
+        m = cif_metrics(p, designed_chains)
+        key = design_key(p)
+        # Several models of the same design: keep the best by ipTM, which is the one the predictor
+        # itself would rank first. Taking the last file the glob happened to return is not a choice.
+        old = out.get(key)
+        if old is None or (m.get("iptm") or -1) > (old.get("iptm") or -1):
+            out[key] = dict(m, file=p.name, label=label)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Rank designs by their weakest target (AND-gate).")
+    ap.add_argument("--dir", action="append", default=[], metavar="LABEL=PATH",
+                    help="one predictor output directory per target; give it at least twice")
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--designed-chains", default="B")
+    ap.add_argument("--metric", default="iptm", choices=[f for f in FIELDS if f != "has_clash"])
+    ap.add_argument("--min-weakest", type=float, default=0.0,
+                    help="a design passes only if its weakest side is at least this (0 = report only)")
+    ap.add_argument("--top-n", type=int, default=0)
+    a = ap.parse_args()
+
+    sides = []
+    for spec in a.dir:
+        if "=" not in spec:
+            return _bad("--dir takes LABEL=PATH, got %r" % spec)
+        label, path = spec.split("=", 1)
+        if not label.strip() or not path.strip():
+            return _bad("--dir takes LABEL=PATH, got %r" % spec)
+        sides.append((label.strip(), path.strip()))
+    if len(sides) < 2:
+        return _bad("an AND-gate needs at least two targets; got %d" % len(sides))
+
+    designed = [c.strip() for c in a.designed_chains.split(",") if c.strip()]
+    tables = {}
+    for label, path in sides:
+        tables[label] = read_side(label, path, designed)
+        print("  %-12s %d designs from %s" % (label, len(tables[label]), path))
+        if not tables[label]:
+            return _bad("no .cif files under %s, so target %r has no predictions" % (path, label))
+
+    labels = [lab for lab, _p in sides]
+    keys = sorted(set().union(*[set(t) for t in tables.values()]))
+    rows = []
+    for key in keys:
+        row = {"design": key, "complete": True, "weakest": None, "weakest_side": "",
+               "keep": False, "why": ""}
+        vals = []
+        for lab in labels:
+            m = tables[lab].get(key)
+            v = None if m is None else m.get(a.metric)
+            row["%s_%s" % (a.metric, lab)] = v
+            row["file_" + lab] = "" if m is None else m["file"]
+            if v is None:
+                row["complete"] = False
+            else:
+                vals.append((v, lab))
+        if not row["complete"]:
+            missing = [lab for lab in labels if row.get("%s_%s" % (a.metric, lab)) is None]
+            row["why"] = "no %s for %s" % (a.metric, ", ".join(missing))
+        else:
+            row["weakest"], row["weakest_side"] = min(vals)
+            if a.min_weakest > 0 and row["weakest"] < a.min_weakest:
+                row["why"] = ("weakest side %s %.3f under %.3g"
+                              % (row["weakest_side"], row["weakest"], a.min_weakest))
+            else:
+                row["keep"] = True
+        rows.append(row)
+
+    rows.sort(key=lambda r: (r["weakest"] is None, -(r["weakest"] or 0.0)))
+    kept = [r for r in rows if r["keep"]]
+    if a.top_n > 0 and len(kept) > a.top_n:
+        for r in kept[a.top_n:]:
+            r["keep"], r["why"] = False, "outside the best %d by weakest side" % a.top_n
+        kept = kept[:a.top_n]
+
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    cols = (["design", "keep", "why", "weakest", "weakest_side"] +
+            ["%s_%s" % (a.metric, lab) for lab in labels] + ["file_" + lab for lab in labels])
+    with open(str(out / "combined.tsv"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\t".join(cols) + "\n")
+        for r in rows:
+            fh.write("\t".join("" if r.get(c) is None else
+                               ("%.4f" % r[c] if isinstance(r.get(c), float) else str(r.get(c)))
+                               for c in cols) + "\n")
+    summary = {"stage": "combine_targets", "metric": a.metric, "targets": labels,
+               "min_weakest": a.min_weakest, "total": len(rows), "kept": len(kept),
+               "incomplete": sum(1 for r in rows if not r["complete"]),
+               "passed": [{"design": r["design"], "weakest": r["weakest"],
+                           "weakest_side": r["weakest_side"]} for r in kept]}
+    (out / "summary.json").write_text(json.dumps(summary, indent=2), newline="\n")
+
+    print("\n  %d designs, %d pass the AND-gate on %s >= %g (%d incomplete)"
+          % (len(rows), len(kept), a.metric, a.min_weakest, summary["incomplete"]))
+    for r in kept[:20]:
+        print("  [pass] %-40s weakest %s %.3f" % (r["design"], r["weakest_side"], r["weakest"]))
+    print("  table: %s" % (out / "combined.tsv"))
+    # Passing nothing is a RESULT here, not a failure: the stage after a combine is a person reading
+    # the table, so exit 0 and let the number speak.
+    return 0
+
+
+def _bad(message):
+    print("ERROR: " + message, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

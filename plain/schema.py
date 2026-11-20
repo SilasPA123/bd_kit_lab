@@ -436,6 +436,79 @@ SCHEMA = {
                placeholder="-i $IN -o $OUT/clust -c 0.9"),
         infile=P("file", "Input file, exported as $IN.", upload=True),
     ),
+    # ------------------------------------------------------------------- filter
+    # A filter has no "extra" parameter on purpose. Everything it does is a threshold, and a free-text
+    # escape hatch on a stage whose whole job is to be arguable would hide the one thing that has to
+    # stay visible: what was dropped and why.
+    "filter_backbones": dict(
+        in_dir=P("dir", "Backbones to filter, PDB or CIF. Filled by the chain when this follows a "
+                        "generator.", required=True, upload=True),
+        hotspots=P("str", "Target residues the binder has to touch, in the file's own numbering. "
+                          "Empty means nothing is rejected and only the distances are reported.",
+                   placeholder="A384,A408"),
+        cutoff=P("float", "Contact distance, CA to CA, in angstrom.", default=6.0, min=2.0, max=20.0,
+                 step=0.5),
+        min_hotspots=P("int", "How many of those hotspots must be contacted. 1 means any of them, "
+                              "which is what pipeline_opt_v2 uses: de novo binders commonly bridge "
+                              "one or two anchor residues.", default=1, min=1, max=20),
+        target_chain=P("str", "Which chain is the target.", default="A"),
+        binder_chain=P("str", "Which chain is the binder.", default="B"),
+        anchors=P("str", "Binder residues that must themselves sit at the interface.",
+                  placeholder="B12,B16", tier="advanced"),
+        max_keep=P("int", "Keep at most this many, closest first. 0 keeps everything that passes.",
+                   default=0, min=0, max=100000, tier="advanced"),
+    ),
+    "filter_seqs": dict(
+        in_dir=P("dir", "ProteinMPNN seqs directory. Filled by the chain when this follows mpnn.",
+                 required=True, upload=True),
+        best_per_backbone=P("int", "Keep this many best-global_score designs per backbone. 1 is "
+                                   "opt_v2's stage 2.6; 0 keeps all of them and folds everything.",
+                            default=1, min=0, max=100),
+        max_aa_pct=P("float", "Reject a design with more than this percent of one residue type. The "
+                              "alanine baseline in opt_v2 was 47 to 51 percent.", default=40.0,
+                     min=0.0, max=100.0, step=5.0),
+        aa=P("str", "Which residue that limit is about.", default="A"),
+        min_len=P("int", "Shortest design to keep. 0 = no limit.", default=0, min=0, max=10000,
+                  tier="advanced"),
+        max_len=P("int", "Longest design to keep. 0 = no limit.", default=0, min=0, max=10000,
+                  tier="advanced"),
+        max_total=P("int", "Overall cap across all backbones, best global_score first. 0 = no cap.",
+                    default=0, min=0, max=100000, tier="advanced"),
+    ),
+    "filter_structures": dict(
+        in_dir=P("dir", "The predictor's output directory. Filled by the chain.", required=True,
+                 upload=True),
+        inputs_dir=P("dir", "The predictor's input JSONs. With them this also writes keep_inputs/, "
+                            "which is what a second predictor stage reads.", upload=True),
+        designed_chains=P("str", "Chain(s) the mean pLDDT is taken over. B is the binder in this "
+                                 "kit's own layout.", default="B"),
+        min_iptm=P("float", "Minimum ipTM. 0 switches the gate off.", default=0.0, min=0.0, max=1.0,
+                   step=0.05),
+        min_plddt=P("float", "Minimum mean pLDDT of the designed chain. 0 switches it off.",
+                    default=0.0, min=0.0, max=100.0, step=5.0),
+        rank_by=P("str", "Which metric orders the survivors.", default="iptm",
+                  choices=["iptm", "plddt", "ptm", "ranking_score"]),
+        top_n=P("int", "Keep at most this many. 0 keeps everything that passes.", default=0, min=0,
+                max=100000),
+        min_ptm=P("float", "Minimum pTM. 0 switches it off.", default=0.0, min=0.0, max=1.0,
+                  step=0.05, tier="advanced"),
+        min_ranking=P("float", "Minimum ranking score, as the predictor wrote it. 0 switches it off.",
+                      default=0.0, min=0.0, max=10.0, step=0.1, tier="advanced"),
+        no_clash=P("bool", "Drop anything the predictor flagged as clashing.", default="false",
+                   tier="advanced"),
+    ),
+    "combine_targets": dict(
+        dirs=P("raw", "One predictor output directory per target, as LABEL=PATH, space separated. "
+                      "Filled by the chain from the predictor stages this one follows.",
+               required=True, placeholder="primary=/path/out secondary=/path2/out"),
+        metric=P("str", "Which number the weakest side is measured in.", default="iptm",
+                 choices=["iptm", "plddt", "ptm", "ranking_score"]),
+        min_weakest=P("float", "A design passes only if its WEAKEST target reaches this. 0 reports "
+                               "without gating.", default=0.0, min=0.0, max=1.0, step=0.05),
+        designed_chains=P("str", "Chain(s) the mean pLDDT is taken over.", default="B"),
+        top_n=P("int", "Keep at most this many by weakest side. 0 keeps all that pass.", default=0,
+                min=0, max=100000, tier="advanced"),
+    ),
     "seqkit": dict(
         args=P("raw", "Full seqkit argument string.", required=True, placeholder="stats $IN"),
         infile=P("file", "Input file, exported as $IN.", upload=True),

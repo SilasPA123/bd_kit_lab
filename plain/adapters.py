@@ -847,7 +847,107 @@ def _raygun_precheck(p):
 raygun.PRECHECK = _raygun_precheck
 
 
+# --------------------------------------------------------------------- filter
+# A filter stage is a CPU job that runs one stdlib script out of this repo's own scripts/, which
+# `launch.py push` puts on the cluster. Three consequences, all deliberate:
+#
+#  * no environment is activated and no module is loaded. These scripts import nothing but the
+#    standard library precisely so that a filter can never be the stage that fails for want of a
+#    venv, and so they run on any node the queue gives them;
+#  * the interpreter is found rather than assumed. The lab venv is a convenience; a node's own
+#    python3 runs them identically. This is the same three-line probe `plain/chain.py` uses for its
+#    conversions, and it fails loudly instead of running `python` and getting python 2 or nothing;
+#  * EVERY threshold is written into the command line, even when it equals the script's own default.
+#    The rendered script is the audit trail: a gate you cannot see in the preview is a gate nobody
+#    reviewed, and these are the stages whose numbers decide what survives.
+
+
+def _filter_py(prof):
+    """Bash that leaves a usable python in $PLAIN_PY, or stops the job saying so."""
+    return ('PLAIN_PY=%s/bin/python\n'
+            '[ -x "$PLAIN_PY" ] || PLAIN_PY=$(command -v python3 || command -v python)\n'
+            '[ -n "$PLAIN_PY" ] || { echo "no python found to run the filter"; exit 1; }\n'
+            'SCRIPT=$PLAIN_REPO/scripts/%%s\n'
+            '[ -f "$SCRIPT" ] || { echo "$SCRIPT is not on the cluster: run launch.py push, then '
+            'submit again"; exit 1; }\n') % q(_rt(prof)["main_venv"])
+
+
+def _filter_cmd(prof, script, flags):
+    return (_filter_py(prof) % script) + ('"$PLAIN_PY" "$SCRIPT" %s\n' % " ".join(q(f) for f in flags))
+
+
+def filter_backbones(p, t, out, prof):
+    flags = ["--in-dir", _req(p, "in_dir", "filter_backbones"), "--out-dir", out,
+             "--cutoff", str(p.get("cutoff", 6.0)),
+             "--min-hotspots", str(p.get("min_hotspots", 1)),
+             "--target-chain", str(p.get("target_chain", "A")),
+             "--binder-chain", str(p.get("binder_chain", "B")),
+             "--max-keep", str(p.get("max_keep", 0))]
+    if p.get("hotspots"):
+        flags += ["--hotspots", str(p["hotspots"])]
+    if p.get("anchors"):
+        flags += ["--anchors", str(p["anchors"])]
+    return _filter_cmd(prof, "filter_backbones.py", flags)
+
+
+filter_backbones.FILE_PARAMS = ["in_dir"]
+
+
+def filter_seqs(p, t, out, prof):
+    flags = ["--in-dir", _req(p, "in_dir", "filter_seqs"), "--out-dir", out,
+             "--best-per-backbone", str(p.get("best_per_backbone", 1)),
+             "--max-aa-pct", str(p.get("max_aa_pct", 40.0)),
+             "--aa", str(p.get("aa", "A")),
+             "--min-len", str(p.get("min_len", 0)),
+             "--max-len", str(p.get("max_len", 0)),
+             "--max-total", str(p.get("max_total", 0))]
+    return _filter_cmd(prof, "filter_seqs.py", flags)
+
+
+filter_seqs.FILE_PARAMS = ["in_dir"]
+
+
+def filter_structures(p, t, out, prof):
+    flags = ["--in-dir", _req(p, "in_dir", "filter_structures"), "--out-dir", out,
+             "--designed-chains", str(p.get("designed_chains", "B")),
+             "--min-iptm", str(p.get("min_iptm", 0.0)),
+             "--min-plddt", str(p.get("min_plddt", 0.0)),
+             "--min-ptm", str(p.get("min_ptm", 0.0)),
+             "--min-ranking", str(p.get("min_ranking", 0.0)),
+             "--top-n", str(p.get("top_n", 0)),
+             "--rank-by", str(p.get("rank_by", "iptm"))]
+    if p.get("inputs_dir"):
+        flags += ["--inputs-dir", str(p["inputs_dir"])]
+    if str(p.get("no_clash", "false")).lower() == "true":
+        flags.append("--no-clash")
+    return _filter_cmd(prof, "filter_structures.py", flags)
+
+
+filter_structures.FILE_PARAMS = ["in_dir", "inputs_dir"]
+
+
+def combine_targets(p, t, out, prof):
+    """`dirs` is "label=path label=path", which becomes one --dir per target.
+
+    Split here rather than in the script so a missing second target is an adapter refusal with a
+    name, before anything is queued, instead of an argparse error inside a job.
+    """
+    spec = str(_req(p, "dirs", "combine_targets")).split()
+    pairs = [s for s in spec if "=" in s and s.split("=", 1)[0] and s.split("=", 1)[1]]
+    if len(pairs) < 2:
+        raise SystemExit("[combine_targets] an AND-gate needs at least two targets, as "
+                         "`dirs=primary=/path/out secondary=/path2/out`; got %r" % (p.get("dirs"),))
+    flags = ["--out-dir", out, "--designed-chains", str(p.get("designed_chains", "B")),
+             "--metric", str(p.get("metric", "iptm")),
+             "--min-weakest", str(p.get("min_weakest", 0.0)),
+             "--top-n", str(p.get("top_n", 0))]
+    for pair in pairs:
+        flags += ["--dir", pair]
+    return _filter_cmd(prof, "combine_targets.py", flags)
+
+
 ADAPTERS = {f.__name__: f for f in
             (rfd1, rfd3, rfd4, rfd4_search, rfd4_evaluate, evopro, bindcraft, bindcraft2, mosaic, colabdesign, boltzgen,
              mpnn, af3, alphafast, esmfold2, boltz, protonpotts, protonpotts_design, novelty, mmseqs2, cdhit, seqkit,
-             colabfold, pyrosetta, raygun, rfaa, rfdesign)}
+             colabfold, pyrosetta, raygun, rfaa, rfdesign,
+             filter_backbones, filter_seqs, filter_structures, combine_targets)}

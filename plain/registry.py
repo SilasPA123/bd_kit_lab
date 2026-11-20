@@ -412,6 +412,93 @@ REGISTRY = {
         outputs="stdout by default (captured in the slurm log) unless you redirect into $OUT",
         notes="Same permissions story as mmseqs2. This is a 2020 static build; check `seqkit version`.",
     ),
+
+    # ------------------------------------------------------------------ filter
+    # The half of a pipeline that is NOT a tool. Every one of these is a CPU job running a stdlib
+    # script out of this repo's own scripts/, which means two things worth knowing before using them:
+    # `launch.py push` has to have run, and their logic is ours to read rather than a black box.
+    # They were ported from pipeline_opt_v2's own stages, named per entry, because the thresholds
+    # matter more than the code and those thresholds came from runs, not from defaults.
+    "filter_backbones": dict(
+        category="filter", wired=True, gpu=False, uses_script="filter_backbones.py",
+        summary="Drop the backbones that do not touch the hotspots: CA to CA within a cutoff, any one "
+                "hotspot is a pass. The cheapest filter in a funnel, because what it removes would "
+                "otherwise cost one sequence design plus one prediction per sequence.",
+        best_for=["binder", "funnel"],
+        params=dict(in_dir="directory of backbones, PDB or CIF (filled by the chain)",
+                    hotspots="target residues, e.g. A384,A408 (empty = report only, reject nothing)",
+                    anchors="binder residues that must themselves be at the interface",
+                    cutoff="contact distance in A, default 6.0",
+                    min_hotspots="how many must be contacted, default 1",
+                    target_chain="default A", binder_chain="default B",
+                    max_keep="keep at most this many, closest first (0 = all that pass)"),
+        outputs="keep/ (the survivors), report.tsv (every input with its distances), summary.json",
+        notes="Ported from pipeline_opt_v2 scripts/check_hotspot_contacts_opt.py: CA to CA, 6.0 A, ANY "
+              "hotspot passes (requiring all of them is too strict for de novo binders), and a hotspot "
+              "residue absent from the file is reported, not counted as a failure. Exits non-zero when "
+              "nothing survives, so the chain stops instead of designing sequences for nothing.",
+    ),
+    "filter_seqs": dict(
+        category="filter", wired=True, gpu=False, uses_script="filter_seqs.py",
+        summary="Pick which ProteinMPNN sequences are worth folding: the best per backbone by "
+                "global_score, and a composition limit on any single residue type.",
+        best_for=["binder", "funnel"],
+        params=dict(in_dir="ProteinMPNN seqs directory (filled by the chain)",
+                    best_per_backbone="keep this many best-global_score designs per backbone, "
+                                      "default 1 (0 = all)",
+                    max_aa_pct="reject a design with more than this percent of one residue, "
+                               "default 40 (0 = off)",
+                    aa="which residue that limit is about, default A",
+                    min_len="shortest design to keep (0 = no limit)",
+                    max_len="longest design to keep (0 = no limit)",
+                    max_total="overall cap, best global_score first (0 = no cap)"),
+        outputs="seqs/ (ProteinMPNN's own layout, so the next stage needs no new code path), "
+                "report.tsv, summary.json",
+        notes="Two opt_v2 stages in one: select_best_seq_opt.py (its stage 2.6) and the low-alanine "
+              "filter. The alanine problem there was 47 to 51 percent Ala caused by the fixed-position "
+              "heuristic, and bias_aa moved it by under one point, which is why this is a filter and "
+              "not a generator setting. Record 0 of each FASTA is rewritten because every input "
+              "builder in this lab drops it.",
+    ),
+    "filter_structures": dict(
+        category="filter", wired=True, gpu=False, uses_script="filter_structures.py",
+        summary="Gate predicted complexes on ipTM, mean binder pLDDT, the predictor's ranking score and "
+                "clashes. This is what makes a two-predictor funnel worth running: screen cheap, keep "
+                "the survivors, spend AF3 only on them.",
+        best_for=["binder", "funnel", "validation"],
+        params=dict(in_dir="the predictor's out directory (filled by the chain)",
+                    inputs_dir="the predictor's input JSONs, so the survivors' inputs can be re-emitted "
+                               "for a second predictor (filled by the chain)",
+                    designed_chains="chain(s) the mean pLDDT is taken over, default B",
+                    min_iptm="0 = off", min_plddt="0 = off", min_ptm="0 = off", min_ranking="0 = off",
+                    no_clash="true to drop anything the predictor flagged as clashing",
+                    top_n="keep at most this many (0 = all passing)",
+                    rank_by="iptm|plddt|ptm|ranking_score"),
+        outputs="keep/ (survivors with their confidence sidecars), keep_inputs/ (their input JSONs), "
+                "report.tsv, summary.json",
+        notes="opt_v2's stage 4.6, reduced to what this kit can compute: ipSAE, pDockQ and the "
+              "Ramachandran fraction are NOT computed here and so are not offered as gates. Skips "
+              "seed-*/ copies of the same prediction. A missing number is never read as zero: a "
+              "structure that lacks a metric the gate uses is dropped and says so.",
+    ),
+    "combine_targets": dict(
+        category="filter", wired=True, gpu=False, uses_script="combine_targets.py", multi_input=True,
+        summary="The AND-gate: one design, several targets, ranked by its WEAKEST side. Takes two or "
+                "more predictor stages and passes only designs whose worst target passes.",
+        best_for=["dual_target", "validation"],
+        params=dict(dirs="LABEL=PATH per target, at least twice (filled by the chain)",
+                    designed_chains="default B",
+                    metric="iptm|plddt|ptm|ranking_score, default iptm",
+                    min_weakest="a design passes only if its weakest side is at least this "
+                                "(0 = report only)",
+                    top_n="keep at most this many by weakest side (0 = all)"),
+        outputs="combined.tsv (one row per design, every target plus the weakest side), summary.json",
+        notes="pipeline_bdark's stage 4.6b. Ranking by the mean, or reporting each target's best "
+              "number, is the mistake it exists to prevent: two best numbers can come from two "
+              "different designs' models and describe no single molecule. A design missing on one "
+              "side is incomplete, never a pass. It is a terminal stage: what follows is a person "
+              "reading the table.",
+    ),
 }
 
 #: Tools whose adapter needs a binary copied into the user's own space by `launch.py setup-bin`.
@@ -468,7 +555,40 @@ ACCESS = {
                     note="that job also downloads about 8 GB of weights and four reference databases"),
     "evopro": dict(owner_kind="lab", install="maintenance/create_evopro_env.sbatch"),
     "raygun": dict(owner_kind="lab", install="maintenance/create_raygun_env.sbatch"),
+    "filter_backbones": dict(owner_kind="lab", self_fix="python launch.py push"),
+    "filter_seqs": dict(owner_kind="lab", self_fix="python launch.py push"),
+    "filter_structures": dict(owner_kind="lab", self_fix="python launch.py push"),
+    "combine_targets": dict(owner_kind="lab", self_fix="python launch.py push"),
     "mmseqs2": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
     "cdhit": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
     "seqkit": dict(owner_kind="foreign", self_fix="python launch.py setup-bin --yes"),
 }
+
+
+#: Tools whose adapter runs a script out of this repo's own `scripts/`, which `launch.py push` puts
+#: on the cluster. The plan checks that the file is there, so "you have not pushed yet" is a
+#: precondition with a name instead of a job that dies in its first second.
+USES_SCRIPT = {name: t["uses_script"] for name, t in REGISTRY.items() if t.get("uses_script")}
+
+#: Stages that read SEVERAL earlier stages instead of one. `plain/chain.py` lets their `after` be a
+#: list, and nothing else in a chain may be.
+MULTI_INPUT = sorted(name for name, t in REGISTRY.items() if t.get("multi_input"))
+
+#: The three steps every funnel in this lab has, in order. `plain/pipeline.py` builds a pipeline out
+#: of these roles rather than out of a bare list of tool names, which is what makes a pipeline
+#: editable: swapping the backbone step for another generator is a choice inside one role, not a
+#: different pipeline.
+ROLES = ("backbone", "sequence", "structure")
+ROLE_CATEGORIES = {"backbone": ("backbone",), "sequence": ("sequence",), "structure": ("structure",)}
+
+
+def by_role(role):
+    """Wired tools that can fill one of the three fundamental steps, in catalogue order."""
+    cats = ROLE_CATEGORIES.get(role, ())
+    return sorted(n for n, t in REGISTRY.items()
+                  if t.get("wired") and t.get("category") in cats and not t.get("driver"))
+
+
+def filters():
+    """Wired filter stages, in catalogue order."""
+    return sorted(n for n, t in REGISTRY.items() if t.get("wired") and t.get("category") == "filter")

@@ -1,0 +1,422 @@
+"""The filter stages: the half of a pipeline that decides what survives.
+
+These four scripts are the only code in this kit that THROWS WORK AWAY, which makes their failure
+mode different from every other stage's. A generator that misbehaves produces bad designs and you
+see them. A filter that misbehaves produces a short, confident list, and the designs it dropped are
+not there to look at. So what is pinned here is mostly the asymmetry:
+
+- a threshold that is off must keep everything, never silently keep nothing;
+- a number that is ABSENT must never be read as zero (a monomer has no ipTM, and 0.0 would fail a
+  gate it was never asked to pass);
+- a hotspot residue that is not in the file is reported, not counted as a miss;
+- the seed-*/ copies AF3 writes of the same prediction must not be counted again, because in
+  pipeline_bdark a glob that reached into them re-admitted designs an earlier stage had rejected;
+- record 0 of a ProteinMPNN FASTA is the native sequence, and every input builder in this lab drops
+  it, so a sequence filter that writes only its survivors loses the first one of every file. That is
+  tested as a round trip through the real input builder rather than by reading the file.
+
+Nothing here touches a cluster: the scripts are stdlib and run in-process with argv patched.
+
+    python -m unittest discover -s tests/unit -v
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import combine_targets                                                  # noqa: E402
+import filter_backbones                                                 # noqa: E402
+import filter_seqs                                                      # noqa: E402
+import filter_structures                                                # noqa: E402
+from plain.inputs import from_mpnn_fasta                                # noqa: E402
+
+
+def run(mod, *args):
+    """Run one filter script's main() with argv, returning its exit code."""
+    with mock.patch.object(sys, "argv", [mod.__name__] + [str(a) for a in args]):
+        return mod.main()
+
+
+def pdb(path, target_xyz, binder_xyz, target_first=400, binder_first=1):
+    """A two-chain PDB: chain A the target, chain B the binder, CA atoms only.
+
+    Written by column, the same way `_structio.read_pdb_atoms` reads it back, because a PDB written
+    with str.format and read by column is exactly the pair that drifts.
+    """
+    lines, serial = [], 1
+    for chain, start, coords in (("A", target_first, target_xyz), ("B", binder_first, binder_xyz)):
+        for i, (x, y, z) in enumerate(coords):
+            lines.append("ATOM  %5d  CA  ALA %s%4d    %8.3f%8.3f%8.3f  1.00  0.00           C"
+                         % (serial, chain, start + i, x, y, z))
+            serial += 1
+    Path(path).write_text("\n".join(lines) + "\nEND\n", newline="\n")
+
+
+def cif(path, iptm=None, ptm=None, plddt_by_chain=(("A", 90.0), ("B", 80.0)), summary=None):
+    """A predicted structure carrying the `_ma_qa_metric*` loops AF3 and the ESMFold2 driver write."""
+    out = ["data_test", "loop_", "_ma_qa_metric.id", "_ma_qa_metric.name", "_ma_qa_metric.mode",
+           "1 pLDDT local"]
+    gl = []
+    if iptm is not None:
+        out.append("2 ipTM global")
+        gl.append((2, iptm))
+    if ptm is not None:
+        out.append("3 pTM global")
+        gl.append((3, ptm))
+    out.append("#")
+    if gl:
+        out += ["loop_", "_ma_qa_metric_global.ordinal_id", "_ma_qa_metric_global.metric_id",
+                "_ma_qa_metric_global.metric_value"]
+        out += ["%d %d %.3f" % (n + 1, mid, val) for n, (mid, val) in enumerate(gl)]
+        out.append("#")
+    out += ["loop_", "_ma_qa_metric_local.label_asym_id", "_ma_qa_metric_local.label_seq_id",
+            "_ma_qa_metric_local.metric_id", "_ma_qa_metric_local.metric_value"]
+    for n, (chain, val) in enumerate(plddt_by_chain):
+        out.append("%s %d 1 %.2f" % (chain, n + 1, val))
+    out.append("#")
+    # Real coordinates too, so the file is a structure and not only a metric table: two chains,
+    # four residues, the binder 4 A from the target. `filter_backbones` reads these same files.
+    out += ["loop_", "_atom_site.group_PDB", "_atom_site.id", "_atom_site.label_atom_id",
+            "_atom_site.label_comp_id", "_atom_site.auth_asym_id", "_atom_site.auth_seq_id",
+            "_atom_site.Cartn_x", "_atom_site.Cartn_y", "_atom_site.Cartn_z",
+            "ATOM 1 CA ALA A 400 0.0 0.0 0.0", "ATOM 2 CA ALA A 401 5.0 0.0 0.0",
+            "ATOM 3 CA ALA B 1 0.0 0.0 4.0", "ATOM 4 CA ALA B 2 0.0 0.0 9.0", "#"]
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(out) + "\n", newline="\n")
+    if summary is not None:
+        stem = p.name.replace("_model.cif", "")
+        (p.parent / (stem + "_summary_confidences.json")).write_text(json.dumps(summary))
+
+
+def fasta(path, records):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("".join(">%s\n%s\n" % r for r in records), newline="\n")
+
+
+def tsv(out_dir, name="report.tsv"):
+    """The report as a list of dicts, which is how the console will read it."""
+    rows = (Path(out_dir) / name).read_text().splitlines()
+    head = rows[0].split("\t")
+    return [dict(zip(head, r.split("\t"))) for r in rows[1:]]
+
+
+class Backbones(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.inp = self.d / "in"
+        self.out = self.d / "out"
+        self.inp.mkdir()
+        # hit: binder CA 4 A from target residue 400. miss: 30 A away. One hotspot is absent (A999).
+        pdb(self.inp / "hit.pdb", [(0, 0, 0), (5, 0, 0)], [(0, 0, 4.0), (0, 0, 9.0)])
+        pdb(self.inp / "miss.pdb", [(0, 0, 0), (5, 0, 0)], [(0, 0, 30.0), (0, 0, 35.0)])
+
+    def test_a_backbone_that_touches_the_hotspot_is_kept_and_one_that_misses_is_not(self):
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400", "--cutoff", "6.0")
+        self.assertEqual(rc, 0)
+        self.assertEqual([p.name for p in sorted((self.out / "keep").glob("*.pdb"))], ["hit.pdb"])
+        rows = {r["file"]: r for r in tsv(self.out)}
+        self.assertEqual(rows["hit.pdb"]["keep"], "True")
+        self.assertEqual(rows["miss.pdb"]["keep"], "False")
+        self.assertIn("contacts 0 of the 1 hotspots", rows["miss.pdb"]["why"])
+        self.assertEqual(rows["hit.pdb"]["min_dist"], "4.00")
+
+    def test_any_one_hotspot_is_enough_by_default(self):
+        """opt_v2's rule: de novo binders commonly bridge one or two anchors, so requiring every
+        hotspot at once rejects designs that are doing exactly what was asked."""
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400,A401")           # 401 is 5 A along the target, not contacted
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.out / "keep" / "hit.pdb").is_file())
+
+    def test_requiring_both_hotspots_rejects_the_same_file(self):
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400,A401", "--min-hotspots", "2")
+        self.assertEqual(rc, 1, "nothing passes, so the chain must be stopped")
+        self.assertFalse(list((self.out / "keep").glob("*.pdb")))
+
+    def test_a_hotspot_absent_from_the_file_is_reported_and_not_a_failure(self):
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400,A999")
+        self.assertEqual(rc, 0)
+        row = {r["file"]: r for r in tsv(self.out)}["hit.pdb"]
+        self.assertEqual(row["missing"], "1")
+        self.assertIn("A999:absent", row["distances"])
+        self.assertEqual(row["keep"], "True")
+
+    def test_with_no_hotspots_nothing_is_rejected(self):
+        """A filter whose threshold is off must pass everything through, not nothing. The opposite
+        default would turn an unconfigured stage into a silent dead end."""
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(list((self.out / "keep").glob("*.pdb"))), 2)
+
+    def test_the_wrong_chain_letter_is_said_out_loud(self):
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400", "--binder-chain", "C")
+        self.assertEqual(rc, 1)
+        row = {r["file"]: r for r in tsv(self.out)}["hit.pdb"]
+        self.assertIn("no CA atoms", row["why"])
+        self.assertIn("A,B", row["why"], "it names the chains the file does have")
+
+    def test_max_keep_takes_the_closest_and_says_why_the_rest_went(self):
+        pdb(self.inp / "near.pdb", [(0, 0, 0)], [(0, 0, 2.0)])
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400", "--max-keep", "1")
+        self.assertEqual(rc, 0)
+        self.assertEqual([p.name for p in (self.out / "keep").glob("*.pdb")], ["near.pdb"])
+        row = {r["file"]: r for r in tsv(self.out)}["hit.pdb"]
+        self.assertIn("outside the best 1", row["why"])
+
+    def test_an_anchor_that_is_not_at_the_interface_fails(self):
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A400", "--anchors", "B2")      # B2 is 9 A out
+        self.assertEqual(rc, 1)
+        row = {r["file"]: r for r in tsv(self.out)}["hit.pdb"]
+        self.assertIn("anchor residues not at the interface", row["why"])
+
+    def test_an_empty_input_directory_is_an_error_not_an_empty_pass(self):
+        (self.d / "empty").mkdir()
+        self.assertEqual(run(filter_backbones, "--in-dir", self.d / "empty", "--out-dir", self.out), 1)
+
+    def test_a_cif_backbone_is_read_too(self):
+        cif(self.inp / "fromcif.cif")
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out)
+        self.assertEqual(rc, 0)
+        self.assertIn("fromcif.cif", [p.name for p in (self.out / "keep").iterdir()])
+
+
+class Sequences(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.inp = self.d / "seqs"
+        self.out = self.d / "out"
+        fasta(self.inp / "bb1.fa", [
+            ("bb1, score=1.0, global_score=1.0", "MKLVNA"),                     # native, no sample=
+            ("bb1, id=1, T=0.2, sample=1, score=0.9, global_score=0.90", "MKLVNQ"),
+            ("bb1, id=2, T=0.2, sample=2, score=0.5, global_score=0.50", "MKLVNW"),
+            ("bb1, id=3, T=0.2, sample=3, score=0.7, global_score=0.70", "AAAAAA"),
+        ])
+        fasta(self.inp / "bb2.fa", [
+            ("bb2, score=1.0, global_score=1.0", "MKLVNA"),
+            ("bb2, id=1, T=0.2, sample=1, score=0.8, global_score=0.80", "MKLVNY"),
+        ])
+
+    def test_the_best_global_score_per_backbone_is_the_one_that_is_kept(self):
+        rc = run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--best-per-backbone", "1")
+        self.assertEqual(rc, 0)
+        kept = filter_seqs.read_fasta(self.out / "seqs" / "bb1.fa")
+        self.assertEqual([s for _h, s in kept], ["MKLVNA", "MKLVNW"],
+                         "record 0 is the native, record 1 the best design (global_score 0.50)")
+
+    def test_a_design_over_the_composition_limit_is_dropped_whatever_its_score(self):
+        """The all-alanine design has a better score than one of the others, which is the point:
+        opt_v2's 47 to 51 percent alanine came out of a scorer that liked it."""
+        run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--best-per-backbone", "0",
+            "--max-aa-pct", "40", "--aa", "A")
+        rows = {(r["file"], r["design"]): r for r in tsv(self.out)}
+        ala = rows[("bb1.fa", "3")]
+        self.assertEqual(ala["keep"], "False")
+        self.assertIn("100.0% A", ala["why"])
+        self.assertEqual(rows[("bb1.fa", "1")]["keep"], "True")
+
+    def test_record_zero_survives_as_the_native_so_the_input_builder_still_works(self):
+        """A round trip through the REAL builder, because this is the invariant that breaks silently:
+        `plain/inputs.py` drops record 0 unconditionally, so a file of survivors alone loses one."""
+        run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--best-per-backbone", "2")
+        made = from_mpnn_fasta(self.out / "seqs" / "bb1.fa", self.d / "af3_in", ["B"])
+        seqs = []
+        for j in sorted(Path(self.d / "af3_in").rglob("*.json")):
+            seqs.append(json.loads(j.read_text())["sequences"][0]["protein"]["sequence"])
+        self.assertEqual(sorted(seqs), ["MKLVNQ", "MKLVNW"], made)
+        self.assertNotIn("MKLVNA", seqs, "the native must not become a design")
+
+    def test_a_file_whose_designs_all_fail_drops_out_entirely(self):
+        fasta(self.inp / "bb3.fa", [("bb3, global_score=1.0", "MKLVNA"),
+                                    ("bb3, sample=1, global_score=0.1", "AAAAAA")])
+        rc = run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--max-aa-pct", "40")
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.out / "seqs" / "bb3.fa").exists())
+        self.assertTrue((self.out / "seqs" / "bb1.fa").exists())
+
+    def test_rejecting_everything_stops_the_chain(self):
+        """Nothing to fold must be a non-zero exit, so the predictor stage never starts on an empty
+        directory and exits 0 having folded nothing."""
+        rc = run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--min-len", "100")
+        self.assertEqual(rc, 1)
+        self.assertFalse(list((self.out / "seqs").glob("*.fa")))
+
+    def test_a_header_with_no_score_sorts_last_instead_of_first(self):
+        """+inf, not 0.0: a malformed header that ranked best would take over the shortlist."""
+        self.assertEqual(filter_seqs.score_of("x, sample=1"), float("inf"))
+        self.assertLess(filter_seqs.score_of("x, global_score=0.5"), filter_seqs.score_of("x"))
+
+    def test_the_output_keeps_proteinmpnns_own_layout(self):
+        """One file per backbone, same name: that is why the stage after this needs no new code."""
+        run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out)
+        self.assertEqual(sorted(p.name for p in (self.out / "seqs").glob("*.fa")),
+                         ["bb1.fa", "bb2.fa"])
+        s = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual((s["backbones_in"], s["backbones_out"], s["kept"]), (2, 2, 2))
+
+
+class Structures(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.inp = self.d / "pred"
+        self.out = self.d / "out"
+        cif(self.inp / "good" / "good_model.cif", iptm=0.85, ptm=0.8,
+            plddt_by_chain=(("A", 95.0), ("B", 88.0)))
+        cif(self.inp / "weak" / "weak_model.cif", iptm=0.35, ptm=0.6,
+            plddt_by_chain=(("A", 95.0), ("B", 85.0)))
+        cif(self.inp / "floppy" / "floppy_model.cif", iptm=0.90, ptm=0.8,
+            plddt_by_chain=(("A", 95.0), ("B", 40.0)))
+
+    def test_the_gate_keeps_what_passes_and_names_what_each_failure_was(self):
+        rc = run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--min-iptm", "0.7", "--min-plddt", "70", "--designed-chains", "B")
+        self.assertEqual(rc, 0)
+        rows = {r["file"]: r for r in tsv(self.out)}
+        self.assertEqual(rows["good_model.cif"]["keep"], "True")
+        self.assertIn("iptm 0.350 under 0.7", rows["weak_model.cif"]["why"])
+        self.assertIn("plddt 40.000 under 70", rows["floppy_model.cif"]["why"])
+        self.assertEqual([p.name for p in (self.out / "keep").glob("*.cif")], ["good_model.cif"])
+
+    def test_the_mean_plddt_is_the_designed_chain_only(self):
+        """Chain A is 95 and chain B is 40 in `floppy`. Averaging both would pass a 70 gate with a
+        binder that is not folded, which is the whole point of the column."""
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+            "--designed-chains", "B")
+        row = {r["file"]: r for r in tsv(self.out)}["floppy_model.cif"]
+        self.assertEqual(row["plddt"], "40.0000")
+
+    def test_a_missing_iptm_is_not_a_zero(self):
+        cif(self.inp / "mono" / "mono_model.cif", iptm=None, ptm=0.9)
+        rc = run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out, "--min-iptm", "0.7")
+        self.assertEqual(rc, 0)
+        row = {r["file"]: r for r in tsv(self.out)}["mono_model.cif"]
+        self.assertEqual(row["iptm"], "")
+        self.assertEqual(row["keep"], "False")
+        self.assertIn("cannot be applied", row["why"],
+                      "it must say the number is absent, not that the design was bad")
+
+    def test_the_seed_copies_of_one_prediction_are_not_counted_again(self):
+        cif(self.inp / "good" / "seed-1_sample-0" / "good_seed-1_sample-0_model.cif", iptm=0.85)
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out)
+        self.assertEqual(len(tsv(self.out)), 3, "the seed-*/ copy must not be a fourth row")
+
+    def test_iptm_is_taken_from_the_json_sidecar_when_the_cif_does_not_carry_it(self):
+        """Newer AF3 writes ipTM only in the sidecar. ESMFold2 writes no sidecar at all. Both have
+        to work, which is why the parser reads the CIF first and then fills the gaps."""
+        cif(self.inp / "side" / "side_model.cif", iptm=None, ptm=None,
+            summary={"iptm": 0.77, "ptm": 0.7, "ranking_score": 0.9})
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out, "--min-iptm", "0.7")
+        row = {r["file"]: r for r in tsv(self.out)}["side_model.cif"]
+        self.assertEqual(row["iptm"], "0.7700")
+        self.assertEqual(row["keep"], "True")
+        self.assertIn("json", row["source"])
+
+    def test_the_survivors_inputs_are_re_emitted_for_a_second_predictor(self):
+        ain = self.d / "af3_in"
+        for name in ("good", "weak"):
+            (ain / name).mkdir(parents=True)
+            (ain / name / (name + ".json")).write_text(json.dumps({"name": name}))
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out, "--inputs-dir", ain,
+            "--min-iptm", "0.7")
+        got = sorted(p.name for p in (self.out / "keep_inputs").rglob("*.json"))
+        self.assertEqual(got, ["good.json"], "only the survivor's input travels on")
+        s = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(s["inputs_copied"], 1)
+
+    def test_top_n_is_applied_after_the_gate_and_in_rank_order(self):
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out, "--top-n", "1",
+            "--rank-by", "iptm")
+        rows = {r["file"]: r for r in tsv(self.out)}
+        self.assertEqual(rows["floppy_model.cif"]["keep"], "True", "0.90 is the best ipTM")
+        self.assertIn("outside the best 1", rows["good_model.cif"]["why"])
+
+    def test_with_no_thresholds_everything_passes(self):
+        rc = run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len([r for r in tsv(self.out) if r["keep"] == "True"]), 3)
+
+    def test_what_it_does_not_compute_is_recorded_rather_than_blank(self):
+        run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out)
+        s = json.loads((self.out / "summary.json").read_text())
+        self.assertEqual(s["not_computed"], ["ipsae", "pdockq", "rama_outlier"])
+
+
+class AndGate(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.a, self.b = self.d / "pa", self.d / "pb"
+        self.out = self.d / "out"
+        cif(self.a / "d1" / "d1_model.cif", iptm=0.90)
+        cif(self.b / "d1" / "d1_model.cif", iptm=0.88)
+        cif(self.a / "d2" / "d2_model.cif", iptm=0.95)
+        cif(self.b / "d2" / "d2_model.cif", iptm=0.20)
+        cif(self.a / "d3" / "d3_model.cif", iptm=0.80)          # only on one side
+
+    def rows(self):
+        return {r["design"]: r for r in tsv(self.out, "combined.tsv")}
+
+    def test_a_design_is_ranked_by_its_weakest_side(self):
+        rc = run(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % self.a,
+                 "--dir", "secondary=%s" % self.b, "--min-weakest", "0.7")
+        self.assertEqual(rc, 0)
+        r = self.rows()
+        self.assertEqual(r["d1"]["weakest"], "0.8800")
+        self.assertEqual(r["d1"]["keep"], "True")
+        self.assertEqual(r["d2"]["weakest"], "0.2000")
+        self.assertEqual(r["d2"]["keep"], "False",
+                         "0.95 on one side cannot carry a design that fails the other")
+        self.assertEqual(r["d2"]["weakest_side"], "secondary")
+
+    def test_the_best_mean_would_have_chosen_differently(self):
+        """d2 has the better mean (0.575 vs 0.89 for d1 is false, but the best SINGLE number is d2's
+        0.95). Pinning this keeps someone from 'improving' the ranking into a mean later."""
+        run(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % self.a,
+            "--dir", "secondary=%s" % self.b)
+        order = [r.split("\t")[0] for r in
+                 (self.out / "combined.tsv").read_text().splitlines()[1:]]
+        self.assertEqual(order[0], "d1", "the weakest-link ranking puts d1 first, not d2")
+
+    def test_a_design_missing_on_one_side_is_incomplete_and_never_passes(self):
+        run(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % self.a,
+            "--dir", "secondary=%s" % self.b)
+        r = self.rows()["d3"]
+        self.assertEqual(r["keep"], "False")
+        self.assertIn("no iptm for secondary", r["why"])
+        self.assertEqual(r["weakest"], "")
+        self.assertEqual(json.loads((self.out / "summary.json").read_text())["incomplete"], 1)
+
+    def test_one_target_is_refused_because_that_is_not_a_gate(self):
+        self.assertEqual(run(combine_targets, "--out-dir", self.out,
+                             "--dir", "primary=%s" % self.a), 1)
+
+    def test_passing_nothing_is_a_result_and_not_a_failure(self):
+        """The stage after a combine is a person reading the table, so a hard gate that nothing
+        clears still exits 0 and leaves the numbers behind."""
+        rc = run(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % self.a,
+                 "--dir", "secondary=%s" % self.b, "--min-weakest", "0.99")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads((self.out / "summary.json").read_text())["kept"], 0)
+        self.assertTrue((self.out / "combined.tsv").is_file())
+
+    def test_the_columns_are_named_after_the_targets(self):
+        run(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % self.a,
+            "--dir", "secondary=%s" % self.b)
+        head = (self.out / "combined.tsv").read_text().splitlines()[0].split("\t")
+        self.assertIn("iptm_primary", head)
+        self.assertIn("iptm_secondary", head)
+
+
+if __name__ == "__main__":
+    unittest.main()

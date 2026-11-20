@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Keep the backbones that actually bind where they were asked to. Runs as its own cluster job.
+
+This is pipeline_opt_v2's hotspot check (its stage between generation and sequence design), and it
+is the first filter of a funnel because it is the cheapest one that removes the most work: a
+backbone that landed on the other side of the target will burn sequence design and a structure
+prediction per sequence before anything notices, and what it produces looks exactly like a result.
+
+The rule, taken from `check_hotspot_contacts_opt.py` rather than reinvented:
+
+- a residue's position is its CA, and a contact is CA to CA within `--cutoff` (6.0 A by default);
+- with several hotspots, ANY one of them being contacted is a pass by default (`--min-hotspots 1`).
+  Requiring all of them at once is too strict for de novo binders, which commonly bridge one or two
+  anchor residues. Raise it when you mean a real patch;
+- a hotspot residue that is not in the file is REPORTED and skipped, never counted as a failure.
+  Numbering mismatches are common and they are a different problem from a binder that missed;
+- `--anchors` are binder residues that must themselves be near the target, which is the other half
+  of the opt_v2 check (a fixed motif that has to stay at the interface).
+
+Every input is written to `report.tsv` with its distances, whether it was kept and why not, so the
+threshold can be argued with afterwards. The survivors are COPIED into `keep/` (not symlinked: the
+next stage uploads or reads them, and a dangling link inside a job is a worse failure than a few
+megabytes). Exit code is 1 when nothing survived, which stops the chain instead of handing
+ProteinMPNN an empty directory and letting it exit 0 with no sequences.
+
+    python3 filter_backbones.py --in-dir <prev>/out --out-dir <run>/out \\
+        --hotspots A384,A408 --cutoff 6.0 --target-chain A --binder-chain B
+
+Stdlib only.
+"""
+import argparse
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+try:
+    from _structio import ca_coords, chain_lengths, find_structures, nearest, read_atoms
+except ImportError:                                  # imported as a module from the repo
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _structio import ca_coords, chain_lengths, find_structures, nearest, read_atoms
+
+HOT = re.compile(r"^\s*([A-Za-z]?)\s*(-?\d+)\s*$")
+
+
+def parse_residues(text, default_chain):
+    """"A384, 408" -> [("A", 384), ("A", 408)]. A bare number takes the default chain."""
+    out = []
+    for part in re.split(r"[,\s]+", str(text or "").replace("[", "").replace("]", "")):
+        if not part:
+            continue
+        m = HOT.match(part)
+        if not m:
+            raise SystemExit("cannot read %r as a residue: write them like A384,A408" % part)
+        out.append((m.group(1) or default_chain, int(m.group(2))))
+    return out
+
+
+def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotspots):
+    """Measure one structure. Returns a row for the report, with `keep` and `why`."""
+    atoms = read_atoms(path)
+    lengths = chain_lengths(atoms)
+    target = ca_coords(atoms, target_chain)
+    binder = ca_coords(atoms, binder_chain)
+    row = {"file": Path(path).name, "path": str(path),
+           "target_len": lengths.get(target_chain, 0), "binder_len": lengths.get(binder_chain, 0),
+           "contacted": 0, "missing": 0, "min_dist": "", "distances": "", "keep": False, "why": ""}
+    if not target or not binder:
+        row["why"] = ("chain %s or %s has no CA atoms (chains found: %s)"
+                      % (target_chain, binder_chain, ",".join(sorted(lengths)) or "none"))
+        return row
+
+    dists, missing, contacted = [], 0, 0
+    for chain, num in hotspots:
+        if chain != target_chain:
+            # A hotspot on another chain is a question this filter cannot answer, and answering it
+            # as "no contact" would reject every design for a typo in the chain letter.
+            missing += 1
+            dists.append("%s%s:other-chain" % (chain, num))
+            continue
+        coord = target.get(num)
+        if coord is None:
+            missing += 1
+            dists.append("%s%s:absent" % (chain, num))
+            continue
+        _, d = nearest(coord, binder)
+        dists.append("%s%s:%.2f" % (chain, num, d))
+        if d <= cutoff:
+            contacted += 1
+    row["contacted"], row["missing"] = contacted, missing
+    row["distances"] = " ".join(dists)
+    numeric = [float(x.split(":")[1]) for x in dists if not x.split(":")[1][0].isalpha()]
+    row["min_dist"] = "%.2f" % min(numeric) if numeric else ""
+
+    anchor_bad = []
+    for chain, num in anchors:
+        coord = ca_coords(atoms, chain).get(num)
+        if coord is None:
+            anchor_bad.append("%s%s absent" % (chain, num))
+            continue
+        _, d = nearest(coord, target)
+        if d > cutoff:
+            anchor_bad.append("%s%s is %.2f A from the target" % (chain, num, d))
+
+    if hotspots and contacted < min_hotspots:
+        row["why"] = ("contacts %d of the %d hotspots within %.1f A, needs %d"
+                      % (contacted, len(hotspots) - missing, cutoff, min_hotspots))
+    elif anchor_bad:
+        row["why"] = "anchor residues not at the interface: " + "; ".join(anchor_bad)
+    else:
+        row["keep"] = True
+    return row
+
+
+COLUMNS = ("file", "keep", "why", "contacted", "missing", "min_dist", "binder_len", "target_len",
+           "distances")
+
+
+def write_report(rows, out_dir, meta):
+    out = Path(out_dir)
+    with open(str(out / "report.tsv"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\t".join(COLUMNS) + "\n")
+        for r in rows:
+            fh.write("\t".join(str(r.get(c, "")) for c in COLUMNS) + "\n")
+    kept = [r for r in rows if r["keep"]]
+    summary = dict(meta, total=len(rows), kept=len(kept), dropped=len(rows) - len(kept),
+                   kept_files=[r["file"] for r in kept])
+    (out / "summary.json").write_text(json.dumps(summary, indent=2), newline="\n")
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Keep backbones that contact the hotspots.")
+    ap.add_argument("--in-dir", required=True, help="directory of backbones (PDB or CIF)")
+    ap.add_argument("--out-dir", required=True, help="this stage's out directory")
+    ap.add_argument("--hotspots", default="", help="target residues, e.g. A384,A408")
+    ap.add_argument("--anchors", default="", help="binder residues that must be at the interface")
+    ap.add_argument("--cutoff", type=float, default=6.0, help="CA to CA contact distance, A")
+    ap.add_argument("--min-hotspots", type=int, default=1,
+                    help="how many hotspots must be contacted (default 1: any of them)")
+    ap.add_argument("--target-chain", default="A")
+    ap.add_argument("--binder-chain", default="B")
+    ap.add_argument("--max-keep", type=int, default=0,
+                    help="keep at most this many, closest first (0 = all that pass)")
+    a = ap.parse_args()
+
+    hotspots = parse_residues(a.hotspots, a.target_chain)
+    anchors = parse_residues(a.anchors, a.binder_chain)
+    files = find_structures(a.in_dir)
+    if not files:
+        print("ERROR: no structure files under %s" % a.in_dir, file=sys.stderr)
+        return 1
+
+    out = Path(a.out_dir)
+    keep_dir = out / "keep"
+    keep_dir.mkdir(parents=True, exist_ok=True)
+
+    print("  backbones:    %d" % len(files))
+    print("  hotspots:     %s" % (", ".join("%s%d" % h for h in hotspots) or "none given"))
+    print("  rule:         at least %d within %.1f A (CA to CA)" % (a.min_hotspots, a.cutoff))
+    if not hotspots:
+        print("  NOTE: no hotspots given, so nothing is rejected on contact. This stage then only "
+              "reports distances and copies everything through.")
+
+    rows = [judge(p, hotspots, anchors, a.target_chain, a.binder_chain, a.cutoff, a.min_hotspots)
+            for p in files]
+    kept = [r for r in rows if r["keep"]]
+    if a.max_keep > 0 and len(kept) > a.max_keep:
+        kept.sort(key=lambda r: float(r["min_dist"]) if r["min_dist"] else float("inf"))
+        for r in kept[a.max_keep:]:
+            r["keep"] = False
+            r["why"] = "outside the best %d by hotspot distance" % a.max_keep
+        kept = kept[:a.max_keep]
+
+    for r in kept:
+        shutil.copy2(r["path"], str(keep_dir / Path(r["path"]).name))
+    summary = write_report(rows, out, {"stage": "filter_backbones", "cutoff": a.cutoff,
+                                       "min_hotspots": a.min_hotspots,
+                                       "hotspots": ["%s%d" % h for h in hotspots],
+                                       "keep_dir": str(keep_dir)})
+    print("\n  kept %d of %d -> %s" % (summary["kept"], summary["total"], keep_dir))
+    for r in rows:
+        if not r["keep"]:
+            print("  [drop] %-40s %s" % (r["file"], r["why"]))
+    if not summary["kept"]:
+        print("ERROR: no backbone passed, so there is nothing to design sequences for. Loosen "
+              "--cutoff or check that the hotspot numbering matches the target file.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

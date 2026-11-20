@@ -23,70 +23,17 @@ optional (without it the larger chain is the target), and a non-zero exit when n
 Stdlib only, because it runs inside a job on a node with no environment of its own.
 """
 import argparse
-import gzip
 import sys
 from pathlib import Path
 
-AA3 = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS",
-       "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL", "MSE"}
-
-
-def read_cif_atoms(path):
-    """Atom dicts from an mmCIF `_atom_site` loop. Model 1 only, standard residues only."""
-    op = gzip.open if str(path).endswith(".gz") else open
-    with op(path, "rt", errors="replace") as fh:
-        lines = fh.read().splitlines()
-    i, cols, rows = 0, None, []
-    while i < len(lines):
-        if lines[i].strip() == "loop_":
-            j = i + 1
-            if j < len(lines) and lines[j].startswith("_atom_site."):
-                cols = []
-                while j < len(lines) and lines[j].startswith("_atom_site."):
-                    cols.append(lines[j].strip().split(".", 1)[1])
-                    j += 1
-                while j < len(lines):
-                    s = lines[j].strip()
-                    if not s or s.startswith(("#", "loop_", "_", "data_")):
-                        break
-                    rows.append(s.split())
-                    j += 1
-                break
-            i = j
-        i += 1
-    if not cols:
-        return []
-    ix = {c: n for n, c in enumerate(cols)}
-
-    def get(r, *names, **kw):
-        for n in names:
-            if n in ix and len(r) > ix[n]:
-                return r[ix[n]]
-        return kw.get("default", "")
-
-    out = []
-    for r in rows:
-        if get(r, "group_PDB", default="ATOM") not in ("ATOM", "HETATM"):
-            continue
-        if get(r, "pdbx_PDB_model_num", default="1") not in ("1", ".", ""):
-            continue
-        comp = get(r, "label_comp_id", "auth_comp_id")
-        if comp not in AA3:
-            continue
-        if get(r, "label_alt_id", default=".") not in (".", "?", "", "A"):
-            continue
-        try:
-            out.append(dict(
-                name=get(r, "label_atom_id", "auth_atom_id").strip('"'),
-                comp="MET" if comp == "MSE" else comp,
-                chain=get(r, "auth_asym_id", "label_asym_id"),
-                seq=int(float(get(r, "auth_seq_id", "label_seq_id", default="0"))),
-                x=float(get(r, "Cartn_x")), y=float(get(r, "Cartn_y")), z=float(get(r, "Cartn_z")),
-                elem=get(r, "type_symbol", default=""),
-            ))
-        except (ValueError, TypeError):
-            continue
-    return out
+try:
+    # One atom parser for every cluster-side script, in scripts/_structio.py. `filter_backbones.py`
+    # measures hotspot contacts on exactly the files this writes, so a second copy of the rules
+    # about what counts as a residue would be two chances to disagree about the same file.
+    from _structio import read_cif_atoms
+except ImportError:                                  # imported as a module rather than run
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _structio import read_cif_atoms
 
 
 def write_pdb(atoms, path, chain_map, renumber_from_one):

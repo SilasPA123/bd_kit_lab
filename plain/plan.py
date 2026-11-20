@@ -21,7 +21,7 @@ import shlex
 
 from . import advice, api, core
 from .adapters import ADAPTERS
-from .registry import REGISTRY
+from .registry import REGISTRY, USES_SCRIPT
 
 # Above these the review screen asks for a deliberate confirmation (docs/GUI_SPEC.md, "The write path").
 MAX_QUIET_GPU_JOBS = 1          # own running or pending GPU jobs
@@ -111,6 +111,15 @@ def _paths_to_check(tool, params, prof, run_dir):
         if v and v.startswith("/") and not os.path.exists(v) and v not in seen:
             out.append(("dir", v))
             seen.add(v)
+    # A stage that runs one of OUR scripts needs that script to be on the cluster, which is what
+    # `launch.py push` does. Checking it here turns "you have not pushed since you cloned this" from
+    # a job that dies in its first second into a precondition with a name, before anything is queued.
+    script = USES_SCRIPT.get(tool)
+    if script:
+        path = "%s/scripts/%s" % (prof["ssh"]["remote_repo_dir"].rstrip("/"), script)
+        if path not in seen:
+            out.append(("input", path))
+            seen.add(path)
     return out
 
 
