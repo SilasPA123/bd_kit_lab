@@ -8,8 +8,16 @@ that starts from one of them.
 Two things it has to get right, both learned from the rfd1 output it has to match:
   * the DESIGNED chain must be B and the TARGET chain A, because that is what rfd1 produces and what
     the rest of a funnel (`-p chains=B`) assumes;
-  * residues are renumbered from 1 for the binder, while the target keeps the numbering it came with,
-    again matching rfd1. Hotspots are therefore still written in the target's own numbering later.
+  * residues are renumbered from 1 for the binder, while the target keeps the numbering IT CAME
+    WITH, again matching rfd1.
+
+That second point is not the same as keeping the numbering of the target FILE, and the difference
+cost a live chain (2026-11-20). RFD3's own mmCIF carries auth_seq_id 1..N for the target whatever
+range the contig asked for, so this script faithfully writes 1..N and the original numbering is
+already gone upstream of here: it cannot be recovered from what RFD3 hands over. Hotspots written
+in the target file's numbering therefore do NOT apply to these files. `filter_backbones` takes
+`--target-span` for exactly this and maps them by position; rfd1 output, which does keep the
+numbering, falls through that mapping unchanged.
 
 Chain roles are decided by SIZE, not by the letter the generator happened to use. `--target-len`
 makes that explicit, and with it the script refuses a file whose largest chain is the wrong size

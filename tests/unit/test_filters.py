@@ -153,6 +153,17 @@ class Backbones(unittest.TestCase):
         self.assertEqual(rc, 1, "nothing passes, so the chain must be stopped")
         self.assertFalse(list((self.out / "keep").glob("*.pdb")))
 
+    def test_a_real_miss_says_how_close_the_best_one_came(self):
+        """The advice has to point at the right suspect. When the hotspots were found and measured,
+        the numbering is the one part known to be fine, and what decides the next move is the margin:
+        a live run missed by 7.17 A against a 6.0 A cutoff, which is a sampling problem and not a
+        threshold one. Reading that off report.tsv by hand is a step the stage can take itself."""
+        rc, _, err = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--hotspots", "A400,A401", "--min-hotspots", "2")
+        self.assertEqual(rc, 1)
+        self.assertIn("closest any of them came: 4.00 A against a 6.0 A cutoff", err)
+        self.assertNotIn("numbering", err, "which is not the suspect once they were measured")
+
     def test_a_hotspot_absent_from_the_file_is_reported_and_not_a_failure(self):
         rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
                  "--hotspots", "A400,A999")

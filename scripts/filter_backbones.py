@@ -286,8 +286,21 @@ def main():
         return 1
     if not summary["kept"]:
         sys.stdout.flush()
-        print("ERROR: no backbone passed, so there is nothing to design sequences for. Loosen "
-              "--cutoff or check that the hotspot numbering matches the target file.", file=sys.stderr)
+        print("ERROR: no backbone passed, so there is nothing to design sequences for.",
+              file=sys.stderr)
+        near = [float(r["min_dist"]) for r in rows if r["min_dist"]]
+        if near:
+            # The hotspots were found and measured, so this is a real miss and the numbering is the
+            # one thing not to go looking at. How close the best one got is what decides whether to
+            # raise the sampling or the cutoff, and working it out by hand from report.tsv is a
+            # step this can simply do.
+            print("  closest any of them came: %.2f A against a %.1f A cutoff, over %d backbone(s). "
+                  "A de novo backbone either lands on the patch or does not, so the usual answer is "
+                  "more samples rather than a looser gate." % (min(near), a.cutoff, len(rows)),
+                  file=sys.stderr)
+        else:
+            print("  nothing was measurable, so check the chain letters and the hotspots first.",
+                  file=sys.stderr)
         return 1
     return 0
 
