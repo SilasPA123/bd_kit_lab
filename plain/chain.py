@@ -528,7 +528,13 @@ def plan_chain(stages, prof, transport, label=None, health=None, runs=None):
         p = planning.plan(s["tool"], s["params"], prof, transport, overrides=s["overrides"],
                           health=health, runs=runs, run_id=run_ids[i],
                           pending=info[i]["pending"], prelude=info[i]["prelude"] or None)
-        p = dict(p, stage=i, after=s["after"], link=info[i], params=dict(s["params"]))
+        # `overrides` has to travel back out with the plan. `submit()` re-renders the script from
+        # the STORED plan and compares it with the token, so a plan that forgot the SLURM overrides
+        # it was rendered with re-renders a different script and is refused as "plan_changed". That
+        # is the guard working correctly on a plan that lied about itself: every caller stores
+        # `p.get("overrides")`, and before this there was nothing there to store.
+        p = dict(p, stage=i, after=s["after"], link=info[i], params=dict(s["params"]),
+                 overrides=dict(s["overrides"]))
         out.append(p)
     return {
         "ok": all(p["ok"] for p in out),

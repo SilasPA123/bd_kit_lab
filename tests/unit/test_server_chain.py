@@ -255,6 +255,34 @@ class PipelineRouteTests(Base):
         self.assertIn("=", j["stages"][3]["params"]["dirs"],
                       "one labelled directory per target, which is what the AND-gate compares")
 
+    def test_a_per_stage_slurm_override_survives_as_far_as_the_submit(self):
+        """Found on the first real submit. The plan rendered with --gres=gpu:5000_ada:1, the store
+        kept `overrides` from `p.get("overrides")`, `plan_chain` never put it there, and `submit()`
+        re-rendered the default a6000 script and refused the token as "plan_changed". The guard was
+        right and the plan was lying: it has to return what it was planned with.
+
+        Worth a test rather than a fix alone, because the failure is invisible until somebody sends
+        a chain with an override, and the message it gives blames the wrong thing."""
+        # The override is a GPU TYPE, which is the case that found this, and it means the partition
+        # has to actually have one: the `gpu_idle` check knows the difference between "none free"
+        # and "no such card here", and it is right to fail the second.
+        self.t.responses["p_info"] = FACTS + "NODE|gpu:5000_ada:4(S:1)|gpu:5000_ada:0(IDX:N/A)|idle\n"
+        stages = [{"tool": "rfd1", "params": {"pdb": "/hpc/x/t.pdb", "num_designs": "1",
+                                              "contigs": "[A1-187/0 60-90]"},
+                   "slurm": {"gres": "gpu:5000_ada:1"}},
+                  {"tool": "mpnn", "params": {"num_seqs": "2"}}]
+        j = self.post("/api/chain/plan", {"stages": stages}).json()
+        self.assertTrue(j["ok"], j.get("problems"))
+        self.assertIn("gpu:5000_ada:1", j["stages"][0]["script"])
+        self.assertEqual(j["stages"][0]["overrides"], {"gres": "gpu:5000_ada:1"},
+                         "the plan must say what it was rendered with")
+        r = self.post("/api/chain", {"plan_tokens": [p["plan_token"] for p in j["stages"]],
+                                     "confirm": "true"}).json()
+        self.assertTrue(r.get("ok"), r)
+        sent = [c for c in self.w.calls if c[0] == "send"]
+        self.assertEqual(len(sent), 2)
+        self.assertIn("gpu:5000_ada:1", sent[0][2], "the script that was sent is the one reviewed")
+
     def test_the_pipeline_routes_still_cannot_submit_anything(self):
         """Layer E adds no new way to reach the cluster: the only door is /api/chain, and it only
         accepts tokens for plans that were shown first."""
