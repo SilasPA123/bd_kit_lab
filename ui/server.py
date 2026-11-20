@@ -34,7 +34,7 @@ from fastapi import FastAPI, Request                                    # noqa: 
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
 from plain import (api, core, metrics, outputs as out_mod, plan as planning, schema,  # noqa: E402
-                   structure, submit as submitting, validate)
+                   structure, submit as submitting, uploads as up_mod, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -44,6 +44,7 @@ _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "
            "confirmation_required": 428, "read_only": 403,
            "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502, "write_failed": 502,
            "unknown_path": 400, "nothing_chosen": 400, "too_big": 413, "fetch_failed": 502,
+           "empty_file": 400, "no_staging": 403,
            "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404}
 
 
@@ -95,7 +96,7 @@ class TtlCache(object):
 
 
 def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
-               outputs_dir=None):
+               outputs_dir=None, uploads_dir=None):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
     and without one this server has no way to submit: the route is still there, and it refuses.
 
@@ -109,6 +110,9 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     log_path = audit_log or submitting.audit_path(prof)
     # Both default to writing inside the kit, so tests must be given their own.
     out_base = outputs_dir
+    # No default at all: with no staging directory the file picker refuses, the same way the
+    # download refuses without a fetcher. --read-only therefore cannot write here either.
+    up_base = Path(uploads_dir) if uploads_dir else None
 
     def host_ok(value):
         return urlparse("//" + value).hostname in ("127.0.0.1", "localhost", "::1")
@@ -331,6 +335,47 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         cache.clear()                               # the local folder changed; metrics must re-read
         return res
 
+    @app.get("/api/files")
+    def files_staged():
+        """What the file picker has staged already, newest first. Reads one local directory."""
+        if up_base is None:
+            return {"enabled": False, "files": [], "limit": up_mod.LIMIT}
+        return {"enabled": True, "files": up_mod.listing(up_base), "limit": up_mod.LIMIT}
+
+    @app.post("/api/files")
+    async def files_stage(request: Request):
+        """Stage a file the person picked in the browser, and answer with its local path.
+
+        The body is the file's bytes, not a multipart form, and the name arrives in a header. That is
+        not a shortcut: `UploadFile` needs python-multipart, a new entry in ui/requirements.txt, and a
+        clone that has already written ui/.venv/.ready does NOT reinstall on `git pull`. So adding the
+        obvious dependency would break this route on exactly the machines that updated. Raw body, no
+        dependency, nothing to reinstall.
+
+        Nothing here reaches the cluster. The file is copied into a local staging directory and its
+        path goes into the same text field somebody would otherwise have typed, so the submit path is
+        unchanged: `core.prepare_files` still does the scp, at submit time, from that path.
+        """
+        if up_base is None:
+            raise api.ApiError("no_staging", "this console was started without a staging directory",
+                               "restart it without --read-only to pick files")
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            # Checked while reading. The cap is the memory ceiling for one pick, on loopback, for one
+            # person: buffering that much is the price of having one implementation of the limit, the
+            # naming and the cleanup, in plain/uploads.py, where a test can reach it without HTTP.
+            if len(buf) > up_mod.LIMIT:
+                raise api.ApiError("too_big", "that file is over %d MB" % (up_mod.LIMIT // (1024 * 1024)),
+                                   "give the cluster path in the field instead: a remote absolute "
+                                   "path is passed through and never uploaded")
+        try:
+            return up_mod.save([bytes(buf)], request.headers.get("x-plain-filename", ""), up_base)
+        except up_mod.TooBig as exc:
+            raise api.ApiError("too_big", str(exc))
+        except ValueError as exc:
+            raise api.ApiError("empty_file", str(exc))
+
     @app.get("/api/runs/{run_id}/metrics")
     def run_metrics(run_id: str):
         """Parse what has been downloaded for this run. Local files only, no cluster call."""
@@ -381,9 +426,12 @@ def main():
     # Reading and writing use different objects on purpose: everything the page reads goes through a
     # transport that refuses every write verb, and the one route that writes cannot borrow it.
     writer = None if a.read_only else submitting.SshWriter(prof)
-    # Downloading is reading, so a read-only console still gets a fetcher.
+    # Downloading is reading, so a read-only console still gets a fetcher. Staging a picked file
+    # is a local WRITE, inside the kit, so a read-only console does not get a staging directory
+    # and its file picker refuses: --read-only means this console changes nothing, here included.
     app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token, writer=writer,
-                     fetcher=out_mod.SshFetcher(prof))
+                     fetcher=out_mod.SshFetcher(prof),
+                     uploads_dir=None if a.read_only else ROOT / "uploads")
     url = "http://127.0.0.1:%d/" % a.port
     print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
                                         prof["ssh"]["user"], prof["ssh"]["host"], url))

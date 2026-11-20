@@ -8,3 +8,4 @@ runs/
 ui/.venv/
 .claude/settings.local.json
 docs/ACCESS_REPORT.md
+uploads/

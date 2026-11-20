@@ -138,6 +138,9 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .field .bad input,.field input.bad,.field select.bad{border-color:var(--bad)}
 .req{color:var(--bad)}
 .flag{font-size:10.5px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px;font-family:var(--mono)}
+.pickrow{display:flex;align-items:center;gap:8px;margin-top:4px}
+.btn.pick{padding:3px 10px;font-size:12px}
+.pickmsg{margin:0}
 .check{display:flex;gap:7px;align-items:center;font-size:13px}
 .advbar{margin-top:12px;border-top:1px solid var(--soft);padding-top:10px}
 .probs{display:grid;gap:6px;margin:0 0 12px;padding:0;list-style:none}
@@ -273,7 +276,13 @@ var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, f
 function call(path, opts) {
   opts = opts || {};
   var init = {method: opts.method || "GET", headers: {"X-Plain-Token": TOKEN}};
-  if (opts.body !== undefined) {
+  if (opts.raw !== undefined) {
+    /* A File, sent as the body itself. Not multipart: that needs python-multipart on the server,
+       a new line in ui/requirements.txt, and a clone whose ui/.venv/.ready already exists does not
+       reinstall on `git pull`, so the obvious dependency would break the machines that updated. */
+    init.body = opts.raw;
+    if (opts.filename) init.headers["X-Plain-Filename"] = opts.filename;
+  } else if (opts.body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
@@ -681,7 +690,7 @@ function fieldHTML(name, sp, val, probs) {
   var id = "p-" + name, bad = probs[name] ? " bad" : "", v = val == null ? "" : val;
   var flags = (sp.required ? '<span class="req" title="required">*</span>' : "") +
     (sp.one_of ? '<span class="flag" title="give exactly one of this group">one of</span>' : "") +
-    (sp.upload ? '<span class="flag" title="a local path is uploaded into the run">upload</span>' : "") +
+    (sp.upload ? '<span class="flag" title="a path on THIS computer, copied into the run when you submit. A path that already starts at / on the cluster is passed through untouched.">local file</span>' : "") +
     (sp.from_profile ? '<span class="flag" title="empty means the value in your profile">profile</span>' : "");
   var ctl;
   if (sp.type === "bool") {
@@ -702,6 +711,14 @@ function fieldHTML(name, sp, val, probs) {
   } else {
     ctl = '<input type="text" id="' + id + '" data-p="' + esc(name) + '" class="mono' + bad + '" value="' + esc(v) +
       '" placeholder="' + esc(sp.placeholder || (sp.default == null ? "" : sp.default)) + '">';
+  }
+  if (sp.upload) {
+    /* The box stays: a cluster path still has to be typeable, and a path typed by hand must keep
+       working exactly as before. The button only fills it in. */
+    ctl += '<span class="pickrow">' +
+      '<button type="button" class="btn pick" data-pick="' + esc(name) + '">Choose file…</button>' +
+      '<input type="file" data-pickfor="' + esc(name) + '" hidden>' +
+      '<span class="hint pickmsg" data-pickmsg="' + esc(name) + '"></span></span>';
   }
   var wide = (sp.type === "raw" || sp.type === "file" || sp.type === "dir") ? " wide" : "";
   return '<div class="field' + wide + '"><label for="' + id + '">' + esc(name) + flags + '</label>' + ctl +
@@ -1196,6 +1213,35 @@ function onFormChange(e) {
 }
 $("nform").addEventListener("input", onFormChange);
 $("nform").addEventListener("change", onFormChange);
+
+/* The file picker. Two listeners on the same element as onFormChange, which ignores these nodes
+   because they carry no data-p/-r/-s. */
+$("nform").addEventListener("click", function (e) {
+  var b = e.target.closest && e.target.closest("[data-pick]");
+  if (!b) return;
+  var inp = $("nform").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
+  if (inp) inp.click();
+});
+$("nform").addEventListener("change", function (e) {
+  var inp = e.target;
+  if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
+  var f = inp.files[0], name = inp.dataset.pickfor;
+  var msg = $("nform").querySelector('[data-pickmsg="' + name + '"]');
+  inp.value = "";                     /* so picking the same file twice fires change again */
+  if (msg) msg.textContent = "sending " + f.name + "…";
+  call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {
+    var field = $("p-" + name);
+    if (!field) return;
+    field.value = j.path;
+    /* Dispatch rather than assigning S.values here: the input handler is what voids the plan,
+       records the value and re-reads the structure viewer. One code path, not two. */
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    if (msg) msg.textContent = j.name + ", " + bytesText(j.bytes) + ", staged in uploads/";
+  }).catch(function (err) {
+    if (msg) msg.textContent = "";
+    showError(err);
+  });
+});
 $("nform").onclick = function (e) {
   if (e.target.id === "nprevbtn") doPreview();
   if (e.target.id === "nplanbtn") doPlan();
