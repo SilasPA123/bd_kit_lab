@@ -517,6 +517,27 @@ short GPU job into an empty output directory.
    wearing the name. `presets.dropped_params` is a test that every parameter a preset sets still exists; it
    caught `temperature` against the adapter's `temp` on the first run.
 
+10. **Built, 2026-11-20.** A target by its accession (`plain/pdbfetch.py`, `POST /api/target/fetch`).
+    The box that holds a structure path keeps working exactly as it did; next to it there is now an
+    accession field, and `5DJT` or `P01375` fills the box with the path of a file this console just
+    downloaded into the same staging directory a picked file lands in. Nothing downstream changes,
+    which is the point: `core.prepare_files` still scp's that path at submit time.
+
+    Three decisions are worth keeping. The AlphaFold file name is **asked for, never built**: the
+    model version is part of the name, every tutorial shows `-model_v4.cif`, and the file that
+    actually arrived while this was being tested was `v6`. A template would have worked until the
+    day it silently did not. The reply carries the **chain list** with the solvent chains marked,
+    because a fetched entry is almost always a complex (5DJT came back as LOV2 plus Zdk2, 144 and
+    59 residues) and designing against the wrong chain is a run that works perfectly and means
+    nothing. And the route is gated on the **staging directory, not the writer**: the only thing it
+    writes is a file on this computer, so `--read-only` refuses it for the same reason the file
+    picker refuses, and a demo console allows it because trying the interface out is what a demo is.
+
+    It is also the one route in the kit that reaches the internet, so it reaches exactly two named
+    public databases and sends them an accession and a generic client name. No NetID, no path, no
+    file, nothing about what is being designed. The tests inject the opener and never make a
+    request; the live check was done by hand (5DJT, 1TNF, P01375).
+
 ## Open questions
 
 - Nine tools are blocked for everyone but their owner, because their Python interpreter sits under a home

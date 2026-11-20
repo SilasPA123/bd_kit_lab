@@ -578,6 +578,27 @@ class PageTests(unittest.TestCase):
         self.assertIn("function planButtonHTML()", self.PAGE)
         self.assertIn("addStageHTML() + planButtonHTML()", self.PAGE)
 
+    def test_a_tab_whose_data_is_already_loaded_still_draws_itself(self):
+        """The bug this is here for: the New run tab only rendered inside `if (!S.schema)`, so after
+        the Design tab (which loads the same schema) it sat on "Loading the tool catalogue" for ever,
+        with everything it needed already in memory. A lazy FETCH is right; a lazy render is not."""
+        new_tab = self.PAGE.split('if (v === "new") {')[1].split("\n  }")[0]
+        self.assertIn("renderPick(); renderForm(); renderViewer();", new_tab.split("if (!S.health)")[1],
+                      "setView draws the New run tab only when it had to fetch something")
+        design = self.PAGE.split("function loadDesign() {")[1].split("\n}")[0]
+        self.assertIn("renderDesign();", design.split("chain/links")[1],
+                      "loadDesign draws only from its fetch callbacks")
+
+    def test_a_structure_field_can_be_filled_from_an_accession(self):
+        """And only a structure field: a PDB staged into an MSA or a FASTA parameter is a file of the
+        wrong kind in a field that is only ever read as its own."""
+        self.assertIn('sp.role === "structure"', self.PAGE)
+        self.assertIn('"/api/target/fetch"', self.PAGE)
+        self.assertIn("function doFetchTarget(panel, fieldId)", self.PAGE)
+        # Both panels, one implementation.
+        self.assertEqual(self.PAGE.count("fetchClick(e, $("), 2)
+        self.assertIn("solvent_only", self.PAGE, "a water chain must not be offered as the target")
+
     def test_the_three_forms_do_not_share_one_namespace(self):
         """The brief, a chain stage and a tool's parameters are three forms on one page. They
         dispatch on the data attribute, so a shared one would write into the wrong state."""

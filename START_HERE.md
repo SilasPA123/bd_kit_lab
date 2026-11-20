@@ -97,7 +97,10 @@ that tells you why a tool will not run and what to do about it, and a New run fo
 checks it against the cluster and can submit it. The Design tab is the shortcut for a whole funnel: describe the binder
 once (target, chain, range, hotspots, length) and each tool is given that description in its own spelling, add the
 stages that follow and one run does backbones, sequences and folding, each stage waiting for the one before it. The
-presets there start you from a funnel this group already runs, and each one says what it does NOT do. Keep the terminal
+presets there start you from a funnel this group already runs, and each one says what it does NOT do. Anywhere a
+structure is asked for you can type an accession instead of finding the file: `5DJT` downloads that PDB entry,
+`P01375` downloads the AlphaFold model, and the console then tells you which chains it has so you can pick the right
+one. Keep the terminal
 window open while you use it; closing it stops the console. It listens on your own machine only.
 
 If you would rather have a console that cannot submit anything, start it with `--read-only`.

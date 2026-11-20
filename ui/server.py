@@ -34,7 +34,7 @@ from fastapi import FastAPI, Request                                    # noqa: 
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
 from plain import (api, brief as brief_mod, chain as chain_mod, core,  # noqa: E402
-                   demo as demo_mod, metrics, outputs as out_mod, plan as planning,
+                   demo as demo_mod, metrics, outputs as out_mod, pdbfetch, plan as planning,
                    presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
@@ -47,6 +47,11 @@ _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "
            "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502, "write_failed": 502,
            "unknown_path": 400, "nothing_chosen": 400, "too_big": 413, "fetch_failed": 502,
            "empty_file": 400, "no_staging": 403,
+           # plain/pdbfetch.py. "not_found" is 404 and not 502 on purpose: a typed accession that
+           # does not exist is the person's to fix, and an error page that blames the network sends
+           # them to check their wifi instead of their id.
+           "no_id": 400, "bad_id": 400, "not_found": 404, "not_a_structure": 400,
+           "offline": 502, "bad_answer": 502, "empty": 502,
            "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404,
            "chain_broken": 409, "unknown_preset": 404}
 
@@ -515,6 +520,32 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
             raise api.ApiError("too_big", str(exc))
         except ValueError as exc:
             raise api.ApiError("empty_file", str(exc))
+
+    @app.post("/api/target/fetch")
+    async def target_fetch(request: Request):
+        """Download a target by its accession and stage it, so a campaign can start from an id.
+
+        This is the one route that reaches the internet, and it reaches exactly two public
+        databases (see plain/pdbfetch.py). It sends an accession and a generic client name: no
+        NetID, no path, no file, nothing about this machine or what is being designed.
+
+        It is gated on the staging directory, not on the writer, for the same reason the file
+        picker is: the only thing it writes is a file on THIS computer, inside the kit. A
+        --read-only console has no staging directory, so this refuses there too, and a demo
+        console does, because trying the interface out is most of what a demo is for. Nothing
+        here touches the cluster, and the file it leaves behind is the same kind of local path
+        somebody would have typed by hand.
+        """
+        if up_base is None:
+            raise api.ApiError("no_staging", "this console was started without a staging directory",
+                               "restart it without --read-only to fetch a target")
+        body = await request.json()
+        try:
+            return pdbfetch.fetch(str(body.get("id") or ""), up_base)
+        except pdbfetch.FetchError as exc:
+            raise api.ApiError(exc.code, exc.message, exc.hint)
+        except up_mod.TooBig as exc:
+            raise api.ApiError("too_big", str(exc))
 
     @app.get("/api/runs/{run_id}/metrics")
     def run_metrics(run_id: str):

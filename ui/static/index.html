@@ -169,6 +169,10 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .notelist b{font-family:var(--mono);color:var(--ink);font-weight:500}
 .btn.pick{padding:3px 10px;font-size:12px}
 .pickmsg{margin:0}
+.fetchrow{display:inline-flex;gap:4px;align-items:center}
+.fetchrow .acc{width:15ch;padding:3px 6px;font-size:12px}
+.chains{display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:6px}
+.chainchip{padding:1px 6px;font-size:11px}
 .check{display:flex;gap:7px;align-items:center;font-size:13px}
 .advbar{margin-top:12px;border-top:1px solid var(--soft);padding-top:10px}
 .probs{display:grid;gap:6px;margin:0 0 12px;padding:0;list-style:none}
@@ -768,9 +772,17 @@ function fieldHTML(name, sp, val, probs, ns) {
   }
   if (sp.upload) {
     /* The box stays: a cluster path still has to be typeable, and a path typed by hand must keep
-       working exactly as before. The button only fills it in. */
+       working exactly as before. The buttons only fill it in. */
     ctl += '<span class="pickrow">' +
       '<button type="button" class="btn pick" data-pick="' + esc(id) + '">Choose file…</button>' +
+      /* Only a field that holds a STRUCTURE gets the accession box. A FASTA, an MSA cache or a
+         settings file has an accession too, in a sense, and fetching a PDB into one of them would
+         be a file of the wrong kind in a field that is only ever read as its own. */
+      (sp.role === "structure"
+        ? '<span class="fetchrow"><input type="text" class="mono acc" id="' + esc(id) + '-acc" data-acc="' +
+          esc(id) + '" placeholder="5DJT or P01375" spellcheck="false" autocomplete="off">' +
+          '<button type="button" class="btn" data-fetch="' + esc(id) + '">Fetch</button></span>'
+        : "") +
       '<input type="file" data-pickfor="' + esc(id) + '" hidden>' +
       '<span class="hint pickmsg" data-pickmsg="' + esc(id) + '"></span></span>';
   }
@@ -1240,6 +1252,12 @@ function setView(v) {
     // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
     if (!S.schema) call("/api/schema").then(function (s) { S.schema = s; renderPick(); renderForm(); renderViewer(); }).catch(showError);
     if (!S.health) loadHealth().then(renderPick).catch(showError);
+    // The FETCHES are conditional; the render is not, and that distinction is the whole bug this
+    // line fixes. The Design tab asks for the same schema, so after visiting it both conditions
+    // above were false, nothing drew the picker, and this tab sat on "Loading the tool catalogue"
+    // with every byte it needed already in memory. Rendering twice costs nothing; rendering zero
+    // times looks exactly like a server that never answered.
+    renderPick(); renderForm(); renderViewer();
   }
 }
 
@@ -1262,6 +1280,7 @@ function loadDesign() {
   }).catch(showError);
   if (!S.d.presets) call("/api/presets").then(function (j) { S.d.presets = j.presets; renderDesign(); }).catch(showError);
   if (!S.d.links) call("/api/chain/links").then(function (j) { S.d.links = j; renderDesign(); }).catch(showError);
+  renderDesign();          /* same reason as the New run tab: cached data still has to be drawn */
 }
 function voidChain() {
   /* Any edit discards the plan and every token in it, for the same reason as the New run tab: a plan
@@ -1571,14 +1590,74 @@ function onFormChange(e) {
 $("nform").addEventListener("input", onFormChange);
 $("nform").addEventListener("change", onFormChange);
 
+/* Fetching a target by its accession. One implementation for both panels: the field id travels
+   in data-fetch, exactly as it does for the file picker, and the result is written into the field
+   by dispatching an input event rather than by touching S, so the plan is voided, the value is
+   recorded and the viewer is re-read by the handler that already does all three.
+
+   What comes back is also the chain list, and that is the part worth the extra code: a fetched
+   entry is usually a complex, the first chain is often a nanobody or a solvent chain, and picking
+   the wrong one produces a run that works perfectly against the wrong molecule. */
+function chainChipsHTML(panel, j) {
+  var usable = (j.chains || []).filter(function (c) { return !c.solvent_only; });
+  if (!usable.length) return "";
+  var target = panel.querySelector('[data-b="target_chain"], [data-p="chain"], [data-p="target_chain"]');
+  return '<span class="chains">' + usable.map(function (c) {
+    var t = c.id + ", " + c.polymer + " aa";
+    return target ? '<button type="button" class="btn chainchip" data-setchain="' + esc(c.id) + '">' + esc(t) + '</button>'
+                  : '<span class="chip s-off">' + esc(t) + '</span>';
+  }).join("") + '</span>';
+}
+function doFetchTarget(panel, fieldId) {
+  var box = panel.querySelector('[data-acc="' + fieldId + '"]');
+  var msg = panel.querySelector('[data-pickmsg="' + fieldId + '"]');
+  var q = box ? box.value.trim() : "";
+  if (!q) { if (box) box.focus(); return; }
+  if (msg) msg.textContent = "fetching " + q + "…";
+  call("/api/target/fetch", {method: "POST", body: {id: q}}).then(function (j) {
+    var field = $(fieldId);
+    if (!field) return;
+    field.value = j.path;
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    if (box) box.value = "";
+    if (!msg) return;
+    var where = j.source === "pdb" ? "the PDB" : "AlphaFold";
+    msg.innerHTML = esc(j.id + " from " + where + ", " + bytesText(j.bytes) + ", staged in uploads/") +
+      (j.title ? '<span class="dim"> ' + esc(j.title) + '</span>' : "") + chainChipsHTML(panel, j);
+  }).catch(function (err) {
+    if (msg) msg.textContent = (err && err.message ? err.message : "could not fetch that") +
+      (err && err.hint ? " (" + err.hint + ")" : "");
+  });
+}
+function fetchClick(e, panel) {
+  var b = e.target.closest && e.target.closest("[data-fetch]");
+  if (b) { doFetchTarget(panel, b.dataset.fetch); return true; }
+  var chip = e.target.closest && e.target.closest("[data-setchain]");
+  if (chip) {
+    var target = panel.querySelector('[data-b="target_chain"], [data-p="chain"], [data-p="target_chain"]');
+    if (target) { target.value = chip.dataset.setchain; target.dispatchEvent(new Event("input", {bubbles: true})); }
+    return true;
+  }
+  return false;
+}
+/* Enter in the accession box fetches, because that is what every search box does and because the
+   box is inside no form, so Enter would otherwise do nothing at all. */
+function accKey(e, panel) {
+  if (e.key !== "Enter" || !e.target.dataset || !e.target.dataset.acc) return;
+  e.preventDefault();
+  doFetchTarget(panel, e.target.dataset.acc);
+}
+
 /* The file picker. Two listeners on the same element as onFormChange, which ignores these nodes
    because they carry no data-p/-r/-s. */
 $("nform").addEventListener("click", function (e) {
+  if (fetchClick(e, $("nform"))) return;
   var b = e.target.closest && e.target.closest("[data-pick]");
   if (!b) return;
   var inp = $("nform").querySelector('[data-pickfor="' + b.dataset.pick + '"]');   /* a field id */
   if (inp) inp.click();
 });
+$("nform").addEventListener("keydown", function (e) { accKey(e, $("nform")); });
 $("nform").addEventListener("change", function (e) {
   var inp = e.target;
   if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
@@ -1715,11 +1794,13 @@ $("view-design").addEventListener("click", function (e) {
 /* The brief's own file picker. Same route and same staging directory as the New run form; the field
    id travels in data-pickfor, so one handler per panel is all it takes. */
 $("view-design").addEventListener("click", function (e) {
+  if (fetchClick(e, $("view-design"))) return;
   var b = e.target.closest && e.target.closest("[data-pick]");
   if (!b) return;
   var inp = $("view-design").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
   if (inp) inp.click();
 });
+$("view-design").addEventListener("keydown", function (e) { accKey(e, $("view-design")); });
 $("view-design").addEventListener("change", function (e) {
   var inp = e.target;
   if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;

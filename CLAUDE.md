@@ -79,6 +79,13 @@ the login node.
                          renumbered from 1, roles decided by SIZE and refused when ambiguous) and
                          `make_af3_inputs.py` (ProteinMPNN FASTA to AF3 JSON, the target read from the backbone each
                          sequence was designed on, so a sequence can never be paired with the wrong target)
+- `plain/pdbfetch.py`    a target by its accession instead of by hand: `5DJT` from the PDB, `P01375` from AlphaFold.
+                         It writes into the SAME staging directory the file picker uses, so nothing downstream
+                         changes, and it answers with the chain list because a fetched entry is usually a complex
+                         and the wrong chain runs perfectly against the wrong molecule. The AlphaFold file name is
+                         read from that database's API, never built from a template: the model version is part of
+                         the name and it moves (v6 today, not the v4 every tutorial shows). The only route in the
+                         kit that reaches the internet, and it sends an accession and a generic client name
 - `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
 - `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1, one person per machine). Reading: runs,
                          queue, logs, the tool catalogue, a generated parameter form per tool, `/api/preview` (renders
@@ -86,7 +93,10 @@ the login node.
                          the preconditions), `/api/structure` (the target in 3D, click a residue to pick a hotspot),
                          `/api/runs/{id}/outputs` and `/metrics`. The Design tab adds `/api/brief`,
                          `/api/brief/apply`, `/api/presets`, `/api/presets/expand`, `/api/chain/links` and
-                         `/api/chain/plan`, all read-only. Writing, and only through a `Writer`: `POST /api/runs`
+                         `/api/chain/plan`, all read-only. `POST /api/target/fetch` downloads a target by its
+                         accession; like the file picker it is gated on the staging directory rather than on the
+                         writer, because the only thing it writes is a file on THIS machine. Writing, and only
+                         through a `Writer`: `POST /api/runs`
                          (send a plan by its token), `POST /api/chain` (send a planned chain, in order, each stage
                          waiting for the one before it), `/fetch` (download, which writes only on THIS machine) and
                          `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
@@ -96,7 +106,8 @@ the login node.
                          `cluster_profile.json`, so a fresh clone can open it). No writer is created, so submitting
                          and cancelling are impossible rather than merely refused. Real: the schema, validation,
                          `/api/preview` (the actual renderer), the plan, the structure viewer for a local file, the
-                         file picker, the metrics parsers. Fixture: jobs, states, logs, queue, node capacity, output
+                         file picker, fetching a target by accession (a real download: the PDB and AlphaFold are
+                         not the cluster), the metrics parsers. Fixture: jobs, states, logs, queue, node capacity, output
                          listings and downloaded CONTENT. Each of those says so in its own text, `/api/me` reports
                          `demo`, and the page shows a banner with no way to dismiss it. Demo staging and downloads
                          go to `uploads/demo/` and `outputs/demo/`, never among the real ones
