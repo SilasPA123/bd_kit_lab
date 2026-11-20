@@ -303,6 +303,55 @@ class HotspotNumbering(unittest.TestCase):
                 "--hotspots", "A403", "--target-span", "403")
 
 
+class PlddtScale(unittest.TestCase):
+    """One metric, two units, nothing in the file to tell them apart.
+
+    AF3 writes per-residue pLDDT as 69.71, 91.96, 97.29 and this kit's ESMFold2 driver writes
+    0.5655, 0.5709, 0.6327. Both tag it `_ma_qa_metric.type pLDDT`. So `--min-plddt 70` kept the
+    good ones after AF3 and would have kept NOTHING after ESMFold2, with no error and a confident
+    short list, and the `plain_funnel` preset gates on pLDDT immediately after its ESMFold2 screen,
+    so the funnel would have ended there every time. Found by reading the two real files side by
+    side on 2026-11-20, after a live chain whose last stage was deliberately report-only.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.inp = self.d / "in"
+        self.out = self.d / "out"
+
+    def test_the_same_structure_in_either_unit_gets_the_same_number_and_the_same_verdict(self):
+        cif(self.inp / "esm_model.cif", iptm=0.29, plddt_by_chain=(("B", 0.72),))
+        cif(self.inp / "af3_model.cif", iptm=0.85, plddt_by_chain=(("B", 72.0),))
+        rc, out, _ = run_text(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--designed-chains", "B", "--min-plddt", "70")
+        self.assertEqual(rc, 0)
+        rows = {r["file"]: r for r in tsv(self.out)}
+        self.assertEqual(rows["esm_model.cif"]["plddt"], rows["af3_model.cif"]["plddt"],
+                         "0.72 and 72.0 are the same confidence written two ways")
+        self.assertEqual(rows["esm_model.cif"]["keep"], "True", "and both clear a floor of 70")
+        self.assertEqual(rows["af3_model.cif"]["keep"], "True")
+        self.assertIn("pLDDT scale:", out, "and the conversion is said out loud, not assumed")
+
+    def test_the_conversion_is_not_a_free_pass(self):
+        """The risk of rescaling is that it turns a gate into a formality. 0.58 is 58, which is
+        under 70, and it has to still fail."""
+        cif(self.inp / "weak_model.cif", iptm=0.29, plddt_by_chain=(("B", 0.58),))
+        rc = run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--designed-chains", "B", "--min-plddt", "70")
+        self.assertEqual(rc, 1, "nothing passes")
+        row = {r["file"]: r for r in tsv(self.out)}["weak_model.cif"]
+        self.assertEqual(row["plddt"], "58.0000")
+        self.assertIn("under 70", row["why"])
+
+    def test_a_structure_already_on_af3s_scale_is_left_exactly_alone(self):
+        cif(self.inp / "af3_model.cif", iptm=0.85, plddt_by_chain=(("B", 91.96),))
+        rc, out, _ = run_text(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--designed-chains", "B")
+        self.assertEqual(rc, 0)
+        self.assertEqual({r["file"]: r for r in tsv(self.out)}["af3_model.cif"]["plddt"], "91.9600")
+        self.assertNotIn("pLDDT scale:", out, "there was nothing to convert, so nothing is claimed")
+
+
 class Sequences(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

@@ -44,6 +44,10 @@ SUMMARY_SUFFIXES = ("_summary_confidences.json", "_summary_conf.json")
 #: nothing is how a funnel ends up with no funnel.
 FIELDS = ("iptm", "ptm", "plddt", "ranking_score", "has_clash")
 
+#: Not a metric: it says the pLDDT in this file was on the 0 to 1 scale and was multiplied by 100.
+#: See the comment where it is set. Readers show it; nothing gates on it.
+SCALE_FLAG = "plddt_rescaled"
+
 
 def stem(path):
     """`x_model.cif` -> `x`, which is the prefix its sidecar files share."""
@@ -122,7 +126,23 @@ def cif_metrics(path, designed_chains=("B",)):
             if v is not None:
                 vals.append(v)
         if vals:
-            out["plddt"] = sum(vals) / len(vals)
+            mean = sum(vals) / len(vals)
+            # ONE SCALE, and it is AF3's. Both predictors write `_ma_qa_metric.type pLDDT` and then
+            # disagree about the units: AF3 writes 69.71, 91.96, 97.29 and this kit's ESMFold2
+            # driver writes 0.5655, 0.5709, 0.6327. Nothing in the file says which, so `--min-plddt
+            # 70` meant "keep the good ones" after AF3 and "keep nothing" after ESMFold2, with no
+            # error and a confident short list. Checked on real files from both, 2026-11-20.
+            #
+            # pLDDT is a percentage by convention (AF3, the AFDB, and the thresholds this lab
+            # already uses), so the fractional form is the one converted. The test is every value
+            # being at most 1.0: a real 0-100 structure where no residue exceeds 1.0 would mean no
+            # atom was placed at all, which is not a thing a predictor emits. The decision is
+            # recorded rather than made quietly, because a scale guessed in silence is how this got
+            # here in the first place.
+            if max(vals) <= 1.0:
+                mean *= 100.0
+                out["plddt_rescaled"] = True
+            out["plddt"] = mean
             out["source"].append("cif")
 
     # 4. the sidecar fills what the CIF did not carry.

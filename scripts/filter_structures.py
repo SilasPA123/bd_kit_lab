@@ -118,6 +118,11 @@ def main():
     if a.no_clash:
         print("  clashes:      rejected")
     print("  not computed: ipSAE, pDockQ, Ramachandran outliers (see this script's docstring)")
+    rescaled = [r["file"] for r in rows if r.get("plddt_rescaled")]
+    if rescaled:
+        print("  pLDDT scale:  %d of %d files carried pLDDT on the 0 to 1 scale (this kit's "
+              "ESMFold2 driver does) and were multiplied by 100, so a threshold like 70 means the "
+              "same thing whichever predictor ran" % (len(rescaled), len(rows)))
 
     apply_gates(rows, gates, a.no_clash)
     kept = [r for r in rows if r["keep"]]

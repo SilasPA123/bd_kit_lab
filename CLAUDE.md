@@ -106,7 +106,17 @@ the login node.
                          fills from the brief's `target_range`: the hotspots are mapped onto the structure BY
                          POSITION, checked against the chain's own length, so no per-generator knowledge is needed
                          and a generator that keeps its numbering is left alone. When nothing maps, the stage
-                         refuses to judge and names both numberings instead of failing every design
+                         refuses to judge and names both numberings instead of failing every design.
+                         A fifth, from the same chain: pLDDT has TWO UNITS in this kit and the CIF does
+                         not say which. AF3 writes 69.71, 91.96, 97.29 and the ESMFold2 driver writes
+                         0.5655, 0.5709, 0.6327, both tagged `_ma_qa_metric.type pLDDT`, so the
+                         `plain_funnel` preset's `min_plddt 70` right after its ESMFold2 screen would
+                         have rejected every design and reported nothing wrong. `scripts/_metrics.py`
+                         now converts the fractional form to AF3's scale (every value at most 1.0 is
+                         the test, which no real 0-100 structure satisfies) and `filter_structures`
+                         prints that it did. Also measured there: ESMFold2 DOES write a complex ipTM,
+                         0.20 to 0.47 on four backbones that passed the hotspot gate, which is why
+                         that preset gates on pLDDT and not on ipTM
 - `scripts/`             code that runs ON the cluster (copied there by `launch.py push`), including the two
                          conversions a chain needs: `rfd3_to_pdb.py` (mmCIF to PDB, target chain A, binder chain B
                          renumbered from 1, roles decided by SIZE and refused when ambiguous) and

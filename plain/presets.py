@@ -89,14 +89,21 @@ PRESETS = [
                      "composition limit."},
             {"tool": "esmfold2",
              "params": {"designed_chains": "B"},
-             "note": "Single-sequence fold of the complex: no MSA, so it is fast. A screen only."},
+             "note": "Single-sequence fold of the complex: no MSA, so it is fast. A screen only. It "
+                     "writes pLDDT on the 0 to 1 scale where AF3 writes 0 to 100, both tagged the "
+                     "same way in the CIF, so `scripts/_metrics.py` converts the fractional form "
+                     "and says so. Without that the `min_plddt 70` below rejected every design and "
+                     "reported nothing wrong."},
             {"tool": "filter_structures",
              "params": {"min_plddt": "70", "top_n": "25", "rank_by": "plddt",
                         "designed_chains": "B"},
-             "note": "Gates on binder pLDDT and NOT on ipTM, on purpose. Whether ESMFold2 writes a "
-                     "complex ipTM into its CIF has not been verified in this kit, and a gate on an "
-                     "absent number drops every row (with the reason printed, but the funnel would "
-                     "still be empty). pLDDT it certainly writes. top_n is what caps the AF3 bill."},
+             "note": "Gates on binder pLDDT and NOT on ipTM, on purpose, and the reason is now "
+                     "measured rather than assumed. ESMFold2 does write a complex ipTM (it was an "
+                     "open question here until a live chain on 2026-11-20 showed 0.20, 0.28, 0.29 "
+                     "and 0.47 for four backbones that had all passed the hotspot gate). Single "
+                     "sequence and no MSA makes it pessimistic about a de novo interface, so a 0.7 "
+                     "floor here is a sieve with no holes. Binder pLDDT on the same four was 57.9 "
+                     "to 71.8, which separates them. top_n is what caps the AF3 bill."},
             {"tool": "af3",
              "params": {"num_samples": "5"},
              "note": "The confirmation, on the survivors only, which is the whole point of the two "
