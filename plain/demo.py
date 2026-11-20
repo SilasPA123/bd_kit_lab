@@ -114,6 +114,15 @@ _BLOCKING = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE")
 #: would be a small lie about whose cluster account this is.
 DEMO_USER = "demo_user"
 
+#: And the same for the owner of a path the demo pretends is closed. The advice sentence it lands in
+#: reads "ask <owner>, who owns <path>, to let your account in (`chmod 711`)", the path in it is real,
+#: and somebody read that as a real errand and went looking for the account. A fabricated name has to
+#: say it is fabricated inside the one sentence it appears in, because that sentence travels alone.
+#: It has to stay username-shaped: `api.health` sanitises the owner it parses down to a username
+#: charset (an owner name is about to be shown as "ask this person"), so a parenthetical is stripped
+#: and "demo_owner (not a real account)" would arrive as "demo_ownernotarealaccount".
+DEMO_OWNER = "demo_owner_not_a_real_account"
+
 
 def profile(path=None, cluster=None, lab=None):
     """The profile a demo runs on, so a fresh clone can open the console before any setup.
@@ -192,7 +201,7 @@ class DemoTransport(object):
                     break
             lines.append("%s|%s" % (verdict, path))
             if verdict in _BLOCKING:
-                lines.append("WHO|%s|%s|demo_owner" % (path, posixpath.dirname(path)))
+                lines.append("WHO|%s|%s|%s" % (path, posixpath.dirname(path), DEMO_OWNER))
         return "\n".join(lines) + "\n"
 
     def _sacct(self):

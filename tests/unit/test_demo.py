@@ -64,6 +64,23 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("ok", got)
         self.assertTrue(got - {"ok"}, "some tool must be missing or blocked: %r" % (got,))
 
+    def test_the_made_up_owner_of_a_blocked_path_says_it_is_made_up(self):
+        """The demo fakes one blocked tool so the page can show its advice. That advice reads "ask
+        <owner>, who owns <path>, to let your account in (`chmod 711`)", and the path in it is a real
+        one out of the profile, so the sentence travels out of the demo looking like an errand. It
+        happened: someone read it and went looking for the account. The name has to carry the caveat."""
+        h = api.health(PROF, self.t)
+        blocked = [t for t in h["tools"].values() if t["status"] == "blocked"]
+        self.assertTrue(blocked, "the demo must still fake one blocked tool")
+        for t in blocked:
+            action = (t.get("advice") or {}).get("action", "")
+            if "ask " not in action:
+                continue                                  # a self-fix branch has no owner to name
+            self.assertIn(demo.DEMO_OWNER, action)
+            self.assertIn("not_a_real_account", action,
+                          "api.health sanitises the owner to a username charset, so the caveat has "
+                          "to survive that: no spaces, no parentheses")
+
     def test_a_pending_job_has_no_log_rather_than_an_empty_one(self):
         """"found: false" and "found: true with empty text" look the same on screen and are not."""
         pending = [r for r in self.t.runs.values() if r["state"] == "PENDING"][0]
