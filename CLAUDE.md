@@ -221,10 +221,34 @@ Things that bite (details in the registry notes):
 - `boltz` does not take the AF3 JSON that `make-inputs` produces; it has its own YAML/FASTA input.
 - `mosaic` and `colabdesign` are libraries: the adapter runs a Python script that you write, with `$OUT` exported.
 - `bindcraft`/`bindcraft2` change into the owner's install directory; give absolute paths in settings files.
-- `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast.
+- `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast. For a COMPLEX it does write ipTM,
+  but low: 0.20 to 0.47 on four backbones that had passed the hotspot gate, because it folds from one sequence with no MSA.
+  Screen on binder pLDDT and leave ipTM to AF3.
+- **pLDDT has two units here and the CIF does not say which.** AF3 writes 69.71, 91.96, 97.29; `fold_esmfold2.py` writes
+  0.5655, 0.5709, 0.6327; both tag it `_ma_qa_metric.type pLDDT`. `scripts/_metrics.py` converts the fractional form to
+  AF3's scale and prints that it did, so `min_plddt 70` means one thing. Anything that reads these CIFs WITHOUT going
+  through `_metrics.py` is still exposed, which includes pipeline_opt_v2 and pipeline_bdark.
 - High alanine content in ProteinMPNN output was a known failure mode in the lab's earlier work: look at the Ala fraction.
 - AF3 and AlphaFast need `no_msa=true` only when the input JSONs already carry MSA fields (see `make-inputs --empty-msa-all`).
   AF3 is not an experiment, and a single confidence number (ipTM) must not be the only selection criterion.
+
+## First live chain (2026-11-20): what a real run found that 480 tests did not
+A six-stage chain (rfd3 -> filter_backbones -> mpnn -> filter_seqs -> esmfold2 -> filter_structures) against LOV2,
+hotspots A522/A529/A536. It took three attempts and each failure was a real defect, all now fixed and pinned:
+
+1. **Hotspot numbering frame.** The gate measured on RFD3's output, which renumbers the target chain from 1, against
+   hotspots written in the target file's 403-546. It dropped a backbone that was contacting two hotspots at 5.27 and
+   5.85 A, and said "contacts 0 of the 0 hotspots". `target_span` now maps them by position.
+2. **Sample size, not threshold.** One backbone per run is a coin flip: the first two runs came out 5.3 A (pass) and
+   7.2 A (miss) on the same hotspot. At 8 backbones, 4 passed, and every one of the 8 put A522 between 5.3 and 7.3 A,
+   so a 6.0 A cutoff sits in the middle of that distribution. Expect roughly half, and do not read a single miss as a
+   verdict on the funnel.
+3. **pLDDT units** (see "Things that bite"), which only surfaced because the last stage was deliberately report-only.
+   Re-run with the real gate: 1 of 4 kept at `min_plddt 70`, the rest at 57.9, 60.5 and 64.4.
+
+Worth knowing from the same run: `filter_seqs` picked the lowest `global_score` per backbone correctly, and on RFD_3
+that was the sequence with 34.9 percent alanine over one with 17.5 percent. The alanine problem is visible in the
+report's own columns, which is the argument for keeping them side by side.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
