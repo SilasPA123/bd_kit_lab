@@ -137,11 +137,26 @@ def main():
     ap.add_argument("--pdb-dir", help="backbones the sequences were designed on; the target is read from these")
     ap.add_argument("--target-chain", default="A")
     ap.add_argument("--target-fasta", help="one sequence, used instead of reading it from the backbone")
+    ap.add_argument("--target-pdb", help="ONE structure whose target chain every design is folded "
+                                         "against, instead of the per-design backbone. This is how a "
+                                         "dual-target chain folds the same sequences against a SECOND "
+                                         "target, which has no backbone of its own in this run.")
     ap.add_argument("--seeds", default="1")
     ap.add_argument("--empty-msa-all", action="store_true")
     ap.add_argument("--pattern", default="*.fa,*.fasta")
     a = ap.parse_args()
     target_seq = None
+    if a.target_pdb and a.target_fasta:
+        sys.exit("give --target-pdb or --target-fasta, not both: they are two ways to name the same "
+                 "one target sequence and there is no rule for which should win")
+    if a.target_pdb:
+        target_seq, gaps = pdb_chain_sequence(a.target_pdb, a.target_chain)
+        if not target_seq:
+            sys.exit("%s has no chain %s, so there is no target sequence to fold against"
+                     % (a.target_pdb, a.target_chain))
+        if gaps:
+            print("  note: %s chain %s has %d gap(s) in its numbering; the sequence read here skips "
+                  "the missing residues" % (a.target_pdb, a.target_chain, gaps))
     if a.target_fasta:
         recs = read_fasta(a.target_fasta)
         if len(recs) != 1:

@@ -303,17 +303,41 @@ SCHEMA = {
         inputs=P("dir", "Directory of AF3 JSON inputs, laid out as <dir>/<name>/<name>_seqN.json. "
                         "`launch.py make-inputs` writes this from a ProteinMPNN FASTA.",
                  required=True, upload=True),
+        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
+                            "of the backbone the sequences were designed on. It is how a dual-target "
+                            "chain folds one sequence set against a second target, which has no "
+                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
+                            "input builder runs inside the job, before anything would be uploaded.",
+                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
+                       tier="advanced", conditional=True),
         num_samples=P("int", "Diffusion samples per seed.", default=5, min=1, max=50),
         no_msa=P("bool", "Skip the data pipeline. Only correct when the JSON already carries its MSA, "
                          "for example from the target MSA cache.", default="false"),
     ),
     "alphafast": dict(
         inputs=P("dir", "Same layout as af3.", required=True, upload=True),
+        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
+                            "of the backbone the sequences were designed on. It is how a dual-target "
+                            "chain folds one sequence set against a second target, which has no "
+                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
+                            "input builder runs inside the job, before anything would be uploaded.",
+                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
+                       tier="advanced", conditional=True),
         num_samples=P("int", "Diffusion samples per seed.", default=5, min=1, max=50),
         no_msa=P("bool", "Skip the MSA stage and fold from the JSON as given.", default="false"),
     ),
     "esmfold2": dict(
         inputs=P("dir", "Same AF3-format JSON layout as af3.", required=True, upload=True),
+        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
+                            "of the backbone the sequences were designed on. It is how a dual-target "
+                            "chain folds one sequence set against a second target, which has no "
+                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
+                            "input builder runs inside the job, before anything would be uploaded.",
+                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
+                       tier="advanced", conditional=True),
         designed_chains=P("str", "Chains treated as designed, comma-separated.", default="A"),
         num_loops=P("int", "Refinement loops.", default=3, min=1),
         num_sampling_steps=P("int", "Sampling steps.", default=50, min=1),

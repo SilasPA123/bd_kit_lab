@@ -147,13 +147,16 @@ class ChainRouteTests(Base):
 
 
 class PresetRouteTests(Base):
-    def test_the_catalogue_lists_the_gaps_and_the_unavailable_one(self):
+    def test_the_catalogue_lists_the_filters_and_the_gaps(self):
         j = self.c.get("/api/presets", headers=self.h).json()["presets"]
         by = {p["name"]: p for p in j}
-        self.assertEqual(by["plain_funnel"]["tools"], ["rfd3", "mpnn", "esmfold2"])
+        self.assertEqual(by["plain_funnel"]["tools"],
+                         ["rfd3", "filter_backbones", "mpnn", "filter_seqs", "esmfold2",
+                          "filter_structures", "af3"])
         self.assertTrue(by["opt_v2"]["missing"])
-        self.assertFalse(by["bdark"]["available"])
-        self.assertIn("single target", by["bdark"]["reason"])
+        self.assertEqual(by["bdark_validate"]["tools"][-1], "combine_targets")
+        self.assertTrue(by["bdark_validate"]["needs"],
+                        "the dual-target preset names the fields only the person can fill")
 
     def test_a_preset_expands_into_stages_that_plan_cleanly(self):
         e = self.post("/api/presets/expand", {"preset": "plain_funnel", "brief": BRIEF}).json()
@@ -164,12 +167,23 @@ class PresetRouteTests(Base):
         self.assertEqual(fails, [])
         self.assertTrue(j["ok"])
 
-    def test_the_unavailable_preset_refuses_rather_than_approximating(self):
-        e = self.post("/api/presets/expand", {"preset": "bdark", "brief": BRIEF}).json()
+    def test_a_preset_with_a_filter_still_plans_one_script_per_step(self):
+        """The filters are their own jobs, which is what lets a threshold be changed and re-run
+        without re-running generation. If a filter ever stopped being a stage of its own, this plan
+        would get shorter and nothing else would say so."""
+        e = self.post("/api/presets/expand", {"preset": "opt_v2", "brief": BRIEF}).json()
+        j = self.post("/api/chain/plan", {"stages": e["stages"]}).json()
+        self.assertEqual([s["tool"] for s in j["stages"]],
+                         ["rfd3", "filter_backbones", "mpnn", "filter_seqs", "alphafast",
+                          "filter_structures"])
+        for s in j["stages"]:
+            self.assertTrue(s["script"].strip(), "%s planned no script" % s["tool"])
+
+    def test_an_unknown_preset_is_refused_by_the_route(self):
+        e = self.post("/api/presets/expand", {"preset": "nope", "brief": BRIEF}).json()
         self.assertFalse(e["ok"])
         self.assertEqual(e["stages"], [])
-        self.assertEqual(e["problems"][0]["code"], "preset_unavailable")
-        self.assertTrue(e["preset"]["missing"])
+        self.assertEqual(e["problems"][0]["code"], "unknown_preset")
 
 
 if __name__ == "__main__":

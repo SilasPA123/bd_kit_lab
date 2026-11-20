@@ -129,11 +129,19 @@ def _af3_inputs_prelude(prev, prev_dir, run_dir, prof, ctx):
     dest = run_dir + "/inputs/af3_in"
     mpnn_stage = _upstream(ctx, ("mpnn",)) or prev
     params = mpnn_stage.get("params") or {}
+    own = (ctx["stages"][ctx["index"]].get("params") or {})
     pdb_dir = params.get("pdb", "")
     design = params.get("chains", "B").replace(" ", "")
     cmd = ('"$PLAIN_PY" %s/make_af3_inputs.py --fasta-dir %s --out-dir %s --design-chains %s'
            % (SCRIPTS, q(prev_dir + "/out/seqs"), q(dest), q(design)))
-    if pdb_dir:
+    if own.get("target_pdb"):
+        # A SECOND target: the same sequences folded against a structure that has no backbone in
+        # this run. This is the dual-target case, and it is explicit for a reason: without it the
+        # second predictor would be handed the first target's backbones and would quietly answer
+        # the first question twice.
+        cmd += " --target-pdb %s --target-chain %s" % (q(str(own["target_pdb"])),
+                                                       q(str(own.get("target_chain", "A"))))
+    elif pdb_dir:
         # The target sequence comes from the backbone each sequence was designed on, so a FASTA can
         # never be paired with the wrong target. Without a backbone directory there is no target at
         # all, and the predictor would fold the binder alone: that is why the flag is conditional.
@@ -147,6 +155,13 @@ def _af3_inputs_prelude(prev, prev_dir, run_dir, prof, ctx):
 def _af3_in(prev, prev_dir, run_dir, ctx):
     return run_dir + "/inputs/af3_in"
 
+
+#: Parameters that a stage takes but its ADAPTER never reads, because the CHAIN reads them: they
+#: change the input-building prelude rather than the tool's own command line. There is exactly one
+#: pair of them, and naming it here is the price of that: a schema entry no adapter reads is
+#: otherwise indistinguishable from a field that silently does nothing, which is what
+#: `tests/unit/test_schema.py` is there to catch.
+CHAIN_PARAMS = {t: ("target_pdb", "target_chain") for t in ("af3", "alphafast", "esmfold2")}
 
 _PREDICTORS = ("af3", "alphafast", "esmfold2")
 _GENERATORS = ("rfd1", "rfd3", "rfd4")
@@ -310,6 +325,8 @@ def why_not(prev_tool, tool):
 
 def _after_list(st):
     """A stage's parents as a list, whatever shape `after` was given in."""
+    if st.get("root"):
+        return []
     a = st.get("after")
     if a is None:
         return []
@@ -348,6 +365,16 @@ def normalise(stages):
                                  "message": "stage 1 cannot be %s: it reads other stages, so it "
                                             "needs at least two of them before it" % tool,
                                  "severity": "error"})
+            out.append(s)
+            continue
+        if s.get("root"):
+            # A ROOT stage takes its input from a directory that already exists on the cluster
+            # instead of from an earlier stage. Two things need it: a dual-target chain, whose
+            # second predictor folds the same sequences against a target with no backbone in this
+            # run, and restarting half way down a funnel from the outputs of one that already ran.
+            # It is opt-in per stage, because a stage that silently stopped being chained would run
+            # on whatever its parameters happened to say.
+            s["after"] = None
             out.append(s)
             continue
         parents = _after_list(s) or [i - 1]
@@ -432,8 +459,16 @@ def wire(stages, run_dirs, prof):
             value = link.source(prev, prev_dir, run_dir, ctx)
             defaults = link.defaults(prev) if callable(link.defaults) else link.defaults
             for k, v in (defaults or {}).items():
-                if v not in (None, ""):
-                    s["params"].setdefault(k, v)
+                if v in (None, ""):
+                    continue
+                s["params"].setdefault(k, v)
+                if isinstance(v, str) and v.startswith(prev_dir + "/"):
+                    # A default can be a path, and one of them is: the confidence gate takes the
+                    # previous predictor's own input directory as `inputs_dir`, and that stage
+                    # builds it when it runs. Anything under an earlier stage's run directory is by
+                    # definition produced by this chain, so it has to be marked pending here too,
+                    # or a correct chain plans as broken over a path that is SUPPOSED not to exist.
+                    entry["pending"][v] = "stage %d creates it when it starts" % (a + 1)
             values.append((stage_label(stages, a), value, a, link))
             notes.append(link.note)
             pushes = pushes or link.needs_push

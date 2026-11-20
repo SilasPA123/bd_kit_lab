@@ -241,7 +241,11 @@ REGISTRY = {
         summary="AlphaFold 3 (container, jackhmmer MSA or embedded MSA).",
         best_for=["complex_validation", "monomer"],
         params=dict(inputs="dir of AF3 JSONs or one JSON (required)", num_samples="default 5",
-                    no_msa="true = JSONs already carry MSA fields (--norun_data_pipeline)"),
+                    no_msa="true = JSONs already carry MSA fields (--norun_data_pipeline)",
+                    target_pdb="dual-target chains only: fold every design against the target chain of "
+                               "THIS structure (absolute cluster path) instead of the backbone the "
+                               "sequences were designed on. Read by the chain, not by this tool",
+                    target_chain="which chain of target_pdb is the target, default A"),
         outputs="<name>/<name>_model.cif + summary_confidences.json",
     ),
     "alphafast": dict(
@@ -249,7 +253,11 @@ REGISTRY = {
         summary="AlphaFast: AF3 weights, MMseqs2 MSA, ~2.5x faster.",
         best_for=["complex_validation", "monomer", "screening"],
         params=dict(inputs="dir of AF3 JSONs (required)", num_samples="default 5",
-                    no_msa="true = JSONs already carry MSA fields, skip MMseqs2 phase"),
+                    no_msa="true = JSONs already carry MSA fields, skip MMseqs2 phase",
+                    target_pdb="dual-target chains only: fold every design against the target chain of "
+                               "THIS structure (absolute cluster path) instead of the backbone the "
+                               "sequences were designed on. Read by the chain, not by this tool",
+                    target_chain="which chain of target_pdb is the target, default A"),
         outputs="<name>/<name>_model.cif + summary_confidences.json",
     ),
     "esmfold2": dict(
@@ -261,7 +269,11 @@ REGISTRY = {
                     designed_chains="chains treated as designed, default A",
                     revision="IGNORED by the current script: the shared esmfold2_module lock file owns the pin",
                     esmc_path="IGNORED by the current script, same reason as revision; kept for old callers",
-                    allow_download="true lets the job reach Hugging Face and rewrite refs/main in the shared cache"),
+                    allow_download="true lets the job reach Hugging Face and rewrite refs/main in the shared cache",
+                    target_pdb="dual-target chains only: fold every design against the target chain of "
+                               "THIS structure (absolute cluster path) instead of the backbone the "
+                               "sequences were designed on. Read by the chain, not by this tool",
+                    target_chain="which chain of target_pdb is the target, default A"),
         outputs="CIFs with injected metrics",
         notes="Needs the Biohub forks of esm/transformers in its own venv; never swap in fair-esm.",
     ),

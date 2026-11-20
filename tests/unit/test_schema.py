@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from plain import schema                                                  # noqa: E402
+from plain import chain, schema                                                  # noqa: E402
 from plain.adapters import ADAPTERS                                       # noqa: E402
 from plain.registry import REGISTRY                                       # noqa: E402
 
@@ -159,12 +159,25 @@ class SchemaAgreement(unittest.TestCase):
         bad = []
         for tool in sorted(ADAPTERS):
             described = set(schema.SCHEMA[tool])
-            read = READS[tool] - UNREACHABLE.get(tool, set())
+            # A few parameters are read by plain/chain.py instead of by the adapter: they change the
+            # input-building prelude, not the tool's command line. They are named in CHAIN_PARAMS,
+            # which is the whole point: an undeclared field that no code reads looks identical to a
+            # field that silently does nothing.
+            read = (READS[tool] | set(chain.CHAIN_PARAMS.get(tool, ()))) - UNREACHABLE.get(tool, set())
             for p in sorted(read - described):
                 bad.append("%s: adapter reads %r, schema does not describe it" % (tool, p))
             for p in sorted(described - read):
                 bad.append("%s: schema describes %r, no adapter reads it" % (tool, p))
         self.assertFalse(bad, "\n" + "\n".join(bad))
+
+    def test_every_chain_param_is_really_read_by_the_chain(self):
+        """The other half of that exception: if chain.py stops reading one, the field goes dead and
+        the test above would have been taught to ignore it."""
+        src = (ROOT / "plain" / "chain.py").read_text(encoding="utf-8")
+        for tool, names in sorted(chain.CHAIN_PARAMS.items()):
+            for name in names:
+                self.assertIn(name, src, "%s: chain.py no longer reads %r" % (tool, name))
+                self.assertIn(name, schema.SCHEMA[tool], "%s: %r is not in its schema" % (tool, name))
 
     def test_unreachable_list_does_not_rot(self):
         """Every exception must still be a parameter the scan finds, or it is stale."""
