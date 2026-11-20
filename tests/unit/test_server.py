@@ -564,6 +564,27 @@ class PageTests(unittest.TestCase):
         self.assertIn("acc.advice", self.PAGE, "the new-run form does not warn about the chosen tool")
         self.assertNotIn("Why blocked: ", self.PAGE, "that label belonged to the old raw-problem panel")
 
+    def test_the_design_tab_is_wired_to_every_route_it_needs(self):
+        """A tab that renders but asks nothing looks identical to a tab that works, until you use it."""
+        self.assertRegex(self.PAGE, r'id="tab-design"')
+        for route in ('"/api/brief"', '"/api/brief/apply"', '"/api/presets"', '"/api/presets/expand"',
+                      '"/api/chain/links"', '"/api/chain/plan"', '"/api/chain"'):
+            self.assertIn(route, self.PAGE, "the Design tab never calls %s" % route)
+        self.assertIn('["runs", "new", "design", "tools"]', self.PAGE, "setView does not know the tab")
+
+    def test_the_check_button_does_not_live_inside_the_add_stage_row(self):
+        """esmfold2 has no follower, so the add row disappears on the commonest chain there is. The
+        first version lost the "Check the cluster" button with it, and the tab looked finished."""
+        self.assertIn("function planButtonHTML()", self.PAGE)
+        self.assertIn("addStageHTML() + planButtonHTML()", self.PAGE)
+
+    def test_the_three_forms_do_not_share_one_namespace(self):
+        """The brief, a chain stage and a tool's parameters are three forms on one page. They
+        dispatch on the data attribute, so a shared one would write into the wrong state."""
+        self.assertIn('fieldHTML(k, f[k], S.d.brief[k], probs, "b")', self.PAGE)
+        self.assertIn('probs, "cs" + i)', self.PAGE)
+        self.assertIn('ns = ns || "p";', self.PAGE)
+
     def test_the_page_shows_the_servers_sentences_and_writes_none_of_its_own(self):
         """Two screens explaining the same failure differently send the person to ask which is right.
         Every word comes from plain/advice.py; the page only marks up `code` spans."""

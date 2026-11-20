@@ -232,6 +232,12 @@ def cmd_push(a, prof):
     print("Will create %s and copy scripts/ into it (write inside my own PipelinePlain dir only)." % dest)
     core.ssh(prof, "mkdir -p %s" % dest)
     r = core.scp_up(prof, core.ROOT / "scripts", dest, recursive=True)
+    if r.returncode == 0:
+        # plain/inputs.py builds the AF3 JSON, here and in `make-inputs`. A chained run needs it ON
+        # the cluster, between two jobs, so it goes next to the scripts as `_inputs.py`, which is
+        # what `scripts/make_af3_inputs.py` imports there. Copied rather than duplicated: two copies
+        # of the empty-MSA rule would eventually disagree, and only one of them would be running.
+        r = core.scp_up(prof, core.ROOT / "plain" / "inputs.py", dest + "/scripts/_inputs.py")
     print(r.stderr.strip() or "pushed")
 
 

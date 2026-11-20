@@ -38,8 +38,13 @@ class Writer(object):
     def upload(self, local, remote, recursive=False):
         raise NotImplementedError
 
-    def send(self, run_dir, script):
-        """Write job.sbatch into run_dir and sbatch it. Returns the raw sbatch output."""
+    def send(self, run_dir, script, dependency=None):
+        """Write job.sbatch into run_dir and sbatch it. Returns the raw sbatch output.
+
+        `dependency` is a job id this one waits for, and it is passed to sbatch rather than written
+        into the script: the id does not exist when the script is rendered and reviewed, and the
+        plan's hash is of the script. See `submit_chain`.
+        """
         raise NotImplementedError
 
     def put_text(self, remote_path, text):
@@ -65,9 +70,13 @@ class SshWriter(Writer):
         if r.returncode:
             raise SubmitError("upload_failed", "could not upload %s: %s" % (local, (r.stderr or "").strip()[:200]))
 
-    def send(self, run_dir, script):
+    def send(self, run_dir, script, dependency=None):
         q = shlex.quote(run_dir)
-        r = core.ssh(self.prof, "cat > %s/job.sbatch && cd %s && sbatch job.sbatch" % (q, q), stdin=script)
+        # afterok, not afterany: a stage whose input was never produced must not run at all. SLURM
+        # then leaves it as DependencyNeverSatisfied and cancels it, which is the correct end.
+        dep = ("--dependency=afterok:%s " % shlex.quote(str(dependency))) if dependency else ""
+        r = core.ssh(self.prof, "cat > %s/job.sbatch && cd %s && sbatch %sjob.sbatch" % (q, q, dep),
+                     stdin=script)
         if r.returncode:
             raise SubmitError("sbatch_failed", "sbatch refused the job: %s"
                               % ((r.stderr or r.stdout) or "").strip()[:300],
@@ -90,8 +99,11 @@ class SshWriter(Writer):
 class FakeWriter(Writer):
     """Test double. Records what would have been done; never touches anything."""
 
-    def __init__(self, job_id="123456", fail=None):
+    def __init__(self, job_id="123456", fail=None, job_ids=None):
         self.calls, self.job_id, self.fail = [], job_id, fail
+        # A chain submits several jobs, and each one needs its own id for the next one to depend on.
+        self.job_ids = list(job_ids or [])
+        self.fail_after = None          # stage index after which `fail` starts applying
 
     def mkdir(self, path):
         self.calls.append(("mkdir", path))
@@ -103,11 +115,13 @@ class FakeWriter(Writer):
         if self.fail == "upload":
             raise SubmitError("upload_failed", "no")
 
-    def send(self, run_dir, script):
-        self.calls.append(("send", run_dir, script))
-        if self.fail == "send":
+    def send(self, run_dir, script, dependency=None):
+        sent = len([c for c in self.calls if c[0] == "send"])
+        self.calls.append(("send", run_dir, script, dependency))
+        if self.fail == "send" and (self.fail_after is None or sent >= self.fail_after):
             raise SubmitError("sbatch_failed", "no")
-        return "Submitted batch job %s" % self.job_id
+        return "Submitted batch job %s" % (self.job_ids[sent] if sent < len(self.job_ids)
+                                           else self.job_id)
 
     def put_text(self, remote_path, text):
         self.calls.append(("put_text", remote_path, text))
@@ -141,6 +155,11 @@ class PlanStore(object):
                 "overrides": dict(overrides or {}), "script": p["script"], "uploads": list(p["uploads"]),
                 "confirm_required": p["confirm_required"], "ok": p["ok"], "at": time.time(), "job_id": None,
                 "checks": [{"id": c["id"], "status": c["status"]} for c in p["checks"]],
+                # A chained stage carries its conversion step and the stage it follows. Both come
+                # from the plan, never from a later request: the conversion is part of the script
+                # that was reviewed, and re-rendering it from anything else would break the hash.
+                "prelude": list((p.get("link") or {}).get("prelude") or []) or None,
+                "stage": p.get("stage"), "after": p.get("after"),
             }
             self._order.append(p["plan_token"])
             while len(self._order) > self._limit:
@@ -173,12 +192,16 @@ def audit_path(prof=None):
 
 
 # ------------------------------------------------------------------ submit
-def submit(token, store, prof, writer, confirm=False, log=None):
+def submit(token, store, prof, writer, confirm=False, log=None, dependency=None):
     """Send the plan `token` describes. Refuses anything else.
 
     The parameters are NOT taken from the caller: they come from the stored plan, which is the version
     the user reviewed. The script is then re-rendered from them and compared with the token, so a
     change to an adapter or a profile between plan and submit is caught too.
+
+    `dependency` is a job id to wait for and goes to sbatch, not into the script, so the hash still
+    matches. A chained stage's conversion step is not a parameter here: it was stored with the plan,
+    and is re-rendered from the stored copy, so this function still sends only what was reviewed.
     """
     rec = store.get(token)
     if not rec:
@@ -195,7 +218,8 @@ def submit(token, store, prof, writer, confirm=False, log=None):
         raise SubmitError("confirmation_required", "this plan needs an explicit confirmation",
                           "something in it affects other people on the partition")
     remote = core.prepare_files(rec["tool"], rec["params"], prof, rec["run_dir"], upload=False)
-    script = core.render_sbatch(rec["tool"], remote, prof, rec["run_dir"], dict(rec["overrides"]))
+    script = core.render_sbatch(rec["tool"], remote, prof, rec["run_dir"], dict(rec["overrides"]),
+                                prelude=rec.get("prelude"))
     if digest(script) != token:
         raise SubmitError("plan_changed", "the script no longer matches the plan you reviewed",
                           "something changed since: check the cluster again and review the new plan")
@@ -214,9 +238,13 @@ def submit(token, store, prof, writer, confirm=False, log=None):
     writer.put_text(rec["run_dir"] + "/plain.json", json.dumps(
         {"run_id": rec["run_id"], "tool": rec["tool"], "params": rec["params"],
          "overrides": rec["overrides"], "plan_token": token, "user": prof["ssh"]["user"],
-         "uploads": [{"param": u["param"], "remote": u["remote"]} for u in rec["uploads"]]},
+         "uploads": [{"param": u["param"], "remote": u["remote"]} for u in rec["uploads"]],
+         # Present whenever this run is part of a chain, dependency or not: stage 1 has nothing to
+         # wait for and is still a stage, and a re-run has to know that before it re-plans the rest.
+         "chain": ({"stage": rec.get("stage"), "after": rec.get("after"), "dependency": dependency}
+                   if rec.get("stage") is not None else None)},
         indent=1, sort_keys=True) + "\n")
-    out = writer.send(rec["run_dir"], script)
+    out = writer.send(rec["run_dir"], script, dependency=dependency)
     m = JOB_ID_RE.search(out or "")
     job_id = m.group(1) if m else None
     store.mark(token, job_id)
@@ -291,3 +319,73 @@ def rerun_spec(prof, transport, run_id):
             spec.setdefault("params", {})[u["param"]] = u["remote"]
     return {"run_id": run_id, "found": True, "tool": spec.get("tool"), "params": spec.get("params") or {},
             "overrides": spec.get("overrides") or {}}
+
+
+def submit_chain(tokens, store, prof, writer, confirm=False, log=None):
+    """Submit every stage of a chain, each waiting for the stage it follows.
+
+    Order matters and cannot be avoided: a job id only exists once that job has been submitted, so
+    stage 2 cannot be queued before stage 1. That has a consequence worth being honest about, and
+    the result says so in words: if stage 3 is refused by sbatch, stages 1 and 2 are already queued.
+    They are listed under `queued` with their job ids, so they can be cancelled from the Runs tab.
+
+    Every stage still goes through `submit()`, so each one is the plan that was reviewed, re-rendered
+    and hash-checked. This function adds the dependency and the order, nothing else.
+    """
+    tokens = list(tokens or [])
+    if not tokens:
+        raise SubmitError("no_such_plan", "a chain needs at least one planned stage")
+    recs = []
+    for t in tokens:
+        rec = store.get(t)
+        if not rec:
+            raise SubmitError("no_such_plan", "one of the stages is not known to this server any more",
+                              "plans live in memory; check the cluster again and review the new chain")
+        recs.append(rec)
+    # Refuse the whole chain before queueing any of it: a chain half-submitted because stage 3 had a
+    # failing check is the worst of both outcomes.
+    bad = [i for i, r in enumerate(recs) if not r["ok"]]
+    if bad:
+        raise SubmitError("plan_failed_checks", "stage %s has a failing check, so nothing was submitted"
+                          % ", ".join(str(i + 1) for i in bad),
+                          "fix what the check reported, then check the cluster again")
+    if any(r["confirm_required"] for r in recs) and not confirm:
+        raise SubmitError("confirmation_required", "this chain needs an explicit confirmation",
+                          "something in it affects other people on the partition")
+
+    results, job_of, queued = [], {}, []
+    for i, (token, rec) in enumerate(zip(tokens, recs)):
+        after = rec.get("after")
+        dep = None
+        if after is not None:
+            dep = job_of.get(after)
+            if not dep:
+                raise SubmitError("chain_broken",
+                                  "stage %d waits for stage %d, which has no job id" % (i + 1, after + 1),
+                                  "stages must be submitted in order, and %d of them are already queued"
+                                  % len(queued))
+        try:
+            res = submit(token, store, prof, writer, confirm=confirm, log=log, dependency=dep)
+        except SubmitError as exc:
+            exc.hint = ("%s. %s" % (exc.hint, _left_queued(queued))) if exc.hint else _left_queued(queued)
+            raise
+        res["stage"] = i
+        res["after"] = after
+        res["dependency"] = dep
+        job_of[i] = res.get("job_id")
+        results.append(res)
+        if res.get("job_id"):
+            queued.append({"stage": i + 1, "tool": rec["tool"], "job_id": res["job_id"],
+                           "run_id": rec["run_id"]})
+    return {"ok": True, "submitted": True, "stages": results, "queued": queued,
+            "message": "queued %d stages: %s" % (len(queued),
+                                                 ", ".join("%s (%s)" % (q["tool"], q["job_id"])
+                                                           for q in queued))}
+
+
+def _left_queued(queued):
+    if not queued:
+        return "nothing was queued"
+    return ("%d earlier stage(s) are already queued: %s. Cancel them from the Runs tab if you do not "
+            "want them to run." % (len(queued), ", ".join("%s %s" % (q["tool"], q["job_id"])
+                                                          for q in queued)))

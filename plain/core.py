@@ -65,8 +65,14 @@ def new_run_id(tool, label=None):
     return "%s_%s%s" % (time.strftime("%Y%m%d_%H%M%S"), tool, "_" + label if label else "")
 
 
-def render_sbatch(tool, params, prof, run_dir, slurm_overrides=None):
-    """Return the sbatch script text for one tool step. Pure function: no I/O."""
+def render_sbatch(tool, params, prof, run_dir, slurm_overrides=None, prelude=None):
+    """Return the sbatch script text for one tool step. Pure function: no I/O.
+
+    `prelude` is bash that runs before the tool, and exists for one reason: a chained stage has to
+    convert what the stage before it produced into the format this tool reads. It is rendered inside
+    the script, visible in the preview, and part of the plan's hash, so it is reviewed with
+    everything else. It is NOT a general escape hatch: `plain/chain.py` is the only caller.
+    """
     if tool not in ADAPTERS:
         raise SystemExit("tool '%s' has no adapter (wired tools: %s)" % (tool, ", ".join(sorted(ADAPTERS))))
     out = run_dir + "/out"
@@ -109,6 +115,10 @@ def render_sbatch(tool, params, prof, run_dir, slurm_overrides=None):
         'mkdir -p "$SCRATCH" %s' % shlex.quote(out),
         "echo \"== plain step: %s  $(date)\"" % tool,
         "",
+    ]
+    if prelude:
+        lines += ["echo \"== chained input step\""] + list(prelude) + [""]
+    lines += [
         body.rstrip(),
         "",
         "rc=$?; [ \"$FAIL\" -ne 0 ] && rc=1",

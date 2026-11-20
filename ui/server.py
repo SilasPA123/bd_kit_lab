@@ -33,8 +33,9 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import (api, core, demo as demo_mod, metrics, outputs as out_mod,  # noqa: E402
-                   plan as planning, schema, structure, submit as submitting,
+from plain import (api, brief as brief_mod, chain as chain_mod, core,  # noqa: E402
+                   demo as demo_mod, metrics, outputs as out_mod, plan as planning,
+                   presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
@@ -46,7 +47,8 @@ _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "
            "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502, "write_failed": 502,
            "unknown_path": 400, "nothing_chosen": 400, "too_big": 413, "fetch_failed": 502,
            "empty_file": 400, "no_staging": 403,
-           "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404}
+           "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404,
+           "chain_broken": 409, "unknown_preset": 404}
 
 
 def _refusal(exc, tool):
@@ -278,6 +280,134 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         body = await request.json()
         return submitting.submit(str(body.get("plan_token") or ""), plans, prof, writer,
                                  confirm=str(body.get("confirm", "")).lower() == "true", log=log_path)
+
+    # ------------------------------------------------- the brief, the chain, and the presets
+    # Layers B, C and D. None of them is a new way to reach the cluster: a brief becomes ordinary
+    # parameters, a chain becomes one ordinary plan per stage, and a preset becomes a brief plus a
+    # chain. Everything still ends at `/api/chain` or `/api/runs`, both of which refuse anything
+    # that was not planned and shown first.
+
+    def _staged(params):
+        """Resolve `{runs_base}` in a generated file, once, where the profile is known."""
+        return brief_mod.fill_profile_paths(params, prof)
+
+    def _no_staging(exc):
+        return {"param": "target", "code": "no_staging", "severity": "error",
+                "message": "%s This console was started without a staging directory, so the file "
+                           "this tool is driven by cannot be written." % exc}
+
+    @app.get("/api/brief")
+    def brief_fields():
+        """The brief's fields, the generators it can drive, and why the others it cannot."""
+        return {"fields": brief_mod.FIELDS, "tools": list(brief_mod.TOOLS),
+                "unsupported": brief_mod.UNSUPPORTED, "staging": up_base is not None}
+
+    @app.post("/api/brief/apply")
+    async def brief_apply(request: Request):
+        """One brief, one tool, that tool's own spelling of it. Writes only into the staging dir.
+
+        The notes are the point of this route as much as the parameters: the same four facts are
+        spelled four different ways by four generators, and a wrong spelling does not fail, it runs
+        and ignores the field.
+        """
+        body = await request.json()
+        try:
+            params, notes, problems = brief_mod.apply(body.get("brief") or {},
+                                                      str(body.get("tool") or ""), staging=up_base)
+        except ValueError as exc:
+            return {"ok": False, "params": {}, "notes": [], "problems": [_no_staging(exc)]}
+        return {"ok": not problems, "params": _staged(params), "notes": notes, "problems": problems}
+
+    @app.get("/api/chain/links")
+    def chain_links():
+        """Which tool can follow which, with the conversion each link performs, and the refusals.
+
+        `why_not` matters more than `followers`: a pair that is not offered and a pair that is
+        offered and quietly does nothing look identical from the form, and only one of them is safe.
+        """
+        return {"followers": {t: chain_mod.followers(t) for t in schema.catalogue()
+                              if chain_mod.followers(t)},
+                "links": [{"from": a, "to": b, "param": l.param, "note": l.note}
+                          for (a, b), l in sorted(chain_mod.LINKS.items())],
+                "why_not": [{"from": a, "to": b, "message": m}
+                            for (a, b), m in sorted(chain_mod.WHY_NOT.items())]}
+
+    @app.get("/api/presets")
+    def preset_list():
+        """Named starting points, each carrying what the pipeline it is named after does and this
+        kit does not. An unavailable preset is still listed, with its reason."""
+        return {"presets": presets_mod.catalogue()}
+
+    @app.post("/api/presets/expand")
+    async def preset_expand(request: Request):
+        """A preset plus a brief, as stages ready to be planned. Nothing is planned here."""
+        body = await request.json()
+        try:
+            r = presets_mod.expand(str(body.get("preset") or ""), body.get("brief") or {},
+                                   staging=up_base)
+        except ValueError as exc:
+            return {"ok": False, "stages": [], "notes": [], "problems": [_no_staging(exc)]}
+        for st in r["stages"]:
+            st["params"] = _staged(st["params"])
+        return r
+
+    def _stage_request(body):
+        """The stages of a chain, as the page sends them. Every value becomes a string, as always."""
+        out = []
+        for st in (body.get("stages") or []):
+            st = st or {}
+            out.append({
+                "tool": str(st.get("tool") or ""),
+                "params": {k: str(v) for k, v in (st.get("params") or {}).items() if str(v) != ""},
+                "overrides": {k: str(v) for k, v in (st.get("slurm") or {}).items() if str(v) != ""},
+                "after": None if st.get("after") in (None, "") else int(st["after"]),
+            })
+        return out
+
+    @app.post("/api/chain/plan")
+    async def chain_plan(request: Request):
+        """Plan every stage of a chain. One ssh round trip per stage, and nothing is written.
+
+        Each stage comes back with its own plan_token, so `/api/chain` can send them in order. A
+        chained stage's input does not exist yet, which is why its checks say "does not exist yet"
+        instead of "missing": a check that cries about a directory stage 1 is about to create is
+        noise, and noise is what gets ignored.
+        """
+        body = await request.json()
+        stages = _stage_request(body)
+        for st in stages:
+            problems = validate.validate(st["tool"], st["params"]) if st["tool"] in schema.catalogue() else []
+            st["problems"] = problems
+        health = _cached_or_none("health", lambda: api.health(prof, transport), ttl=300)
+        runs = _cached_or_none(("runs", 14), lambda: api.list_runs(prof, transport, days=14, limit=100000))
+        try:
+            c = chain_mod.plan_chain(stages, prof, transport, label=str(body.get("label") or "") or None,
+                                     health=health, runs=runs)
+        except (SystemExit, KeyError) as exc:
+            return {"ok": False, "stages": [], "problems": [_refusal(exc, "the chain")]}
+        for p in c["stages"]:
+            plans.remember(p, p["params"], p.get("overrides") or {})
+        return dict(c, can_submit=writer is not None)
+
+    @app.post("/api/chain")
+    async def chain_create(request: Request):
+        """Send a chain that was already planned, in order, each stage waiting for the one before.
+
+        The same rules as `/api/runs`, one per stage: a token names a plan that was shown, the
+        script is re-rendered and compared, and an already-submitted token returns its job id rather
+        than queueing a second one. What this adds is the order and `--dependency=afterok`.
+        """
+        if writer is None:
+            if demo:
+                raise submitting.SubmitError("demo_mode", demo_mod.NOTE,
+                                             "restart without --demo, once the cluster is reachable, to submit")
+            raise submitting.SubmitError("read_only", "this console was started read-only",
+                                         "restart it without --read-only to be able to submit")
+        body = await request.json()
+        tokens = [str(t) for t in (body.get("plan_tokens") or [])]
+        return submitting.submit_chain(tokens, plans, prof, writer,
+                                       confirm=str(body.get("confirm", "")).lower() == "true",
+                                       log=log_path)
 
     @app.get("/api/structure")
     def structure_of(path: str):

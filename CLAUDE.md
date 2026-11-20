@@ -60,15 +60,36 @@ the login node.
 - `plain/core.py`        sbatch rendering (pure function), ssh/scp helpers, upload rewriting
 - `plain/api.py`, `plain/transport.py`   read-only API and the transport that refuses anything that writes
 - `plain/recommend.py`   problem type -> ordered tool routes
-- `scripts/`             code that runs ON the cluster (copied there by `launch.py push`)
+- `plain/brief.py`       the binder described ONCE (target, chain, range, hotspots, length, how many), translated into
+                         each generator's own spelling: rfd1 takes one contig string, rfd4 takes the chain, the range
+                         and the length apart, rfd3 is driven by a JSON spec, bindcraft by a settings file with bare
+                         residue numbers. A wrong spelling does not fail, it runs and ignores the field, so every
+                         translation comes back with a note saying what was written where. `UNSUPPORTED` names the
+                         tools a brief cannot drive, and why
+- `plain/chain.py`       several stages in one run: each stage is its own run dir, sbatch and job, and each stage
+                         after the first is handed what the stage it follows produced. `LINKS` holds the pairs that
+                         can be chained and the conversion each one needs (it runs inside the job, in the script you
+                         review); `WHY_NOT` holds the pairs that cannot, with the reason. `--dependency=afterok` goes
+                         to sbatch, not into the script, because the job id does not exist when the script is hashed
+- `plain/presets.py`     named starting points (a brief plus a chain) for the funnels this group actually runs. Every
+                         preset also carries what the pipeline it is named after does and this kit does NOT, and a
+                         preset whose method is not reproducible here refuses rather than approximating it
+- `scripts/`             code that runs ON the cluster (copied there by `launch.py push`), including the two
+                         conversions a chain needs: `rfd3_to_pdb.py` (mmCIF to PDB, target chain A, binder chain B
+                         renumbered from 1, roles decided by SIZE and refused when ambiguous) and
+                         `make_af3_inputs.py` (ProteinMPNN FASTA to AF3 JSON, the target read from the backbone each
+                         sequence was designed on, so a sequence can never be paired with the wrong target)
 - `optimization/`        multi-round interface redesign of an existing binder (`launch.py optimize ...`), read its README
 - `ui/`                  optional local web page (FastAPI, bound to 127.0.0.1, one person per machine). Reading: runs,
                          queue, logs, the tool catalogue, a generated parameter form per tool, `/api/preview` (renders
                          the sbatch without creating, uploading or submitting anything), `/api/runs/plan` (that plus
                          the preconditions), `/api/structure` (the target in 3D, click a residue to pick a hotspot),
-                         `/api/runs/{id}/outputs` and `/metrics`. Writing, and only through a `Writer`: `POST
-                         /api/runs` (send a plan by its token), `/fetch` (download, which writes only on THIS machine)
-                         and `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
+                         `/api/runs/{id}/outputs` and `/metrics`. The Design tab adds `/api/brief`,
+                         `/api/brief/apply`, `/api/presets`, `/api/presets/expand`, `/api/chain/links` and
+                         `/api/chain/plan`, all read-only. Writing, and only through a `Writer`: `POST /api/runs`
+                         (send a plan by its token), `POST /api/chain` (send a planned chain, in order, each stage
+                         waiting for the one before it), `/fetch` (download, which writes only on THIS machine) and
+                         `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
 - `plain/demo.py`        demo mode: `ui/server.py --demo` (or `plain-console.sh --demo`, `Plain Console.bat --demo`)
                          swaps the transport for one that answers every read from fixtures, so the whole console
                          works with NO cluster and no setup (it falls back to `lab_profile.json` when there is no

@@ -473,8 +473,49 @@ short GPU job into an empty output directory.
    broken one. Both were caught by tests, and both are the same lesson: a fixture that is close is a fixture
    that demos the wrong behaviour.
 
-Chained recipes (one button for a whole funnel, with `--dependency=afterok`) are deliberately not in this
-design. They belong after step 4 has been used in anger for a while.
+9. **Built, 2026-11-19.** The Design tab: the brief (`plain/brief.py`), chains (`plain/chain.py`) and presets
+   (`plain/presets.py`). Three translations, not three new ways to reach the cluster. Every stage still becomes
+   an ordinary plan with its own token, and `POST /api/chain` still refuses anything that was not shown first.
+
+   **The brief.** A binder is described by four facts, and every generator spells them differently: rfd1 takes
+   one contig string (`[A310-503/0 60-100]`) plus bracketed hotspots; rfd4 takes the chain, the range and the
+   length as separate fields and hotspots without brackets; rfd3 is driven by a JSON spec; bindcraft reads a
+   settings file where the hotspots are bare numbers with no chain letter. The reason this is worth a module is
+   that a wrong spelling does not fail. It runs, ignores the field, and gives back designs that bind nothing in
+   particular, hours later. So each translation returns a note saying what was written where, and the notes are
+   shown next to the fields rather than hidden behind a tooltip.
+
+   Two refusals were worth more than the translations. A brief cannot drive mosaic, colabdesign, boltzgen,
+   rfdesign, evopro or bindcraft2, and each one says why instead of appearing as an option that silently does
+   nothing. And bindcraft refuses a LOCAL target before any job exists: it reads the target from inside its
+   settings file, which is uploaded as one opaque blob, so a local path would be written into it unchanged and
+   the job would die minutes into a GPU reservation.
+
+   **Chains.** A chain is a list of stages, each its own run directory, sbatch script and job. A stage names
+   the stage it follows (the previous one by default), so it is a DAG and not only a line. Two conversions are
+   all the kit actually needs, and both run INSIDE the job, in the script that was reviewed: `rfd3_to_pdb.py`
+   (diffusion mmCIF to ProteinMPNN PDB; target chain A, binder chain B renumbered from 1, roles decided by SIZE
+   and refused outright when the two chains are the same size) and `make_af3_inputs.py` (ProteinMPNN FASTA to
+   AF3 JSON, with the target read from the backbone each sequence was designed on, so a sequence cannot be
+   paired with the wrong target). The dependency goes to sbatch as `--dependency=afterok:<id>`, never into the
+   script, because the job id does not exist when the script is rendered and hashed.
+
+   Three details earned their keep. A chained stage's input does not exist yet, so its check says "does not
+   exist yet: stage 1 produces it" rather than "missing": a red check nobody can act on is a red check people
+   learn to submit past. ESMFold2's `designed_chains` defaults to A, but in a chain the designed chain is
+   whatever ProteinMPNN was given, so the link fills it from the previous stage; left alone it would have
+   reported every per-chain metric for the target. And a chain is all or nothing at plan time, because it
+   cannot be at submit time: stage 3 can only be queued after stage 2 has a job id, so a refusal partway
+   through leaves earlier jobs in the queue, and the error names them with their job ids.
+
+   **Presets.** A preset is a brief plus a chain, and the useful part is the list of what it does NOT do. An
+   `opt_v2` preset that quietly skipped the hotspot check, the best-sequence-per-backbone pick, the ipTM gate
+   and the monomer consistency check would produce output that looked like opt_v2's and was not comparable
+   with it, so those five gaps travel with the preset into the UI. The `bdark` preset is listed and refuses:
+   its binders come from a dual-target driver that optimises one sequence through both AF2 multimers at once,
+   and generating against one target then folding against a second is a different, worse method that would be
+   wearing the name. `presets.dropped_params` is a test that every parameter a preset sets still exists; it
+   caught `temperature` against the adapter's `temp` on the first run.
 
 ## Open questions
 

@@ -235,9 +235,17 @@ class DemoTransport(object):
         for line in script.splitlines():
             if line.startswith("p_info "):
                 path = shlex.split(line)[1]
-                known = self._by_dir(path) is not None
-                if known or not posixpath.splitext(path)[1]:
-                    lines.append("P|%s|dir|%d" % (path, 7 if known else 0))
+                base = (self.prof.get("runs") or {}).get("base_dir", "").rstrip("/")
+                if self._by_dir(path) is not None:
+                    lines.append("P|%s|dir|7" % path)
+                elif base and path.startswith(base + "/"):
+                    # Under the runs directory but not one of the fixture runs, so it does not exist
+                    # yet: it is the directory this plan would create, or the input an earlier stage
+                    # of a chain writes. Reporting an empty directory would hide both of those
+                    # messages, and those messages are most of what a plan is for.
+                    lines.append("P|%s|missing|0" % path)
+                elif not posixpath.splitext(path)[1]:
+                    lines.append("P|%s|dir|0" % path)
                 else:
                     lines.append("P|%s|file|%d" % (path, 141204))
             elif line.startswith("df -Pk"):

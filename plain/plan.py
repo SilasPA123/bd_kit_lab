@@ -223,20 +223,28 @@ def _check(cid, label, status, message, hint="", confirm=False):
             "confirm": bool(confirm)}
 
 
-def plan(tool, params, prof, transport, overrides=None, label=None, health=None, runs=None):
+def plan(tool, params, prof, transport, overrides=None, label=None, health=None, runs=None,
+         run_id=None, pending=None, prelude=None):
     """Render the script and check the preconditions. Writes nothing, anywhere.
 
     `health` and `runs` are passed in when the caller already has them (the server caches both), so a
     plan costs exactly one ssh round trip. Raises SystemExit for an adapter refusal, as the CLI does,
     and api.ApiError when the cluster cannot be reached.
+
+    The last three are for a chained stage (`plain/chain.py`): `run_id` because that stage's own
+    directory is written into its conversion command and so has to be decided before the script is
+    rendered, `prelude` for the conversion itself, and `pending` for the paths an earlier stage of
+    the same chain creates. Without `pending` every chained stage would report its input as missing,
+    which is true at this moment and useless as a warning.
     """
     overrides = dict(overrides or {})
-    run_id = core.new_run_id(tool, label)
+    pending = dict(pending or {})
+    run_id = run_id or core.new_run_id(tool, label)
     run_dir = "%s/%s" % (prof["runs"]["base_dir"].rstrip("/"), run_id)
     sl = slurm_block(tool, prof, overrides)
     # render_sbatch pops _force_cpu, so slurm_block above must be computed from a copy, not after.
     remote = core.prepare_files(tool, params, prof, run_dir, upload=False)
-    script = core.render_sbatch(tool, remote, prof, run_dir, dict(overrides))
+    script = core.render_sbatch(tool, remote, prof, run_dir, dict(overrides), prelude=prelude)
 
     paths = _paths_to_check(tool, params, prof, run_dir)
     r = transport.run("bash -s", stdin=checks_script(paths, prof["ssh"]["user"], sl["partition"]))
@@ -248,10 +256,10 @@ def plan(tool, params, prof, transport, overrides=None, label=None, health=None,
 
     checks = []
     checks.append(_tool_check(tool, health))
-    uploads, input_checks = _input_checks(tool, params, remote, facts)
+    uploads, input_checks = _input_checks(tool, params, remote, facts, pending)
     checks += input_checks
     checks.append(_rundir_check(run_dir, facts))
-    checks += _dir_param_checks(paths, facts)
+    checks += _dir_param_checks(paths, facts, pending)
     checks.append(_space_check(facts))
     gpu_type, gpu_n = gpu_request(sl)
     want_h = hours(sl.get("time"))
@@ -305,9 +313,9 @@ def _tool_check(tool, health):
     return _check("tool_access", "Tool access", "fail", "%s is %s: %s" % (tool, st, detail), hint)
 
 
-def _input_checks(tool, params, remote, facts):
+def _input_checks(tool, params, remote, facts, pending=None):
     """One check per file parameter, plus the upload list with real sizes."""
-    uploads, out = [], []
+    uploads, out, pending = [], [], dict(pending or {})
     fp = getattr(ADAPTERS.get(tool), "FILE_PARAMS", []) if tool in ADAPTERS else []
     for k in fp:
         v = params.get(k)
@@ -321,7 +329,13 @@ def _input_checks(tool, params, remote, facts):
                               "%s (%s) will be uploaded" % (os.path.basename(v), _human(size))))
         elif v.startswith("/"):
             info = facts["paths"].get(v)
-            if not info or info["kind"] == "missing":
+            if (not info or info["kind"] == "missing") and v in pending:
+                # Not missing: not written yet. A chained stage's input is produced by an earlier
+                # stage of the same chain, and reporting it as an error would train people to
+                # submit chains with a red check showing.
+                out.append(_check("input_" + k, "Input %s" % k, "pass",
+                                  "%s does not exist yet: %s" % (v, pending[v])))
+            elif not info or info["kind"] == "missing":
                 out.append(_check("input_" + k, "Input %s" % k, "fail",
                                   "%s is not on this computer and not on the cluster" % v,
                                   "check the path, or pick a local file to upload"))
@@ -369,19 +383,22 @@ def _rundir_check(run_dir, facts):
                   "a run id carries the time to the second, so this means an id was reused; use a label")
 
 
-def _dir_param_checks(paths, facts):
+def _dir_param_checks(paths, facts, pending=None):
     """A populated output directory is how several tools exit 0 having done nothing.
 
     BindCraft is the one that was actually caught by this: it prints "Target number of designs
     reached!" and stops, which reads exactly like a pass. Warn, never fail: re-using a directory on
     purpose is legitimate.
     """
-    out = []
+    out, pending = [], dict(pending or {})
     for kind, path in paths:
         if kind != "dir":
             continue
         info = facts["paths"].get(path) or {"kind": "missing", "size": 0}
-        if info["kind"] == "dir" and info["size"]:
+        if path in pending and info["kind"] == "missing":
+            out.append(_check("dir_" + path, "Directory %s" % path, "pass",
+                              "does not exist yet: %s" % pending[path]))
+        elif info["kind"] == "dir" and info["size"]:
             out.append(_check("dir_" + path, "Directory %s" % path, "warn",
                               "already holds %s entries" % info["size"],
                               "some tools stop early when their output directory is not empty, and that "

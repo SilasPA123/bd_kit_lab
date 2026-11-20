@@ -94,8 +94,11 @@ Double-click the same launcher again:
 The first run builds a small virtual environment inside this folder (about a minute, needs the internet). After that it
 opens `http://127.0.0.1:8765` in your browser: your runs with their logs, the outputs and parsed results, a Tools screen
 that tells you why a tool will not run and what to do about it, and a New run form that shows the exact job script,
-checks it against the cluster and can submit it. Keep the terminal window open while you use it; closing it stops the
-console. It listens on your own machine only.
+checks it against the cluster and can submit it. The Design tab is the shortcut for a whole funnel: describe the binder
+once (target, chain, range, hotspots, length) and each tool is given that description in its own spelling, add the
+stages that follow and one run does backbones, sequences and folding, each stage waiting for the one before it. The
+presets there start you from a funnel this group already runs, and each one says what it does NOT do. Keep the terminal
+window open while you use it; closing it stops the console. It listens on your own machine only.
 
 If you would rather have a console that cannot submit anything, start it with `--read-only`.
 

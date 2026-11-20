@@ -152,6 +152,21 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .req{color:var(--bad)}
 .flag{font-size:10.5px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px;font-family:var(--mono)}
 .pickrow{display:flex;align-items:center;gap:8px;margin-top:4px}
+.stage{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:10px;margin-bottom:10px}
+.stage.off{opacity:.65}
+.stage .shead{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.stage .num{font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.stage .nm{font-family:var(--mono);font-weight:500}
+.stage .grow{flex:1}
+.wired{font-size:12.5px;color:var(--muted);border-left:2px solid var(--accent);padding:2px 0 2px 10px}
+.wired b{font-family:var(--mono);color:var(--ink);font-weight:500}
+.gaps{margin:0;padding:0 0 0 18px;font-size:12.5px;color:var(--muted);display:grid;gap:4px}
+.pcard{position:relative}
+.pcard .miss{font-size:11.5px;color:var(--pend)}
+.flow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-family:var(--mono);font-size:12px}
+.flow .arr{color:var(--muted)}
+.notelist{margin:0;padding:0;list-style:none;display:grid;gap:6px;font-size:12.5px;color:var(--muted)}
+.notelist b{font-family:var(--mono);color:var(--ink);font-weight:500}
 .btn.pick{padding:3px 10px;font-size:12px}
 .pickmsg{margin:0}
 .check{display:flex;gap:7px;align-items:center;font-size:13px}
@@ -232,6 +247,7 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
   <nav role="tablist" aria-label="Views">
     <button role="tab" id="tab-runs" aria-selected="true">Runs</button>
     <button role="tab" id="tab-new" aria-selected="false">New run</button>
+    <button role="tab" id="tab-design" aria-selected="false">Design</button>
     <button role="tab" id="tab-tools" aria-selected="false">Tools</button>
   </nav>
 
@@ -266,6 +282,21 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
     </div>
   </section>
 
+  <section id="view-design" hidden>
+    <p class="note">Describe the binder once, and each tool is given the same description in its own
+      spelling. Add stages and one run does the whole funnel: a stage that follows another is handed
+      what that stage produced, converted inside the job. Nothing here is a new way to reach the
+      cluster: every stage becomes an ordinary plan, and only a plan you have seen can be sent.</p>
+    <div class="nsplit" id="dsplit">
+      <div>
+        <div class="card sec" id="dpresets"><h3>Start from</h3><div class="loading">Loading the presets</div></div>
+        <div class="card sec" id="dbrief"><h3>The binder</h3><div class="loading">Loading the brief</div></div>
+        <div class="card sec" id="dstages"><h3>Stages</h3></div>
+      </div>
+      <aside id="dprev" hidden></aside>
+    </div>
+  </section>
+
   <section id="view-tools" hidden>
     <p class="note" id="toolsnote">Access is tested for your account on the cluster. A tool is blocked when it exists but your account cannot read or execute part of it.</p>
     <div class="groups" id="groups"><div class="loading">Loading tools</div></div>
@@ -283,7 +314,11 @@ var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines:
          out: null, kind: "ALL", chosen: {}, fetching: false, fetched: null, big: null,
          met: null, arm: false, cancelling: false, readOnly: true,
          struct: null, viewer: null, hot: [], vchain: "", molLoad: null,
-         pick: "hot", range: null, vlen: "60-80"};
+         pick: "hot", range: null, vlen: "60-80",
+         d: {fields: null, tools: [], unsupported: {}, presets: null, links: null, staging: true,
+             brief: {}, stages: [], notes: [], preset: null, missing: [], problems: [],
+             adv: {}, plan: null, voided: false, sent: null, sending: false, planning: false,
+             confirmText: ""}};
 var $ = function (id) { return document.getElementById(id); };
 var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
   return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); };
@@ -701,39 +736,43 @@ function renderPick() {
       }).join("");
   }).join("");
 }
-function fieldHTML(name, sp, val, probs) {
-  var id = "p-" + name, bad = probs[name] ? " bad" : "", v = val == null ? "" : val;
+function fieldHTML(name, sp, val, probs, ns) {
+  /* `ns` is the data attribute AND the id prefix: "p" for a tool's parameters, "b" for the brief,
+     "cs" for one stage of a chain. Without it a second form on the same page would write into the
+     first one's state, because the input handler dispatches on exactly these attributes. */
+  ns = ns || "p";
+  var id = ns + "-" + name, bad = probs[name] ? " bad" : "", v = val == null ? "" : val;
   var flags = (sp.required ? '<span class="req" title="required">*</span>' : "") +
     (sp.one_of ? '<span class="flag" title="give exactly one of this group">one of</span>' : "") +
     (sp.upload ? '<span class="flag" title="a path on THIS computer, copied into the run when you submit. A path that already starts at / on the cluster is passed through untouched.">local file</span>' : "") +
     (sp.from_profile ? '<span class="flag" title="empty means the value in your profile">profile</span>' : "");
   var ctl;
   if (sp.type === "bool") {
-    ctl = '<span class="check"><input type="checkbox" id="' + id + '" data-p="' + esc(name) + '"' +
+    ctl = '<span class="check"><input type="checkbox" id="' + id + '" data-' + ns + '="' + esc(name) + '"' +
       (String(v || sp.default || "false") === "true" ? " checked" : "") + '><span class="hint">' +
       (sp.default ? "default " + esc(sp.default) : "") + '</span></span>';
   } else if (sp.type === "choice") {
-    ctl = '<select id="' + id + '" data-p="' + esc(name) + '" class="' + bad + '">' +
+    ctl = '<select id="' + id + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '">' +
       (sp.required ? "" : '<option value=""></option>') +
       sp.choices.map(function (c) {
         return '<option' + (String(v || sp.default || "") === c ? " selected" : "") + '>' + esc(c) + '</option>';
       }).join("") + '</select>';
   } else if (sp.type === "int" || sp.type === "float") {
-    ctl = '<input type="number" id="' + id + '" data-p="' + esc(name) + '" class="' + bad + '" value="' + esc(v) +
+    ctl = '<input type="number" id="' + id + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '" value="' + esc(v) +
       '" placeholder="' + esc(sp.default == null ? "" : sp.default) + '"' +
       (sp.min != null ? ' min="' + esc(sp.min) + '"' : "") + (sp.max != null ? ' max="' + esc(sp.max) + '"' : "") +
       (sp.step != null ? ' step="' + esc(sp.step) + '"' : (sp.type === "float" ? ' step="any"' : "")) + '>';
   } else {
-    ctl = '<input type="text" id="' + id + '" data-p="' + esc(name) + '" class="mono' + bad + '" value="' + esc(v) +
+    ctl = '<input type="text" id="' + id + '" data-' + ns + '="' + esc(name) + '" class="mono' + bad + '" value="' + esc(v) +
       '" placeholder="' + esc(sp.placeholder || (sp.default == null ? "" : sp.default)) + '">';
   }
   if (sp.upload) {
     /* The box stays: a cluster path still has to be typeable, and a path typed by hand must keep
        working exactly as before. The button only fills it in. */
     ctl += '<span class="pickrow">' +
-      '<button type="button" class="btn pick" data-pick="' + esc(name) + '">Choose file…</button>' +
-      '<input type="file" data-pickfor="' + esc(name) + '" hidden>' +
-      '<span class="hint pickmsg" data-pickmsg="' + esc(name) + '"></span></span>';
+      '<button type="button" class="btn pick" data-pick="' + esc(id) + '">Choose file…</button>' +
+      '<input type="file" data-pickfor="' + esc(id) + '" hidden>' +
+      '<span class="hint pickmsg" data-pickmsg="' + esc(id) + '"></span></span>';
   }
   var wide = (sp.type === "raw" || sp.type === "file" || sp.type === "dir") ? " wide" : "";
   return '<div class="field' + wide + '"><label for="' + id + '">' + esc(name) + flags + '</label>' + ctl +
@@ -799,7 +838,10 @@ function hoursText(h) {
   if (h == null) return "unknown";
   return h < 1 ? Math.round(h * 60) + " min" : (Math.round(h * 10) / 10) + " h";
 }
-function scriptCardHTML(j, heading) {
+function scriptCardHTML(j, heading, sfx) {
+  /* `sfx` keeps the ids unique when several scripts are on the page at once (one per chain stage).
+     Copy reads the <pre> it names, so it copies what is on the screen and not a cached object. */
+  var pid = "nscript" + (sfx || "");
   return '<h3>' + esc(heading) + '</h3>' +
     '<dl class="meta" style="padding:0 0 10px"><dt>Run id</dt><dd class="mono">' + esc(j.run_id) + '</dd>' +
     '<dt>Run dir</dt><dd class="mono">' + esc(j.run_dir) + '</dd>' +
@@ -808,10 +850,11 @@ function scriptCardHTML(j, heading) {
           return '<li><b class="mono">' + esc(u.param) + '</b><span class="mono dim">' + esc(u.local) + '</span>' +
             (u.bytes != null ? '<span class="dim">' + esc(bytesText(u.bytes)) + '</span>' : "") + '</li>'; }).join("") + '</ul>'
       : '<span class="dim">none; every path is already a cluster path</span>') + '</dd></dl>' +
-    '<pre class="out" id="nscript" style="max-height:52vh">' + esc(j.script) + '</pre>' +
-    '<div class="actions"><button class="btn" id="ncopy">Copy</button></div>';
+    '<pre class="out" id="' + pid + '" style="max-height:52vh">' + esc(j.script) + '</pre>' +
+    '<div class="actions"><button class="btn" data-copy="' + pid + '">Copy</button></div>';
 }
-function planHTML(p) {
+function planHTML(p) { return planBodyHTML(p) + submitHTML(p); }
+function planBodyHTML(p, sfx) {
   var fails = p.checks.filter(function (c) { return c.status === "fail"; }).length;
   var warns = p.checks.filter(function (c) { return c.status === "warn"; }).length;
   var unk = p.checks.filter(function (c) { return c.status === "unknown"; }).length;
@@ -847,7 +890,7 @@ function planHTML(p) {
           esc(t) + " " + v.idle + "/" + v.total + '</span>';
       }).join("") + '</div></dd>' : "") +
     '<dt>Plan token</dt><dd class="mono dim">' + esc(String(p.plan_token).slice(0, 16)) + '...</dd></dl>' +
-    scriptCardHTML(p, "The script this plan describes") + submitHTML(p);
+    scriptCardHTML(p, "The script this plan describes", sfx);
 }
 function submitHTML(p) {
   if (S.sent) {
@@ -1183,7 +1226,7 @@ function loadHealth() {
 }
 function setView(v) {
   S.view = v;
-  ["runs", "new", "tools"].forEach(function (k) {
+  ["runs", "new", "design", "tools"].forEach(function (k) {
     $("view-" + k).hidden = v !== k;
     $("tab-" + k).setAttribute("aria-selected", v === k);
   });
@@ -1191,6 +1234,7 @@ function setView(v) {
     call("/api/tools").then(function (t) { S.tools = t; renderTools(); });
     loadHealth().then(renderTools).catch(showError);
   }
+  if (v === "design") loadDesign();
   if (v === "new") {
     // The two are asked for separately: arriving here from "Re-run" already has the schema, and a
     // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
@@ -1199,9 +1243,302 @@ function setView(v) {
   }
 }
 
+/* ---------- the Design tab: one brief, a chain of stages, and the presets ----------
+   Three things live here, and all three are translations rather than new machinery:
+     * the brief is four facts about the binder, and every generator spells them differently. A wrong
+       spelling does not fail, it runs and ignores the field, which is why the notes below say in
+       words what was written where;
+     * a chain is a list of stages, each an ordinary plan with its own token, wired so that a stage
+       is handed what the stage before it produced (converted inside the job, visible in the script);
+     * a preset is a brief plus a chain, and it carries what the pipeline it is named after does and
+       this kit does not. That list is shown, not buried: a funnel that silently skips a filter is
+       not comparable with the pipeline it borrowed its name from. */
+function loadDesign() {
+  if (!S.schema) call("/api/schema").then(function (x) { S.schema = x; renderDesign(); }).catch(showError);
+  if (!S.health) loadHealth().then(renderDesign).catch(showError);
+  if (!S.d.fields) call("/api/brief").then(function (j) {
+    S.d.fields = j.fields; S.d.tools = j.tools; S.d.unsupported = j.unsupported; S.d.staging = j.staging;
+    renderDesign();
+  }).catch(showError);
+  if (!S.d.presets) call("/api/presets").then(function (j) { S.d.presets = j.presets; renderDesign(); }).catch(showError);
+  if (!S.d.links) call("/api/chain/links").then(function (j) { S.d.links = j; renderDesign(); }).catch(showError);
+}
+function voidChain() {
+  /* Any edit discards the plan and every token in it, for the same reason as the New run tab: a plan
+     describes one exact script per stage, and sending a different one under a reviewed token is the
+     one thing the write path must never do. */
+  S.d.plan = null; S.d.voided = true; S.d.sent = null; S.d.confirmText = "";
+}
+function dprob(param) {
+  var hit = (S.d.problems || []).filter(function (p2) { return p2.param === param; })[0];
+  return hit ? hit.message : null;
+}
+function presetsHTML() {
+  if (!S.d.presets) return '<h3>Start from</h3><div class="loading">Loading the presets</div>';
+  return '<h3>Start from</h3><div class="pick">' + S.d.presets.map(function (p2) {
+    var flow = p2.tools.map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('<span class="arr">to</span>');
+    return '<button type="button" class="pcard" data-preset="' + esc(p2.name) + '"' +
+      (S.d.preset === p2.name ? ' aria-pressed="true"' : "") + (p2.available ? "" : ' disabled') + '>' +
+      '<span class="nm">' + esc(p2.title) + (p2.available ? "" : '<span class="flag">not in this kit</span>') + '</span>' +
+      (flow ? '<span class="flow">' + flow + '</span>' : "") +
+      '<span class="sum">' + esc(p2.available ? p2.summary : p2.reason) + '</span>' +
+      (p2.missing.length ? '<span class="miss">' + p2.missing.length + " thing" +
+        (p2.missing.length > 1 ? "s" : "") + " it does not do" + '</span>' : "") + '</button>';
+  }).join("") + '</div>' +
+  (S.d.preset ? presetGapsHTML() : '<p class="note" style="margin:12px 0 0">Or build a chain yourself ' +
+    'below. A preset only fills the fields in; everything stays editable.</p>');
+}
+function presetGapsHTML() {
+  var p2 = (S.d.presets || []).filter(function (x) { return x.name === S.d.preset; })[0];
+  if (!p2) return "";
+  return '<div class="verdict ask" style="margin:12px 0 0"><b>' + esc(p2.title) + '</b><span>' +
+    esc(p2.source) + '</span></div>' +
+    '<p class="note" style="margin:0 0 6px">What ' + esc(p2.title) + ' does NOT do here:</p>' +
+    '<ul class="gaps">' + p2.missing.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join("") + '</ul>';
+}
+function briefHTML() {
+  if (!S.d.fields) return '<h3>The binder</h3><div class="loading">Loading the brief</div>';
+  var f = S.d.fields, probs = {};
+  (S.d.problems || []).forEach(function (p2) { if (p2.param) probs[p2.param] = p2.message; });
+  var basic = [], adv = [];
+  Object.keys(f).forEach(function (k) { (f[k].tier === "advanced" ? adv : basic).push(k); });
+  var gen = S.d.stages.length ? S.d.stages[0].tool : "rfd3";
+  var cannot = Object.keys(S.d.unsupported || {});
+  return '<h3>The binder</h3>' +
+    '<p class="note">The same four facts every generator needs. Written once here, and translated ' +
+    'per tool: rfd1 wants <code>[A310-503/0 60-100]</code>, rfd4 wants the chain, the range and the ' +
+    'length apart, rfd3 wants a JSON spec, and bindcraft wants bare residue numbers with no chain ' +
+    'letter.</p>' +
+    '<div class="fields">' + basic.map(function (k) { return fieldHTML(k, f[k], S.d.brief[k], probs, "b"); }).join("") + '</div>' +
+    (adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" id="dadvtoggle"' +
+      (S.d.adv.brief ? " checked" : "") + '>Advanced (' + adv.length + ')</label>' +
+      (S.d.adv.brief ? '<div class="fields" style="margin-top:10px">' +
+        adv.map(function (k) { return fieldHTML(k, f[k], S.d.brief[k], probs, "b"); }).join("") + '</div>' : "") + '</div>' : "") +
+    '<div class="actions"><label class="dim" for="dgen">Generator</label>' +
+    '<select id="dgen">' + S.d.tools.map(function (t) {
+      return '<option' + (t === gen ? " selected" : "") + '>' + esc(t) + '</option>'; }).join("") + '</select>' +
+    '<button class="btn" id="dfill">Translate the brief into stage 1</button></div>' +
+    (cannot.length ? '<p class="note" style="margin:12px 0 0">A brief cannot drive ' +
+      cannot.map(function (t) { return "<code>" + esc(t) + "</code>"; }).join(", ") +
+      '. Pick one on the Tools tab to read why, or set it up on the New run tab.</p>' : "") +
+    (S.d.notes.length ? '<ul class="notelist" style="margin-top:12px">' + S.d.notes.map(function (n) {
+      return '<li>' + (n.param ? '<b>' + esc(n.param) + '</b> ' : "") +
+        (n.tool ? '<b>' + esc(n.tool) + '</b> ' : "") + esc(n.why || n.message) + '</li>'; }).join("") + '</ul>' : "");
+}
+function stageParamNames(i) {
+  var st = S.d.stages[i];
+  if (!S.schema || !S.schema.tools[st.tool]) return {basic: [], adv: [], ps: {}};
+  var ps = S.schema.tools[st.tool].params, basic = [], adv = [];
+  Object.keys(ps).forEach(function (k) {
+    if (st.wired && st.wired.param === k) return;      /* filled by the stage before it */
+    (ps[k].tier === "advanced" ? adv : basic).push(k);
+  });
+  return {basic: basic, adv: adv, ps: ps};
+}
+function stageHTML(i) {
+  var st = S.d.stages[i], n = stageParamNames(i), probs = {};
+  var acc = S.health && S.health.tools ? S.health.tools[st.tool] : null;
+  var bad = acc && acc.status !== "ok";
+  var opts = "";
+  for (var j = 0; j < i; j++) {
+    var ok = S.d.links && (S.d.links.followers[S.d.stages[j].tool] || []).indexOf(st.tool) >= 0;
+    if (!ok) continue;
+    opts += '<option value="' + j + '"' + (st.after === j ? " selected" : "") + '>stage ' + (j + 1) +
+      " (" + esc(S.d.stages[j].tool) + ")</option>";
+  }
+  return '<div class="stage' + (bad ? " off" : "") + '">' +
+    '<div class="shead"><span class="num">stage ' + (i + 1) + '</span><span class="nm">' + esc(st.tool) + '</span>' +
+    (bad ? '<span class="flag" title="' + esc((acc.problems || []).join("; ")) + '">' +
+      esc(String(acc.status).replace("_", " ")) + '</span>' : "") +
+    '<span class="grow"></span>' +
+    (i > 0 ? '<span class="dim">input from</span><select data-after="' + i + '">' + opts + '</select>' : "") +
+    '<button class="btn" data-dropstage="' + i + '">Remove</button></div>' +
+    (st.wired ? '<p class="wired">Its <b>' + esc(st.wired.param) + '</b> is filled by the chain: ' +
+      esc(st.wired.note) + '.</p>' : "") +
+    '<div class="fields">' + n.basic.map(function (k) {
+      return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i); }).join("") + '</div>' +
+    (n.adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" data-sadv="' + i + '"' +
+      (S.d.adv[i] ? " checked" : "") + '>Advanced (' + n.adv.length + ')</label>' +
+      (S.d.adv[i] ? '<div class="fields" style="margin-top:10px">' + n.adv.map(function (k) {
+        return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i); }).join("") + '</div>' : "") + '</div>' : "") +
+    '</div>';
+}
+function addStageHTML() {
+  /* The add row and the plan button are separate on purpose: a chain whose last tool has no
+     follower (esmfold2 is one) still has to be checkable, and the first version of this hid the
+     "Check the cluster" button along with the row. */
+  if (!S.d.links) return "";
+  var last = S.d.stages.length ? S.d.stages[S.d.stages.length - 1].tool : null;
+  var can = last ? (S.d.links.followers[last] || []) : S.d.tools;
+  var why = last ? (S.d.links.why_not || []).filter(function (w) { return w.from === last; }) : [];
+  var row = can.length
+    ? '<div class="actions"><label class="dim" for="dadd">Add a stage</label>' +
+      '<select id="dadd">' + can.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join("") + '</select>' +
+      '<button class="btn" id="daddbtn">Add</button></div>'
+    : '<p class="note" style="margin-top:10px">Nothing in this kit can take over from <code>' +
+      esc(last) + '</code>, so this is the last stage.</p>';
+  return row +
+    (why.length ? '<p class="note" style="margin-top:10px">Not offered after <code>' + esc(last) + '</code>: ' +
+      why.map(function (w) { return "<b>" + esc(w.to) + "</b> " + esc(w.message); }).join(" ") + '</p>' : "");
+}
+function planButtonHTML() {
+  if (!S.d.stages.length) return "";
+  return '<div class="actions"><button class="btn go" id="dplanbtn"' + (S.d.planning ? " disabled" : "") +
+    '>' + (S.d.planning ? "Checking the cluster..." : "Check the cluster") + '</button>' +
+    '<span class="dim">One plan per stage. Nothing is created, uploaded or submitted.</span></div>';
+}
+function stagesHTML() {
+  if (!S.d.stages.length) {
+    return '<h3>Stages</h3><p class="note">Pick a preset, or translate the brief into a first stage. ' +
+      'Then add the stages that follow it.</p>' + addStageHTML();
+  }
+  var flow = S.d.stages.map(function (st) { return '<span>' + esc(st.tool) + '</span>'; })
+    .join('<span class="arr">to</span>');
+  return '<h3>Stages</h3><p class="flow" style="margin:0 0 12px">' + flow + '</p>' +
+    S.d.stages.map(function (_, i) { return stageHTML(i); }).join("") + addStageHTML() + planButtonHTML();
+}
+function renderDesign() {
+  $("dpresets").innerHTML = presetsHTML();
+  $("dbrief").innerHTML = briefHTML();
+  $("dstages").innerHTML = stagesHTML();
+  renderChainPlan();
+}
+function chainSubmitHTML(c) {
+  if (S.d.sent) {
+    var q = S.d.sent.queued || [];
+    return '<div class="verdict go" style="margin:14px 0 0"><b>Queued ' + q.length + ' stage' +
+      (q.length > 1 ? "s" : "") + '</b><span>' + esc(q.map(function (x) {
+        return x.tool + " as job " + x.job_id; }).join(", ")) +
+      '. Each one waits for the stage before it, so a stage whose input never arrived will not start. ' +
+      'Follow them on the Runs tab.</span></div>';
+  }
+  if (!c.can_submit) {
+    return '<p class="note" style="margin:12px 0 0">' + (S.demo
+      ? 'This is a demo: there is no cluster behind it, so nothing can be sent. Every script above is ' +
+        'the real one. Restart without <b>--demo</b> to use a cluster.'
+      : 'This console was started read-only, so it has no way to send a job. Copy the scripts above, ' +
+        'or restart it without --read-only.') + '</p>';
+  }
+  if (!c.ok) {
+    return '<p class="note" style="margin:12px 0 0">A check failed, so nothing can be sent. A chain is ' +
+      'all or nothing here: the stages are queued in order, and a stage queued before a later one is ' +
+      'refused would already be waiting in the queue.</p>';
+  }
+  var need = c.confirm_required;
+  var warn = '<p class="note" style="margin:12px 0 0">Sending queues ' + c.stages.length +
+    ' jobs, each waiting for the one before it (<code>--dependency=afterok</code>). They can be ' +
+    'cancelled from the Runs tab.</p>';
+  if (!need) {
+    return warn + '<div class="actions"><button class="btn go" id="dsend"' + (S.d.sending ? " disabled" : "") +
+      '>' + (S.d.sending ? "Sending..." : "Send the chain") + '</button></div>';
+  }
+  var why = [];
+  c.stages.forEach(function (p2, i) {
+    p2.checks.filter(function (ch) { return ch.confirm; }).forEach(function (ch) {
+      why.push("stage " + (i + 1) + " " + ch.label.toLowerCase() + ": " + ch.message);
+    });
+  });
+  return warn + '<div class="verdict ask" style="margin:14px 0 0"><b>Confirm before sending</b><span>' +
+    esc(why.join("; ")) + '</span></div>' +
+    '<div class="actions"><label class="dim" for="dconfirm">Type <b class="mono">chain</b> to confirm</label>' +
+    '<input type="text" id="dconfirm" class="mono" autocomplete="off" ' +
+    'style="border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:5px 10px;width:12ch" ' +
+    'value="' + esc(S.d.confirmText || "") + '">' +
+    '<button class="btn go" id="dsend"' + ((S.d.confirmText === "chain" && !S.d.sending) ? "" : " disabled") +
+    '>' + (S.d.sending ? "Sending..." : "Send the chain") + '</button></div>';
+}
+function renderChainPlan() {
+  var box = $("dprev"), c = S.d.plan;
+  var general = (S.d.problems || []).filter(function (p2) { return !p2.param; });
+  var any = c || general.length || S.d.voided;
+  $("dsplit").className = "nsplit" + (c ? " two" : "");
+  box.hidden = !any;
+  if (!any) { box.innerHTML = ""; return; }
+  box.className = "card sec";
+  box.innerHTML =
+    (S.d.voided && !c ? '<div class="verdict ask"><b>Something changed, so the plan was discarded</b>' +
+      '<span>A plan and its tokens describe one exact script per stage. Check the cluster again when ' +
+      'you are done editing.</span></div>' : "") +
+    (general.length ? '<ul class="probs">' + general.map(function (p2) {
+      return '<li class="prob ' + esc(p2.severity) + '">' + esc(p2.message) + '</li>'; }).join("") + '</ul>' : "") +
+    (c ? '<h3>The chain, stage by stage</h3>' + c.stages.map(function (p2, i) {
+      return '<div class="stage"><div class="shead"><span class="num">stage ' + (i + 1) + '</span>' +
+        '<span class="nm">' + esc(p2.tool) + '</span>' +
+        (p2.after != null ? '<span class="dim">after stage ' + (p2.after + 1) + '</span>' : "") + '</div>' +
+        planBodyHTML(p2, "_c" + i) + '</div>';
+    }).join("") + chainSubmitHTML(c) : "");
+}
+function usePreset(name) {
+  S.d.preset = name;
+  var p2 = (S.d.presets || []).filter(function (x) { return x.name === name; })[0];
+  if (!p2 || !p2.available) { renderDesign(); return; }
+  /* The preset's brief defaults fill only the fields that are still empty, so switching preset after
+     typing a target does not throw the target away. */
+  Object.keys(p2.brief).forEach(function (k) {
+    if (S.d.brief[k] == null || S.d.brief[k] === "") S.d.brief[k] = String(p2.brief[k]);
+  });
+  voidChain();
+  call("/api/presets/expand", {method: "POST", body: {preset: name, brief: S.d.brief}})
+    .then(function (j) {
+      S.d.problems = j.problems || [];
+      S.d.notes = j.notes || [];
+      if (j.ok) { S.d.stages = j.stages.map(function (st) { return {tool: st.tool, params: st.params, after: st.after}; }); }
+      showError(null); wireStages(); renderDesign();
+    }).catch(showError);
+}
+function wireStages() {
+  /* What the chain will fill in, shown per stage so a field nobody should type is not offered. The
+     server decides the real value at plan time; this is only the label and the note. */
+  S.d.stages.forEach(function (st, i) {
+    st.wired = null;
+    if (i === 0 || !S.d.links) { st.after = i === 0 ? null : st.after; return; }
+    if (st.after == null) st.after = i - 1;
+    var prev = S.d.stages[st.after];
+    var link = prev ? (S.d.links.links || []).filter(function (l) {
+      return l.from === prev.tool && l.to === st.tool; })[0] : null;
+    if (link) st.wired = {param: link.param, note: link.note};
+  });
+}
+function fillFromBrief() {
+  var gen = $("dgen") ? $("dgen").value : "rfd3";
+  call("/api/brief/apply", {method: "POST", body: {tool: gen, brief: S.d.brief}})
+    .then(function (j) {
+      S.d.problems = j.problems || [];
+      S.d.notes = j.notes || [];
+      if (j.ok) {
+        if (!S.d.stages.length) S.d.stages = [{tool: gen, params: {}, after: null}];
+        S.d.stages[0] = {tool: gen, params: j.params, after: null};
+        S.d.preset = null;
+      }
+      voidChain(); showError(null); wireStages(); renderDesign();
+    }).catch(showError);
+}
+function doChainPlan() {
+  S.d.planning = true; renderDesign();
+  call("/api/chain/plan", {method: "POST", body: {stages: S.d.stages.map(function (st) {
+      return {tool: st.tool, params: st.params, after: st.after}; })}})
+    .then(function (j) {
+      S.d.problems = j.problems || [];
+      S.d.plan = j.stages && j.stages.length ? j : null;
+      S.d.voided = false; S.d.sent = null; S.d.confirmText = "";
+      showError(null);
+    }).catch(function (e) { S.d.plan = null; showError(e); })
+    .then(function () { S.d.planning = false; renderDesign(); });
+}
+function doChainSubmit() {
+  if (!S.d.plan || S.d.sending) return;
+  S.d.sending = true; renderChainPlan();
+  call("/api/chain", {method: "POST", body: {
+      plan_tokens: S.d.plan.stages.map(function (p2) { return p2.plan_token; }), confirm: "true"}})
+    .then(function (j) { S.d.sent = j; showError(null); loadRuns(true); })
+    .catch(showError)
+    .then(function () { S.d.sending = false; renderChainPlan(); });
+}
+
 /* ---------- events ---------- */
 $("tab-runs").onclick = function () { setView("runs"); };
 $("tab-new").onclick = function () { setView("new"); };
+$("tab-design").onclick = function () { setView("design"); };
 $("tab-tools").onclick = function () { setView("tools"); };
 $("npick").onclick = pickTool;
 function onFormChange(e) {
@@ -1239,7 +1576,7 @@ $("nform").addEventListener("change", onFormChange);
 $("nform").addEventListener("click", function (e) {
   var b = e.target.closest && e.target.closest("[data-pick]");
   if (!b) return;
-  var inp = $("nform").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
+  var inp = $("nform").querySelector('[data-pickfor="' + b.dataset.pick + '"]');   /* a field id */
   if (inp) inp.click();
 });
 $("nform").addEventListener("change", function (e) {
@@ -1250,7 +1587,7 @@ $("nform").addEventListener("change", function (e) {
   inp.value = "";                     /* so picking the same file twice fires change again */
   if (msg) msg.textContent = "sending " + f.name + "…";
   call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {
-    var field = $("p-" + name);
+    var field = $(name);              /* data-pickfor carries the field id itself */
     if (!field) return;
     field.value = j.path;
     /* Dispatch rather than assigning S.values here: the input handler is what voids the plan,
@@ -1292,12 +1629,17 @@ $("nview").addEventListener("change", function (e) {
   if (e.target.name === "vpick") S.pick = e.target.value;
   if (e.target.id === "vlen") S.vlen = e.target.value;
 });
+function copyClick(e) {
+  var b = e.target.closest && e.target.closest("[data-copy]");
+  if (!b || !navigator.clipboard) return false;
+  var pre = $(b.dataset.copy);
+  if (!pre) return false;
+  navigator.clipboard.writeText(pre.textContent).then(function () { b.textContent = "Copied"; },
+                                                      function () { b.textContent = "Copy failed"; });
+  return true;
+}
 $("nprev").onclick = function (e) {
-  var src = S.plan || S.preview;                 // whichever script the panel is currently showing
-  if (e.target.id === "ncopy" && src && navigator.clipboard) {
-    navigator.clipboard.writeText(src.script).then(function () { e.target.textContent = "Copied"; },
-                                                   function () { e.target.textContent = "Copy failed"; });
-  }
+  if (copyClick(e)) return;
   if (e.target.id === "nsend") doSubmit();
 };
 $("nprev").addEventListener("input", function (e) {
@@ -1308,6 +1650,94 @@ $("nprev").addEventListener("input", function (e) {
   var b = $("nsend");
   if (b) b.disabled = !(S.plan && S.confirmText === S.plan.tool);
 });
+/* The Design tab. Three namespaces, dispatched the same way the New run form is: data-b is the
+   brief, data-cs<i> is one stage's parameters, and anything else is a control. */
+function onDesignChange(e) {
+  var el = e.target, ds = el.dataset || {};
+  var stageParam = Object.keys(ds).filter(function (k) { return /^cs\d+$/.test(k); })[0];
+  if (ds.b || stageParam || ds.after) voidChain();
+  if (ds.b) {
+    S.d.brief[ds.b] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
+    renderChainPlan();
+  } else if (stageParam) {
+    var i = parseInt(stageParam.slice(2), 10);
+    if (S.d.stages[i]) {
+      S.d.stages[i].params[ds[stageParam]] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
+    }
+    renderChainPlan();
+  } else if (ds.after) {
+    var k = parseInt(ds.after, 10);
+    if (S.d.stages[k]) S.d.stages[k].after = parseInt(el.value, 10);
+    wireStages(); renderDesign();
+  } else if (ds.sadv) {
+    S.d.adv[parseInt(ds.sadv, 10)] = el.checked; renderDesign();
+  } else if (el.id === "dadvtoggle") {
+    S.d.adv.brief = el.checked; renderDesign();
+  } else if (el.id === "dconfirm") {
+    S.d.confirmText = el.value.trim();
+    var b = $("dsend");                      // enabled in place: a redraw would steal the focus
+    if (b) b.disabled = !(S.d.plan && S.d.confirmText === "chain");
+  }
+}
+$("view-design").addEventListener("input", onDesignChange);
+$("view-design").addEventListener("change", onDesignChange);
+$("view-design").addEventListener("click", function (e) {
+  if (copyClick(e)) return;
+  var t = e.target, pre = t.closest && t.closest("[data-preset]");
+  if (pre) { usePreset(pre.dataset.preset); return; }
+  var drop = t.closest && t.closest("[data-dropstage]");
+  if (drop) {
+    var i = parseInt(drop.dataset.dropstage, 10);
+    S.d.stages.splice(i, 1);
+    /* A stage that followed one after the removed one has to be re-pointed, and a stage that
+       followed the removed one itself falls back to the stage before it. */
+    S.d.stages.forEach(function (st, k) {
+      if (st.after == null) return;
+      if (st.after === i) st.after = null;
+      else if (st.after > i) st.after -= 1;
+      if (st.after == null || st.after >= k) st.after = k === 0 ? null : k - 1;
+    });
+    if (S.d.stages.length) S.d.stages[0].after = null;
+    S.d.preset = null; voidChain(); wireStages(); renderDesign();
+    return;
+  }
+  if (t.id === "dfill") fillFromBrief();
+  if (t.id === "daddbtn") {
+    var tool = $("dadd") ? $("dadd").value : null;
+    if (tool) {
+      S.d.stages.push({tool: tool, params: {}, after: S.d.stages.length ? S.d.stages.length - 1 : null});
+      S.d.preset = null; voidChain(); wireStages(); renderDesign();
+    }
+  }
+  if (t.id === "dplanbtn") doChainPlan();
+  if (t.id === "dsend") doChainSubmit();
+});
+/* The brief's own file picker. Same route and same staging directory as the New run form; the field
+   id travels in data-pickfor, so one handler per panel is all it takes. */
+$("view-design").addEventListener("click", function (e) {
+  var b = e.target.closest && e.target.closest("[data-pick]");
+  if (!b) return;
+  var inp = $("view-design").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
+  if (inp) inp.click();
+});
+$("view-design").addEventListener("change", function (e) {
+  var inp = e.target;
+  if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
+  var f = inp.files[0], id = inp.dataset.pickfor;
+  var msg = $("view-design").querySelector('[data-pickmsg="' + id + '"]');
+  inp.value = "";
+  if (msg) msg.textContent = "sending " + f.name + "…";
+  call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {
+    var field = $(id);
+    if (!field) return;
+    field.value = j.path;
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    if (msg) msg.textContent = j.name + ", " + bytesText(j.bytes) + ", staged in uploads/";
+  }).catch(function (err) {
+    if (msg) msg.textContent = err.message || "could not stage that file";
+  });
+});
+
 $("refresh").onclick = function () { loadRuns(true); };
 $("q").oninput = function (e) { S.q = e.target.value; renderRuns(); };
 $("days").onchange = function (e) { S.days = +e.target.value; loadRuns(false); };
