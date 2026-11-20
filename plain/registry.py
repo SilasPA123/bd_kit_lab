@@ -439,6 +439,8 @@ REGISTRY = {
         best_for=["binder", "funnel"],
         params=dict(in_dir="directory of backbones, PDB or CIF (filled by the chain)",
                     hotspots="target residues, e.g. A384,A408 (empty = report only, reject nothing)",
+                    target_span="the target range the generator was pointed at, e.g. 403-546, which "
+                                "maps the hotspots onto a renumbered output (filled from the brief)",
                     anchors="binder residues that must themselves be at the interface",
                     cutoff="contact distance in A, default 6.0",
                     min_hotspots="how many must be contacted, default 1",
@@ -448,7 +450,9 @@ REGISTRY = {
         notes="Ported from pipeline_opt_v2 scripts/check_hotspot_contacts_opt.py: CA to CA, 6.0 A, ANY "
               "hotspot passes (requiring all of them is too strict for de novo binders), and a hotspot "
               "residue absent from the file is reported, not counted as a failure. Exits non-zero when "
-              "nothing survives, so the chain stops instead of designing sequences for nothing.",
+              "nothing survives, so the chain stops instead of designing sequences for nothing. It "
+              "measures on the GENERATOR'S output, whose target chain RFD3 renumbers from 1, so "
+              "`target_span` is what keeps the hotspots meaning the residues the brief named.",
     ),
     "filter_seqs": dict(
         category="filter", wired=True, gpu=False, uses_script="filter_seqs.py",

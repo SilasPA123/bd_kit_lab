@@ -475,6 +475,11 @@ SCHEMA = {
         min_hotspots=P("int", "How many of those hotspots must be contacted. 1 means any of them, "
                               "which is what pipeline_opt_v2 uses: de novo binders commonly bridge "
                               "one or two anchor residues.", default=1, min=1, max=20),
+        target_span=P("str", "The range of the target the generator was pointed at, e.g. "
+                             "403-546. The hotspots are mapped onto the structures by position, "
+                             "which is what makes them mean the same residues after a generator "
+                             "hands the target back renumbered (RFD3 does). Filled from the brief.",
+                      placeholder="403-546"),
         target_chain=P("str", "Which chain is the target.", default="A"),
         binder_chain=P("str", "Which chain is the binder.", default="B"),
         anchors=P("str", "Binder residues that must themselves sit at the interface.",

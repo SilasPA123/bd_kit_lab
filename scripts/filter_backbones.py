@@ -13,7 +13,16 @@ The rule, taken from `check_hotspot_contacts_opt.py` rather than reinvented:
   Requiring all of them at once is too strict for de novo binders, which commonly bridge one or two
   anchor residues. Raise it when you mean a real patch;
 - a hotspot residue that is not in the file is REPORTED and skipped, never counted as a failure.
-  Numbering mismatches are common and they are a different problem from a binder that missed;
+  Numbering mismatches are common and they are a different problem from a binder that missed. When
+  NONE of them is in the file there is nothing to measure at all, and this stage says so and stops
+  rather than reporting every design as a miss (which is what it used to do: the denominator
+  collapsed to zero and "contacts 0 of the 0 hotspots" read like a verdict about the binder);
+- `--target-span LO-HI` is the range of the target the generator was pointed at, and it is what
+  makes the two numbering frames line up. A generator does not have to hand the target back with
+  the numbering it was given, and RFD3 does not: its mmCIF carries auth_seq_id 1..N whatever the
+  contig said. The mapping needs no per-generator knowledge, only that the target chain is the same
+  residues in the same order, so the n-th residue of the span is the n-th residue of this chain.
+  That is checked against the chain's own length, never assumed;
 - `--anchors` are binder residues that must themselves be near the target, which is the other half
   of the opt_v2 check (a fixed motif that has to stay at the interface).
 
@@ -57,7 +66,54 @@ def parse_residues(text, default_chain):
     return out
 
 
-def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotspots):
+def parse_span(text):
+    """"403-546" -> (403, 546). Empty -> None."""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    m = re.match(r"^(-?\d+)\s*[-:]\s*(-?\d+)$", s)
+    if not m or int(m.group(1)) > int(m.group(2)):
+        raise SystemExit("cannot read %r as a target span: write it like 403-546" % s)
+    return int(m.group(1)), int(m.group(2))
+
+
+def map_hotspots(hotspots, target_nums, span, target_chain):
+    """Translate hotspot numbers from the target FILE's numbering into this structure's.
+
+    Returns (mapped, note). `mapped` is [(chain, number_to_look_up, label_to_report)] and `note` is
+    one line for the log, empty when no mapping was needed.
+
+    The brief says A522 because that is a residue of the target file. The structure measured here is
+    the generator's output, and RFD3 renumbers the target chain from 1, so A522 exists in neither
+    file nor measurement. Mapping by POSITION is what connects them: the target chain is the same
+    residues in the same order, so the n-th residue of the designed span is the n-th residue here.
+    The count is checked first, because a guessed offset would measure the wrong residues and still
+    write a report that looks exactly like a real one.
+    """
+    plain = [(c, n, "%s%d" % (c, n)) for c, n in hotspots]
+    if not span or not target_nums:
+        return plain, ""
+    lo, hi = span
+    want = hi - lo + 1
+    if len(target_nums) != want:
+        return plain, ("NOTE: the span %d-%d is %d residues but chain %s here has %d, so the "
+                       "hotspot numbers are used as they are and not mapped."
+                       % (lo, hi, want, target_chain, len(target_nums)))
+    if target_nums == list(range(lo, hi + 1)):
+        return plain, ""                        # the generator kept the numbering: nothing to do
+    mapped = []
+    for chain, num in hotspots:
+        if chain != target_chain or not (lo <= num <= hi):
+            mapped.append((chain, num, "%s%d" % (chain, num)))
+            continue
+        mapped.append((chain, target_nums[num - lo], "%s%d" % (chain, num)))
+    return mapped, ("NOTE: chain %s is numbered %d-%d here and %d-%d in the brief, so the hotspots "
+                    "were mapped by position: %s"
+                    % (target_chain, target_nums[0], target_nums[-1], lo, hi,
+                       ", ".join("%s -> %s%d" % (lab, c, n) for c, n, lab in mapped)))
+
+
+def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotspots, span=None):
     """Measure one structure. Returns a row for the report, with `keep` and `why`."""
     atoms = read_atoms(path)
     lengths = chain_lengths(atoms)
@@ -65,30 +121,37 @@ def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotsp
     binder = ca_coords(atoms, binder_chain)
     row = {"file": Path(path).name, "path": str(path),
            "target_len": lengths.get(target_chain, 0), "binder_len": lengths.get(binder_chain, 0),
-           "contacted": 0, "missing": 0, "min_dist": "", "distances": "", "keep": False, "why": ""}
+           "contacted": 0, "missing": 0, "present": 0, "target_range": "", "note": "",
+           "min_dist": "", "distances": "", "keep": False, "why": ""}
     if not target or not binder:
         row["why"] = ("chain %s or %s has no CA atoms (chains found: %s)"
                       % (target_chain, binder_chain, ",".join(sorted(lengths)) or "none"))
         return row
 
+    nums = sorted(target)
+    row["target_range"] = "%d-%d" % (nums[0], nums[-1])
+    mapped, note = map_hotspots(hotspots, nums, span, target_chain)
+    row["note"] = note
+
     dists, missing, contacted = [], 0, 0
-    for chain, num in hotspots:
+    for chain, num, label in mapped:
         if chain != target_chain:
             # A hotspot on another chain is a question this filter cannot answer, and answering it
             # as "no contact" would reject every design for a typo in the chain letter.
             missing += 1
-            dists.append("%s%s:other-chain" % (chain, num))
+            dists.append("%s:other-chain" % label)
             continue
         coord = target.get(num)
         if coord is None:
             missing += 1
-            dists.append("%s%s:absent" % (chain, num))
+            dists.append("%s:absent" % label)
             continue
         _, d = nearest(coord, binder)
-        dists.append("%s%s:%.2f" % (chain, num, d))
+        dists.append("%s:%.2f" % (label, d))
         if d <= cutoff:
             contacted += 1
     row["contacted"], row["missing"] = contacted, missing
+    row["present"] = len(mapped) - missing
     row["distances"] = " ".join(dists)
     numeric = [float(x.split(":")[1]) for x in dists if not x.split(":")[1][0].isalpha()]
     row["min_dist"] = "%.2f" % min(numeric) if numeric else ""
@@ -103,9 +166,15 @@ def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotsp
         if d > cutoff:
             anchor_bad.append("%s%s is %.2f A from the target" % (chain, num, d))
 
-    if hotspots and contacted < min_hotspots:
-        row["why"] = ("contacts %d of the %d hotspots within %.1f A, needs %d"
-                      % (contacted, len(hotspots) - missing, cutoff, min_hotspots))
+    if hotspots and not row["present"]:
+        # Not a verdict about this design. Kept separate from a miss so that `main` can refuse to
+        # judge at all instead of dropping everything for a numbering mismatch.
+        row["why"] = ("none of the hotspots (%s) is a residue of chain %s in this file, which is "
+                      "numbered %s, so there was nothing to measure"
+                      % (", ".join(lab for _, _, lab in mapped), target_chain, row["target_range"]))
+    elif hotspots and contacted < min_hotspots:
+        row["why"] = ("contacts %d of the %d hotspots present within %.1f A, needs %d"
+                      % (contacted, row["present"], cutoff, min_hotspots))
     elif anchor_bad:
         row["why"] = "anchor residues not at the interface: " + "; ".join(anchor_bad)
     else:
@@ -113,8 +182,8 @@ def judge(path, hotspots, anchors, target_chain, binder_chain, cutoff, min_hotsp
     return row
 
 
-COLUMNS = ("file", "keep", "why", "contacted", "missing", "min_dist", "binder_len", "target_len",
-           "distances")
+COLUMNS = ("file", "keep", "why", "contacted", "present", "missing", "min_dist", "binder_len",
+           "target_len", "target_range", "distances")
 
 
 def write_report(rows, out_dir, meta):
@@ -139,6 +208,10 @@ def main():
     ap.add_argument("--cutoff", type=float, default=6.0, help="CA to CA contact distance, A")
     ap.add_argument("--min-hotspots", type=int, default=1,
                     help="how many hotspots must be contacted (default 1: any of them)")
+    ap.add_argument("--target-span", default="",
+                    help="the range of the target the generator was pointed at, e.g. 403-546. The "
+                         "hotspots are then mapped onto this structure by position, which is what "
+                         "makes them mean the same residues after a generator renumbers the target")
     ap.add_argument("--target-chain", default="A")
     ap.add_argument("--binder-chain", default="B")
     ap.add_argument("--max-keep", type=int, default=0,
@@ -147,6 +220,7 @@ def main():
 
     hotspots = parse_residues(a.hotspots, a.target_chain)
     anchors = parse_residues(a.anchors, a.binder_chain)
+    span = parse_span(a.target_span)
     files = find_structures(a.in_dir)
     if not files:
         print("ERROR: no structure files under %s" % a.in_dir, file=sys.stderr)
@@ -163,8 +237,13 @@ def main():
         print("  NOTE: no hotspots given, so nothing is rejected on contact. This stage then only "
               "reports distances and copies everything through.")
 
-    rows = [judge(p, hotspots, anchors, a.target_chain, a.binder_chain, a.cutoff, a.min_hotspots)
-            for p in files]
+    if span:
+        print("  target span:  %d-%d (the numbering the hotspots are written in)" % span)
+    rows = [judge(p, hotspots, anchors, a.target_chain, a.binder_chain, a.cutoff, a.min_hotspots,
+                  span) for p in files]
+    for line in dict.fromkeys(r["note"] for r in rows if r["note"]):
+        print("  " + line)
+
     kept = [r for r in rows if r["keep"]]
     if a.max_keep > 0 and len(kept) > a.max_keep:
         kept.sort(key=lambda r: float(r["min_dist"]) if r["min_dist"] else float("inf"))
@@ -178,12 +257,35 @@ def main():
     summary = write_report(rows, out, {"stage": "filter_backbones", "cutoff": a.cutoff,
                                        "min_hotspots": a.min_hotspots,
                                        "hotspots": ["%s%d" % h for h in hotspots],
+                                       "target_span": ("%d-%d" % span) if span else "",
                                        "keep_dir": str(keep_dir)})
     print("\n  kept %d of %d -> %s" % (summary["kept"], summary["total"], keep_dir))
     for r in rows:
         if not r["keep"]:
             print("  [drop] %-40s %s" % (r["file"], r["why"]))
+    # A hotspot that is not in the structure is not a binder that missed, so this is not a result:
+    # it is a question asked in the wrong numbering. Reporting it as 0 of 0 contacts, which is what
+    # this did before, loses one real backbone and reads like the design's fault.
+    if hotspots and rows and not any(r["present"] for r in rows):
+        seen = sorted({r["target_range"] for r in rows if r["target_range"]})
+        sys.stdout.flush()        # one log file, two streams: without this the error lands first
+        print("ERROR: none of the hotspots exists in these structures, so nothing could be "
+              "measured and no backbone was judged.", file=sys.stderr)
+        print("  hotspots given:   %s" % ", ".join("%s%d" % h for h in hotspots), file=sys.stderr)
+        print("  chain %s here:     %s" % (a.target_chain, " / ".join(seen) or "no residues"),
+              file=sys.stderr)
+        if span:
+            print("  --target-span %d-%d was given but did not map them, so the chain length does "
+                  "not match the span. Check that the span is the one the generator was pointed at."
+                  % span, file=sys.stderr)
+        else:
+            print("  what to do:       pass --target-span LO-HI, the range of the target the "
+                  "generator was pointed at. The hotspots are then mapped onto this chain by "
+                  "position. RFD3 renumbers the target it hands back, so the numbering of your "
+                  "target file does not survive it.", file=sys.stderr)
+        return 1
     if not summary["kept"]:
+        sys.stdout.flush()
         print("ERROR: no backbone passed, so there is nothing to design sequences for. Loosen "
               "--cutoff or check that the hotspot numbering matches the target file.", file=sys.stderr)
         return 1

@@ -144,6 +144,14 @@ between, and on what grounds. Four are available, each an ordinary CPU job of it
 | `filter_structures` | after a predictor | anything under an ipTM, pLDDT, pTM or ranking-score floor, with the survivors' inputs re-emitted so a second predictor folds exactly them |
 | `combine_targets` | after two predictors | the AND-gate: ranks by `min()` across targets, and a design that is missing on one side never passes |
 
+One thing about the first of those is worth knowing, because it looks like a detail and is not. The hotspots
+you write in the brief are residues of your target FILE, and the filter measures on the generator's OUTPUT. Those
+are not always the same numbering: RFD3 hands the target back numbered from 1 whatever range it was pointed at.
+So the brief's target range travels to the filter as well, and the hotspots are mapped onto each structure by
+position, after checking that the target chain really has as many residues as the range. If nothing maps, the
+stage says so and stops rather than reporting every design as a miss, which is what it did the first time a real
+chain ran through it: a backbone contacting two of three hotspots at 5.3 and 5.9 A was dropped as "0 of the 0".
+
 That last one is why "screen everything with ESMFold2, gate, then run AF3 only on what is left" is one run
 here instead of two runs and a spreadsheet. Each filter writes a `report.tsv` saying what it kept, what it
 dropped and why, so the funnel can be read afterwards.

@@ -95,7 +95,18 @@ the login node.
                          never passes). The thresholds are ported from pipeline_opt_v2, not invented. Three
                          invariants are pinned by tests: a threshold that is off keeps everything, an absent
                          number is never read as zero, and `seed-*/` copies of one prediction are skipped. ipSAE,
-                         pDockQ and the Ramachandran fraction are NOT computed here, so no gate offers them
+                         pDockQ and the Ramachandran fraction are NOT computed here, so no gate offers them.
+                         A fourth invariant was learned the expensive way (first live chain, 2026-11-20): a
+                         hotspot the structure does not contain is NOT a binder that missed. `filter_backbones`
+                         measures on the GENERATOR'S output, and RFD3 hands the target back as auth_seq_id 1..N
+                         whatever the contig said (`rfd3_to_pdb.py` only renumbers the binder, so the loss is
+                         upstream of it). A522 of a target numbered 403-546 therefore existed nowhere downstream,
+                         the gate reported "contacts 0 of the 0 hotspots" and dropped a backbone that was in fact
+                         touching two hotspots at 5.3 and 5.9 A. Fixed by `target_span`, which `pipeline.build`
+                         fills from the brief's `target_range`: the hotspots are mapped onto the structure BY
+                         POSITION, checked against the chain's own length, so no per-generator knowledge is needed
+                         and a generator that keeps its numbering is left alone. When nothing maps, the stage
+                         refuses to judge and names both numberings instead of failing every design
 - `scripts/`             code that runs ON the cluster (copied there by `launch.py push`), including the two
                          conversions a chain needs: `rfd3_to_pdb.py` (mmCIF to PDB, target chain A, binder chain B
                          renumbered from 1, roles decided by SIZE and refused when ambiguous) and

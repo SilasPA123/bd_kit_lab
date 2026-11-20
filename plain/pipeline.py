@@ -55,7 +55,19 @@ ROLE_TITLES = {
 #: are `A384,A408` for the backbone filter and `[A384,A408]` for rfd1, and a filter stage given the
 #: bracketed form would reject every design for a typo. Nothing is inferred from a pattern.
 BRIEF_TO_PARAM = {
-    "filter_backbones": {"hotspots": "hotspots", "target_chain": "target_chain"},
+    "filter_backbones": {"hotspots": "hotspots", "target_chain": "target_chain",
+                         "target_range": "target_span"},
+}
+
+#: Why a particular one of those was written, where the generic sentence would be too vague to act
+#: on. Keyed (tool, param). The notes are read by the person doing the final check, so a value whose
+#: purpose is not obvious from its name needs its own line.
+BRIEF_WHY = {
+    ("filter_backbones", "target_span"):
+        "the filter measures on the GENERATOR'S output, and a generator does not have to hand the "
+        "target back with the numbering it was given (RFD3 renumbers it from 1). The span is what "
+        "maps A522 onto whichever residue that is here, by position, checked against the chain's "
+        "own length. Without it a perfectly good backbone is dropped for a numbering mismatch.",
 }
 
 #: A step's one-line description, built from its own parameters. This is what the flowchart node and
@@ -64,6 +76,7 @@ _DESCRIBE = {
     "filter_backbones": lambda p: (
         ("hotspot contact: %s of %s within %s A"
          % (p.get("min_hotspots", 1), p.get("hotspots") or "none given", p.get("cutoff", 6.0)))
+        + (", numbered as in %s" % p["target_span"] if p.get("target_span") else "")
         + (", keep %s closest" % p.get("max_keep")
            if str(p.get("max_keep", "0")) not in ("0", "") else "")),
     "filter_seqs": lambda p: ", ".join(
@@ -339,9 +352,10 @@ def build(pipeline, staging=None):
                 continue
             if s["params"].get(param) in (None, ""):
                 s["params"][param] = str(val)
+                why = BRIEF_WHY.get((s["tool"], param)) or (
+                    "so this gate is about the same residues the generator was aimed at")
                 notes.append({"stage": s["index"], "tool": s["tool"], "param": param,
-                              "message": "taken from the brief's %s, so this gate is about the same "
-                                         "residues the generator was aimed at" % field})
+                              "message": "taken from the brief's %s: %s" % (field, why)})
 
     stages = [{"tool": s["tool"], "params": dict(s["params"]), "after": s.get("after"),
                "root": bool(s.get("root")), "label": s.get("label", ""),

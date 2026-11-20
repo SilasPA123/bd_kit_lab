@@ -885,6 +885,8 @@ def filter_backbones(p, t, out, prof):
              "--max-keep", str(p.get("max_keep", 0))]
     if p.get("hotspots"):
         flags += ["--hotspots", str(p["hotspots"])]
+    if p.get("target_span"):
+        flags += ["--target-span", str(p["target_span"])]
     if p.get("anchors"):
         flags += ["--anchors", str(p["anchors"])]
     return _filter_cmd(prof, "filter_backbones.py", flags)

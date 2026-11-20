@@ -8,7 +8,8 @@ not there to look at. So what is pinned here is mostly the asymmetry:
 - a threshold that is off must keep everything, never silently keep nothing;
 - a number that is ABSENT must never be read as zero (a monomer has no ipTM, and 0.0 would fail a
   gate it was never asked to pass);
-- a hotspot residue that is not in the file is reported, not counted as a miss;
+- a hotspot residue that is not in the file is reported, not counted as a miss, and when NONE of
+  them is in the file the stage refuses to judge instead of dropping everything;
 - the seed-*/ copies AF3 writes of the same prediction must not be counted again, because in
   pipeline_bdark a glob that reached into them re-admitted designs an earlier stage had rejected;
 - record 0 of a ProteinMPNN FASTA is the native sequence, and every input builder in this lab drops
@@ -19,6 +20,8 @@ Nothing here touches a cluster: the scripts are stdlib and run in-process with a
 
     python -m unittest discover -s tests/unit -v
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -41,6 +44,14 @@ def run(mod, *args):
     """Run one filter script's main() with argv, returning its exit code."""
     with mock.patch.object(sys, "argv", [mod.__name__] + [str(a) for a in args]):
         return mod.main()
+
+
+def run_text(mod, *args):
+    """Same, but returns (rc, stdout, stderr). The diagnosis IS the product in some of these."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = run(mod, *args)
+    return rc, out.getvalue(), err.getvalue()
 
 
 def pdb(path, target_xyz, binder_xyz, target_first=400, binder_first=1):
@@ -191,6 +202,94 @@ class Backbones(unittest.TestCase):
         rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out)
         self.assertEqual(rc, 0)
         self.assertIn("fromcif.cif", [p.name for p in (self.out / "keep").iterdir()])
+
+
+class HotspotNumbering(unittest.TestCase):
+    """The numbering the hotspots are written in is not the one the measurement happens in.
+
+    Found on a live chain, not here: rfd3 -> filter_backbones dropped its only backbone with
+    "contacts 0 of the 0 hotspots within 6.0 A, needs 1". The brief said A522,A529,A536, which are
+    residues of lov2_5djt_chaina.pdb (numbered 403-546). RFD3 hands the target back as auth_seq_id
+    1..144 whatever the contig said, and the converter faithfully keeps what it is given, so the
+    filter was asked about residues that exist in the target file and in nothing downstream of it.
+
+    Two things are pinned. The mapping, which goes by POSITION and is checked against the chain's
+    own length rather than assumed, because a guessed offset measures the wrong residues and still
+    writes a report that looks like a real one. And the refusal: a question asked in the wrong frame
+    is not a verdict about a binder, and "0 of the 0" read like one.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.inp = self.d / "in"
+        self.out = self.d / "out"
+        self.inp.mkdir()
+        # The generator's output: the target renumbered from 1, three residues along x, the binder
+        # 4 A above the first one. In the brief's numbering that first residue is A403.
+        pdb(self.inp / "RFD_0.pdb", [(0, 0, 0), (5, 0, 0), (10, 0, 0)], [(0, 0, 4.0)],
+            target_first=1)
+
+    def test_hotspots_in_the_target_files_numbering_are_mapped_onto_a_renumbered_output(self):
+        rc, out, _ = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--hotspots", "A403", "--target-span", "403-405")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((self.out / "keep" / "RFD_0.pdb").is_file())
+        row = {r["file"]: r for r in tsv(self.out)}["RFD_0.pdb"]
+        self.assertEqual(row["min_dist"], "4.00")
+        self.assertIn("A403:4.00", row["distances"],
+                      "the report speaks the brief's numbering, which is the one you can look up")
+        self.assertIn("mapped by position", out, "a silent mapping is the thing to avoid")
+        self.assertIn("A403 -> A1", out)
+
+    def test_the_mapping_still_discriminates(self):
+        """It would be no use if it mapped everything onto a contact. A404 is the second residue,
+        6.4 A from the binder, so it is outside a 6.0 A cutoff."""
+        rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                 "--hotspots", "A404", "--target-span", "403-405")
+        self.assertEqual(rc, 1)
+        row = {r["file"]: r for r in tsv(self.out)}["RFD_0.pdb"]
+        self.assertEqual(row["present"], "1", "the residue exists, it is just not contacted")
+        self.assertIn("contacts 0 of the 1 hotspots present", row["why"])
+
+    def test_hotspots_that_exist_nowhere_stop_the_stage_with_their_own_diagnosis(self):
+        """The live failure. What matters is that it does NOT come out as a verdict about the
+        design: no backbone is judged, the message names both numberings, and it says what to do."""
+        rc, _, err = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--hotspots", "A522,A529,A536")
+        self.assertEqual(rc, 1)
+        self.assertIn("none of the hotspots exists in these structures", err)
+        self.assertIn("A522, A529, A536", err, "it names what it was asked for")
+        self.assertIn("1-3", err, "and what the file actually has")
+        self.assertIn("--target-span", err, "and what to do about it")
+        row = {r["file"]: r for r in tsv(self.out)}["RFD_0.pdb"]
+        self.assertNotIn("contacts 0 of the 0", row["why"],
+                         "the old message read like the binder had missed")
+        self.assertIn("nothing to measure", row["why"])
+
+    def test_a_span_whose_length_does_not_match_the_chain_is_not_guessed_at(self):
+        """If the count is wrong then the n-th residue of the span is not the n-th residue here, so
+        there is no mapping to be had and taking the numbers as they are is the honest fallback."""
+        rc, out, err = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                                "--hotspots", "A403", "--target-span", "403-546")
+        self.assertEqual(rc, 1, "A403 is not in a chain numbered 1-3, so nothing is measurable")
+        self.assertIn("not mapped", out)
+        self.assertIn("chain length does not match the span", err)
+
+    def test_a_target_that_kept_its_numbering_is_left_alone(self):
+        """The other generator behaviour, and the reason the mapping is by position rather than by
+        an offset: when the output already speaks the brief's numbering there is nothing to do."""
+        pdb(self.inp / "kept.pdb", [(0, 0, 0), (5, 0, 0)], [(0, 0, 4.0)], target_first=403)
+        (self.inp / "RFD_0.pdb").unlink()
+        rc, out, _ = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--hotspots", "A403", "--target-span", "403-404")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("mapped by position", out)
+        self.assertIn("A403:4.00", {r["file"]: r for r in tsv(self.out)}["kept.pdb"]["distances"])
+
+    def test_a_span_that_is_not_a_range_is_refused_before_anything_runs(self):
+        with self.assertRaises(SystemExit):
+            run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
+                "--hotspots", "A403", "--target-span", "403")
 
 
 class Sequences(unittest.TestCase):

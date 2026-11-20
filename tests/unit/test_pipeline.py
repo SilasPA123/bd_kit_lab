@@ -284,6 +284,21 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(note, "a value that appeared by itself cannot be audited")
         self.assertIn("aimed at", note[0]["message"])
 
+    def test_the_gate_is_also_told_which_numbering_those_hotspots_are_in(self):
+        """The residues alone are not enough, which cost a live run. The filter measures on the
+        GENERATOR'S output, and RFD3 hands the target back renumbered from 1, so A384 was a residue
+        of the target file and of nothing the filter could see: it reported "0 of the 0 hotspots"
+        and threw away a backbone that was contacting two of them at 5.3 and 5.9 A. The span travels
+        with the hotspots so the two numberings can be lined up by position."""
+        b = self.build(FUNNEL)
+        self.assertEqual(b["stages"][1]["params"]["target_span"], BRIEF["target_range"])
+        note = [n for n in b["notes"] if n.get("param") == "target_span"]
+        self.assertTrue(note)
+        self.assertIn("renumbers", note[0]["message"], "and the note gives the real reason")
+        self.assertIn("numbered as in 310-503",
+                      pipeline.describe("filter_backbones", b["stages"][1]["params"]),
+                      "the flowchart node and the final check say it too")
+
     def test_a_value_typed_into_a_step_beats_one_the_brief_implied(self):
         s = [dict(x) for x in FUNNEL]
         s[1] = {"tool": "filter_backbones", "params": {"hotspots": "A999"}}
