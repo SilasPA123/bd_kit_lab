@@ -33,15 +33,16 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import (api, core, metrics, outputs as out_mod, plan as planning, schema,  # noqa: E402
-                   structure, submit as submitting, uploads as up_mod, validate)
+from plain import (api, core, demo as demo_mod, metrics, outputs as out_mod,  # noqa: E402
+                   plan as planning, schema, structure, submit as submitting,
+                   uploads as up_mod, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
 _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "squeue_failed": 502,
            "no_such_plan": 409, "plan_changed": 409, "plan_failed_checks": 409,
-           "confirmation_required": 428, "read_only": 403,
+           "confirmation_required": 428, "read_only": 403, "demo_mode": 403,
            "mkdir_failed": 502, "upload_failed": 502, "sbatch_failed": 502, "write_failed": 502,
            "unknown_path": 400, "nothing_chosen": 400, "too_big": 413, "fetch_failed": 502,
            "empty_file": 400, "no_staging": 403,
@@ -96,13 +97,18 @@ class TtlCache(object):
 
 
 def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
-               outputs_dir=None, uploads_dir=None):
+               outputs_dir=None, uploads_dir=None, demo=False):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
     and without one this server has no way to submit: the route is still there, and it refuses.
 
     `audit_log` is a path, and tests must pass one of their own: the default is the kit's `audit.log`,
     which is a record of real submissions, and a test run writing into it would put entries there that
     never happened. That is exactly what the first version of this did.
+
+    `demo` does not change a single route. It says that the answers this app serves are fixtures
+    (see `plain/demo.py`), so `/api/me` can report it and the page can say so permanently. It is a
+    flag and not a guess from the transport's type on purpose: a server that serves fixtures without
+    saying so is the one way this feature could mislead somebody.
     """
     app = FastAPI(title="plain", docs_url=None, redoc_url=None, openapi_url=None)
     cache = TtlCache(ttl)
@@ -175,7 +181,8 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     @app.get("/api/me")
     def me():
         return {"user": prof["ssh"]["user"], "host": prof["ssh"]["host"], "partition": prof["slurm"]["partition"],
-                "runs_dir": prof["runs"]["base_dir"], "read_only": writer is None}
+                "runs_dir": prof["runs"]["base_dir"], "read_only": writer is None,
+                "demo": bool(demo), "demo_note": demo_mod.NOTE if demo else ""}
 
     @app.get("/api/tools")
     def tools():
@@ -263,6 +270,9 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         between is caught as well.
         """
         if writer is None:
+            if demo:
+                raise submitting.SubmitError("demo_mode", demo_mod.NOTE,
+                                             "restart without --demo, once the cluster is reachable, to submit")
             raise submitting.SubmitError("read_only", "this console was started read-only",
                                          "restart it without --read-only to be able to submit")
         body = await request.json()
@@ -395,6 +405,9 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     async def run_cancel(run_id: str, request: Request):
         """scancel a job of this user's. The id comes from the body and is checked against squeue."""
         if writer is None:
+            if demo:
+                raise submitting.SubmitError("demo_mode", demo_mod.NOTE,
+                                             "a fixture job has nothing to cancel")
             raise submitting.SubmitError("read_only", "this console was started read-only",
                                          "restart it without --read-only to be able to cancel")
         body = await request.json()
@@ -419,22 +432,41 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--read-only", action="store_true",
                     help="serve without the ability to submit at all (no writer is created)")
+    ap.add_argument("--demo", action="store_true",
+                    help="no cluster at all: every cluster answer is fixture data and nothing can be "
+                         "submitted. For trying the interface out before it is pointed at a cluster")
     a = ap.parse_args()
     import uvicorn
-    prof = core.load_profile(a.profile)
+    # A demo must start on a machine that has never been set up: `cluster_profile.json` is written by
+    # the setup, and refusing to start without one would shut the door on the person most likely to
+    # want a look first. demo.profile falls back to the shared lab_profile with its placeholders.
+    prof = demo_mod.profile(a.profile) if a.demo else core.load_profile(a.profile)
     token = secrets.token_urlsafe(24)
     # Reading and writing use different objects on purpose: everything the page reads goes through a
     # transport that refuses every write verb, and the one route that writes cannot borrow it.
-    writer = None if a.read_only else submitting.SshWriter(prof)
+    # In demo mode no ssh object of either kind is constructed: not a writer, and not even a reader.
+    writer = None if (a.read_only or a.demo) else submitting.SshWriter(prof)
     # Downloading is reading, so a read-only console still gets a fetcher. Staging a picked file
     # is a local WRITE, inside the kit, so a read-only console does not get a staging directory
     # and its file picker refuses: --read-only means this console changes nothing, here included.
-    app = create_app(prof, ReadOnlyTransport(SshTransport(prof)), token, writer=writer,
-                     fetcher=out_mod.SshFetcher(prof),
-                     uploads_dir=None if a.read_only else ROOT / "uploads")
+    # Demo mode does stage, in its own directory, because the file picker is one of the things
+    # somebody trying this out most needs to try.
+    if a.demo:
+        # Both local directories are the demo's own. A fixture download named after today's date and
+        # a real tool, sitting among real downloads, is the kind of thing nobody untangles later.
+        reader, fetcher = demo_mod.DemoTransport(prof), demo_mod.DemoFetcher()
+        up_dir, out_dir = demo_mod.staging_dir(), demo_mod.outputs_dir()
+    else:
+        reader, fetcher = ReadOnlyTransport(SshTransport(prof)), out_mod.SshFetcher(prof)
+        up_dir, out_dir = (None if a.read_only else ROOT / "uploads"), None
+    app = create_app(prof, reader, token, writer=writer, fetcher=fetcher,
+                     uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo)
     url = "http://127.0.0.1:%d/" % a.port
-    print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
-                                        prof["ssh"]["user"], prof["ssh"]["host"], url))
+    if a.demo:
+        print("plain UI in DEMO MODE: %s\n%s" % (demo_mod.NOTE, url))
+    else:
+        print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
+                                            prof["ssh"]["user"], prof["ssh"]["host"], url))
     if not a.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")

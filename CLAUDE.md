@@ -69,6 +69,16 @@ the login node.
                          `/api/runs/{id}/outputs` and `/metrics`. Writing, and only through a `Writer`: `POST
                          /api/runs` (send a plan by its token), `/fetch` (download, which writes only on THIS machine)
                          and `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
+- `plain/demo.py`        demo mode: `ui/server.py --demo` (or `plain-console.sh --demo`, `Plain Console.bat --demo`)
+                         swaps the transport for one that answers every read from fixtures, so the whole console
+                         works with NO cluster and no setup (it falls back to `lab_profile.json` when there is no
+                         `cluster_profile.json`, so a fresh clone can open it). No writer is created, so submitting
+                         and cancelling are impossible rather than merely refused. Real: the schema, validation,
+                         `/api/preview` (the actual renderer), the plan, the structure viewer for a local file, the
+                         file picker, the metrics parsers. Fixture: jobs, states, logs, queue, node capacity, output
+                         listings and downloaded CONTENT. Each of those says so in its own text, `/api/me` reports
+                         `demo`, and the page shows a banner with no way to dismiss it. Demo staging and downloads
+                         go to `uploads/demo/` and `outputs/demo/`, never among the real ones
 - `tests/unit/`          tests that never touch a cluster; `tests/smoke.fasta` etc. are tiny smoke inputs
 - `projects/`            THIS person's work: one folder per project (inputs, notes, LOG.md). Not part of the kit.
 - `outputs/`             files downloaded from the cluster (git-ignored)

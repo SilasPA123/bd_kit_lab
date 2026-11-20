@@ -66,6 +66,21 @@ is not set up for the cluster yet, and offers to do that too. Say yes. The setup
 Everything that writes on the cluster is described first and asks you. You can stop at any point and run it again:
 `python setup.py`.
 
+### Looking at the console before any of that
+
+If you would rather see what this is before setting anything up, start the launcher with `--demo`:
+
+| System | Command |
+|---|---|
+| Windows | `"Plain Console.bat" --demo` in a terminal opened in this folder |
+| macOS | `./plain-console.command --demo` |
+| Linux | `./plain-console.sh --demo` |
+
+That needs no NetID, no key and no setup at all. The console opens with made-up jobs, logs and results, and a red
+banner at the top saying so. Everything you build in it is real: the parameters, the checks and the exact job
+script come from the same code a real run uses. Only the answers that would have come from the cluster are
+invented, and nothing can be submitted from a demo.
+
 ## 3. Open the console
 
 Double-click the same launcher again:

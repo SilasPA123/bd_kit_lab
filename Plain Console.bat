@@ -64,6 +64,11 @@ if not exist "ui\.venv\.ready" (
 
 rem Labels instead of a parenthesised block: `set /p` inside a block needs delayed expansion,
 rem which is one more thing to get wrong in a file nobody will read.
+rem --demo needs no cluster and no setup, so it skips the questions below entirely. That is the
+rem whole point of it: whoever has just copied this folder and wants a look has no profile yet.
+set "DEMO=no"
+echo %* | findstr /C:"--demo" >nul && set "DEMO=yes"
+if "%DEMO%"=="yes" goto :haveprofile
 if exist "cluster_profile.json" goto :haveprofile
 echo The environment is ready, but this computer is not set up for the cluster yet.
 echo The setup asks you a few questions and takes about five minutes. You will need your
@@ -80,10 +85,12 @@ if exist "cluster_profile.json" goto :haveprofile
 echo.
 echo There is no cluster_profile.json, so the console has nothing to show.
 echo Run this file again when you want to set the machine up, or read START_HERE.md.
+echo To look at the console with no cluster at all, run it with --demo.
 goto :fail
 
 :haveprofile
 
+if "%DEMO%"=="yes" echo Starting in DEMO MODE: no cluster, fixture data, nothing can be submitted.
 echo Starting the console. The browser opens on its own.
 echo Keep this window open while you use it. Press Ctrl+C here to stop.
 echo.

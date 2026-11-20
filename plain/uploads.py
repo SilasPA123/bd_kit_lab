@@ -122,5 +122,9 @@ def listing(dest, limit=50):
     if not d.is_dir():
         return []
     files = [f for f in d.iterdir() if f.is_file()]
-    files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    # st_mtime_ns, not st_mtime: the float has about microsecond resolution and two files staged in
+    # the same second compared equal, so "newest first" came out in whatever order the directory
+    # happened to list them. The name is a tiebreak, so the order is at least stable when even the
+    # nanosecond stamps match.
+    files.sort(key=lambda f: (f.stat().st_mtime_ns, f.name), reverse=True)
     return [{"path": str(f.resolve()), "name": f.name, "bytes": f.stat().st_size} for f in files[:limit]]

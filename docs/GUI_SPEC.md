@@ -454,6 +454,25 @@ short GPU job into an empty output directory.
    it is a different feature from these two and belongs with the setup wizard, which decides where a person's
    files live.
 
+8. **Built, 2026-11-19.** Demo mode (`--demo`, `plain/demo.py`): the console against fixtures, with no cluster
+   and no setup. It swaps exactly one object, the transport, so every read path runs its real code; it creates
+   no writer, so submitting and cancelling are impossible rather than refused; and it falls back to
+   `lab_profile.json`, so a folder that has never been set up can still open it. The launchers let `--demo`
+   past their "this machine is not set up yet" gate for that reason.
+
+   The design question here was not how to fake a cluster but how to make the fake impossible to mistake for
+   one. Four places say it, and they share one string (`demo.NOTE`): the banner, which has no close button;
+   `/api/me`; the refusals, which name demo mode and not `--read-only`, because naming the wrong one sends
+   somebody looking for a flag they never passed; and the text of each fixture itself, so a log or a downloaded
+   file that leaves the page still says what it is. Downloads and staged files go to `outputs/demo/` and
+   `uploads/demo/`, never among the real ones.
+
+   What this cost in fidelity is worth recording: the fixtures had to use AF3's real file names
+   (`_summary_confidences.json`, not `_confidences.json`) before `metrics.collect` would read them, and the
+   "file not on the cluster" answer had to be `structure._NO_FILE` exactly, or a missing file came back as a
+   broken one. Both were caught by tests, and both are the same lesson: a fixture that is close is a fixture
+   that demos the wrong behaviour.
+
 Chained recipes (one button for a whole funnel, with `--dependency=afterok`) are deliberately not in this
 design. They belong after step 4 has been used in anger for a while.
 

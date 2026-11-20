@@ -226,6 +226,19 @@ class LauncherModeTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row[0], "100755", row[-1] + " is mode " + row[0] + " in git")
 
+    def test_the_batch_file_still_has_windows_line_endings(self):
+        """cmd.exe reads a .bat line by line and CR is part of the terminator it expects. A file that
+        arrives with bare LF breaks in ways that look like the script's own logic.
+
+        This guard exists because an edit to that file quietly rewrote every line to LF and nothing
+        in the suite noticed: `.gitattributes` says eol=crlf, which fixes what a fresh CLONE gets
+        and does nothing for the working copy somebody is editing.
+        """
+        raw = (ROOT / "Plain Console.bat").read_bytes()
+        self.assertEqual(raw.count(b"\n") - raw.count(b"\r\n"), 0,
+                         "Plain Console.bat has bare LF line endings")
+        self.assertGreater(raw.count(b"\r\n"), 50, "that file should not be nearly empty either")
+
     def test_the_batch_file_is_not_marked_executable(self):
         """cmd.exe does not care, and a 100755 .bat only confuses a diff."""
         try:

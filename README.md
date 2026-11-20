@@ -151,6 +151,7 @@ once per computer, `gh auth status` to see who you are, and
 | `python setup.py` | The setup, step by step, in a terminal. The launcher offers to run it for you |
 | [CLAUDE_SETUP_PROMPT.md](CLAUDE_SETUP_PROMPT.md) | The same setup for people who do use Claude Code |
 | [CLAUDE.md](CLAUDE.md) | Rules and architecture, loaded automatically if you use Claude Code here |
+| `plain-console.sh --demo` | A look at the console with no cluster and no setup: made-up jobs and results, a banner saying so, and nothing can be submitted. On Windows, `"Plain Console.bat" --demo` |
 
 Everyone runs it as themselves: your own NetID, your own ssh key, your own directories on the cluster.
 There is no shared server and nothing here holds a credential. Your profile (`cluster_profile.json`) is

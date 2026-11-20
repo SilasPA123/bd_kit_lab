@@ -88,7 +88,14 @@ if [ ! -f ui/.venv/.ready ]; then
   echo
 fi
 
-if [ ! -f cluster_profile.json ]; then
+# --demo needs no cluster and no setup, so it skips the questions below entirely. That is the whole
+# point of it: the person who has just cloned this and wants a look is the one with no profile yet.
+DEMO=no
+for arg in "$@"; do
+  [ "$arg" = "--demo" ] && DEMO=yes
+done
+
+if [ "$DEMO" = no ] && [ ! -f cluster_profile.json ]; then
   echo "The environment is ready, but this computer is not set up for the cluster yet."
   echo "The setup asks you a few questions and takes about five minutes. You will need your"
   echo "Duke password and a Duo approval once, to install your ssh key."
@@ -100,9 +107,15 @@ if [ ! -f cluster_profile.json ]; then
     *) echo; ui/.venv/bin/python setup.py; echo ;;
   esac
 fi
-[ -f cluster_profile.json ] || fail "There is no cluster_profile.json, so the console has nothing to show.
-Run this file again when you want to set the machine up, or read START_HERE.md."
+if [ "$DEMO" = no ] && [ ! -f cluster_profile.json ]; then
+  fail "There is no cluster_profile.json, so the console has nothing to show.
+Run this file again when you want to set the machine up, or read START_HERE.md.
+To look at the console with no cluster at all, run:  ./plain-console.sh --demo"
+fi
 
+if [ "$DEMO" = yes ]; then
+  echo "Starting in DEMO MODE: no cluster, fixture data, nothing can be submitted."
+fi
 echo "Starting the console. The browser opens on its own."
 echo "Keep this window open while you use it. Press Ctrl+C here to stop."
 echo
