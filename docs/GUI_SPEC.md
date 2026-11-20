@@ -514,7 +514,8 @@ short GPU job into an empty output directory.
    with it, so those five gaps travel with the preset into the UI. The `bdark` preset is listed and refuses:
    its binders come from a dual-target driver that optimises one sequence through both AF2 multimers at once,
    and generating against one target then folding against a second is a different, worse method that would be
-   wearing the name. `presets.dropped_params` is a test that every parameter a preset sets still exists; it
+   wearing the name. (Both of those changed in step 11: the presets carry their filters now, and the
+   dual-target preset is offered as the VALIDATION half, with the generation still named as missing.) `presets.dropped_params` is a test that every parameter a preset sets still exists; it
    caught `temperature` against the adapter's `temp` on the first run.
 
 10. **Built, 2026-11-20.** A target by its accession (`plain/pdbfetch.py`, `POST /api/target/fetch`).
@@ -537,6 +538,69 @@ short GPU job into an empty output directory.
     public databases and sends them an accession and a generic client name. No NetID, no path, no
     file, nothing about what is being designed. The tests inject the opener and never make a
     request; the live check was done by hand (5DJT, 1TNF, P01375).
+
+11. **Rebuilt, 2026-11-20.** The Design tab is the **Pipeline tab**, and the kit can express a funnel.
+
+    The criticism that caused it was exact: runs were being submitted one tool at a time, and the
+    presets admitted as much. `plain_funnel` carried the line "no filter between stages: every
+    sequence from stage 2 is folded in stage 3", and the preset named after pipeline_opt_v2 skipped
+    the hotspot check and the ipTM gate, which are most of what opt_v2 IS. A pipeline without its
+    filters is not a cheaper version of that pipeline; it is a different experiment with the same
+    tools, and its output looks comparable while not being.
+
+    **Filters are stages.** Four of them (`filter_backbones`, `filter_seqs`, `filter_structures`,
+    `combine_targets`), each an ordinary CPU job running one stdlib script from `scripts/`. Making
+    them stages rather than a post-processing step inside another tool bought three things: they
+    reuse plan, preview, submit, runs and logs unchanged; a threshold can be changed and re-run for
+    the price of one CPU job without generating anything again; and they appear as literal nodes in
+    the flowchart, which is the honest picture of where work is dropped. The thresholds are ported
+    from pipeline_opt_v2's own scripts, not invented: 6.0 A CA to CA with any hotspot a pass, the
+    best `global_score` per backbone (its stage 2.6), at most 40 percent of one residue, ipTM 0.70
+    and mean binder pLDDT 70 (its stage 4.6).
+
+    Three invariants are pinned by tests, each of them a way a filter could quietly ruin a campaign:
+    a threshold that is switched off keeps everything rather than nothing; an absent number is never
+    read as zero, because a monomer has no ipTM and rejecting it for failing a question nobody asked
+    is worse than not asking; and `seed-*/` directories are skipped, which in pipeline_bdark is the
+    difference between a correct count and re-admitting designs the hotspot stage had deliberately
+    moved away. ipSAE, pDockQ and the Ramachandran outlier fraction are NOT computed here, and so no
+    gate offers them: a flag for a number nobody computes is a gate that silently passes everything.
+
+    **A pipeline is roles plus filters.** `plain/pipeline.py` holds no pipeline object. It answers
+    five questions about the list of steps the page is holding, and every answer is recomputed from
+    that list: what can fill each role, what fits in each gap, what else could do a given step, what
+    the whole thing means, and what will be run. What is legal is `chain.LINKS` and nothing else, so
+    a filter may sit between A and B exactly when there is a link from A to it and from it to B.
+    Adding one link makes new positions legal everywhere at once, and no code here has to learn it.
+
+    Two small mechanisms made the shapes this lab actually runs expressible. A **root** step reads a
+    directory that already exists instead of an earlier step, which is how a dual-target run starts
+    from sequences and how a funnel is restarted half way down. A step with **several parents** is
+    the AND-gate. Together they are `bdark_validate`, which was listed as unavailable before and is
+    now offered: one sequence set, folded against two targets, ranked by `min()` across them. What
+    is still missing is named rather than approximated, and it is the generation: bdark's binders
+    come out of BindCraft's dual driver, which optimises one sequence through both AF2 multimers at
+    once with an adaptive weakest-link weight.
+
+    **The tab.** Three role slots, each naming what fills it and offering what else could (and
+    marking a tool this account cannot run, where it is picked rather than after a plan fails); a
+    flowchart with one node per step, each saying what it does in its own numbers, filters marked as
+    dropping work, and every edge carrying the parameter it fills and the link's own sentence; the
+    filters that may be inserted in each gap, with the refused ones shown struck through and
+    carrying the reason; and a final check that renders the exact script for every step.
+
+    Four bugs, all found by using it or by a test asking an obvious question:
+    - a stage request coerced `after` to a single int, which would have turned a dual-target
+      pipeline into a linear one that folded against the first target twice and said nothing;
+    - the check went straight to `/api/chain/plan`, so a filter added by hand gated on no hotspots
+      while the same filter from a preset had them. It builds first now, on both paths;
+    - the AND-gate was offered in every gap, where it cannot be wired. `insertable` now asks the
+      graph, not only the pair of neighbours;
+    - a link's DEFAULT values were never marked as "created later", and one of them is a path (the
+      confidence gate's `inputs_dir`), so a correct funnel planned as broken.
+
+    Nothing in this has run on a real cluster. The four filter scripts and the two converted ones
+    need `launch.py push` first, and the first live use should be one short chain with few designs.
 
 ## Open questions
 

@@ -94,10 +94,14 @@ Double-click the same launcher again:
 The first run builds a small virtual environment inside this folder (about a minute, needs the internet). After that it
 opens `http://127.0.0.1:8765` in your browser: your runs with their logs, the outputs and parsed results, a Tools screen
 that tells you why a tool will not run and what to do about it, and a New run form that shows the exact job script,
-checks it against the cluster and can submit it. The Design tab is the shortcut for a whole funnel: describe the binder
-once (target, chain, range, hotspots, length) and each tool is given that description in its own spelling, add the
-stages that follow and one run does backbones, sequences and folding, each stage waiting for the one before it. The
-presets there start you from a funnel this group already runs, and each one says what it does NOT do. Anywhere a
+checks it against the cluster and can submit it. The Pipeline tab is where a whole funnel is built: describe the binder
+once (target, chain, range, hotspots, length) and each tool is given that description in its own spelling, then pick
+what does the three steps every funnel has, backbone generation, sequence design and structure validation, and add the
+filters between them. The filters are the point: generation is cheap and prediction is not, so a hotspot check after
+the backbones and a confidence gate after a cheap fold are what decide where the expensive runs go. Each step is its
+own job, waiting for the one before it, and the flowchart shows what each one does and what joins it to its neighbours
+before anything is sent. The presets start you from a funnel this group already runs, filters and thresholds included,
+and each one says what it does NOT do. Anywhere a
 structure is asked for you can type an accession instead of finding the file: `5DJT` downloads that PDB entry,
 `P01375` downloads the AlphaFold model, and the console then tells you which chains it has so you can pick the right
 one. Keep the terminal

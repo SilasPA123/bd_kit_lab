@@ -71,9 +71,31 @@ the login node.
                          can be chained and the conversion each one needs (it runs inside the job, in the script you
                          review); `WHY_NOT` holds the pairs that cannot, with the reason. `--dependency=afterok` goes
                          to sbatch, not into the script, because the job id does not exist when the script is hashed
-- `plain/presets.py`     named starting points (a brief plus a chain) for the funnels this group actually runs. Every
-                         preset also carries what the pipeline it is named after does and this kit does NOT, and a
-                         preset whose method is not reproducible here refuses rather than approximating it
+- `plain/pipeline.py`    the composer behind the Pipeline tab. A pipeline is a list of STEPS, each with a role
+                         (`backbone`, `sequence`, `structure`, plus `filter`), and every question the editor asks
+                         is a pure function of that list: what can fill this role (`catalogue`), what fits in this
+                         gap (`insertable`), what else could do this step (`alternatives`), what does it mean
+                         (`flow`), what will run (`build`). Legality comes from `chain.LINKS` alone, so adding one
+                         link makes a position legal everywhere at once, and a refusal carries `chain.WHY_NOT`.
+                         Nothing is stored server side: the page owns the list
+- `plain/presets.py`     one of the lab's real pipelines, as a pipeline you can still edit: a brief plus steps,
+                         filters and thresholds included. `plain_funnel` (rfd3, hotspot gate, SolubleMPNN, best per
+                         backbone, ESMFold2 screen, confidence gate, AF3 on the survivors), `opt_v2` (the same
+                         shape with opt_v2's own numbers and AlphaFast), `bdark_validate` (one sequence set folded
+                         against two targets and ranked by its weaker side) and `quick_screen` (no filters, and it
+                         says so). Every preset carries what the pipeline it is named after does and this kit does
+                         NOT, `needs` names the fields only the person can supply, and `expand` delegates to
+                         `pipeline.build` so a preset and a hand-built pipeline travel the same path
+- filter stages          the half of a pipeline that drops work and says why, each its own CPU job running one
+                         stdlib script from `scripts/`: `filter_backbones` (hotspot contact, CA to CA at 6.0 A,
+                         any one hotspot a pass), `filter_seqs` (best `global_score` per backbone, composition
+                         limit, length), `filter_structures` (ipTM, mean pLDDT of the designed chain, ranking
+                         score, clashes, and `keep_inputs/` so a second predictor re-folds exactly the survivors)
+                         and `combine_targets` (the AND-gate: `min()` across targets, a design missing on one side
+                         never passes). The thresholds are ported from pipeline_opt_v2, not invented. Three
+                         invariants are pinned by tests: a threshold that is off keeps everything, an absent
+                         number is never read as zero, and `seed-*/` copies of one prediction are skipped. ipSAE,
+                         pDockQ and the Ramachandran fraction are NOT computed here, so no gate offers them
 - `scripts/`             code that runs ON the cluster (copied there by `launch.py push`), including the two
                          conversions a chain needs: `rfd3_to_pdb.py` (mmCIF to PDB, target chain A, binder chain B
                          renumbered from 1, roles decided by SIZE and refused when ambiguous) and
@@ -91,9 +113,11 @@ the login node.
                          queue, logs, the tool catalogue, a generated parameter form per tool, `/api/preview` (renders
                          the sbatch without creating, uploading or submitting anything), `/api/runs/plan` (that plus
                          the preconditions), `/api/structure` (the target in 3D, click a residue to pick a hotspot),
-                         `/api/runs/{id}/outputs` and `/metrics`. The Design tab adds `/api/brief`,
-                         `/api/brief/apply`, `/api/presets`, `/api/presets/expand`, `/api/chain/links` and
-                         `/api/chain/plan`, all read-only. `POST /api/target/fetch` downloads a target by its
+                         `/api/runs/{id}/outputs` and `/metrics`. The Pipeline tab adds `/api/brief`,
+                         `/api/brief/apply`, `/api/presets`, `/api/presets/expand`, `/api/chain/links`,
+                         `/api/chain/plan` and the composer's three (`/api/pipeline/catalogue`, `/flow`,
+                         `/build`), all read-only; the composer's reach nothing at all, which is why the page may
+                         call `/flow` on every edit. `POST /api/target/fetch` downloads a target by its
                          accession; like the file picker it is gated on the staging directory rather than on the
                          writer, because the only thing it writes is a file on THIS machine. Writing, and only
                          through a `Writer`: `POST /api/runs`

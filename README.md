@@ -151,7 +151,7 @@ once per computer, `gh auth status` to see who you are, and
 | `python setup.py` | The setup, step by step, in a terminal. The launcher offers to run it for you |
 | [CLAUDE_SETUP_PROMPT.md](CLAUDE_SETUP_PROMPT.md) | The same setup for people who do use Claude Code |
 | [CLAUDE.md](CLAUDE.md) | Rules and architecture, loaded automatically if you use Claude Code here |
-| the console's Design tab | Describe the binder once and run a whole funnel: the same description is translated into each generator's own spelling, and the stages are queued in order, each waiting for the one before it. The presets there start from a funnel this group already runs, and each says what it leaves out |
+| the console's Pipeline tab | Build a whole funnel: describe the binder once (it is translated into each generator's own spelling), pick what does backbone generation, sequence design and structure validation, and add the filters between them. A flowchart shows what every step does and what joins it to the next; the steps are queued in order, each waiting for the one before it. The presets start from a funnel this group already runs, filters and thresholds included, and each says what it leaves out |
 | `plain-console.sh --demo` | A look at the console with no cluster and no setup: made-up jobs and results, a banner saying so, and nothing can be submitted. On Windows, `"Plain Console.bat" --demo` |
 
 Everyone runs it as themselves: your own NetID, your own ssh key, your own directories on the cluster.

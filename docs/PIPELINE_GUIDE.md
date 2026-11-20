@@ -80,6 +80,7 @@ did it make" without being able to change anything. It has two forms:
   tool will not run and what to do, and a New run form that shows the exact `sbatch`, runs the preflight and can submit.
   It listens on your own machine only, every call carries a token embedded in the page, and everything it reads goes
   through a transport that cannot write. Start it with `--read-only` if you want one that cannot submit at all.
+  Its **Pipeline tab** is where a whole funnel is built rather than one tool at a time; section 5b says what that means.
 
 | Command | Answers |
 |---|---|
@@ -123,6 +124,39 @@ Prompts that work well:
 - "Show me the top 10 designs from that run by ipSAE and download only their structures."
 - "Dry run only: AlphaFast on the sequences in projects/x/seqs.fa against my target."
 - "Resume project x" (it reads `projects/x/LOG.md` and the run list)
+
+## 5b. Pipelines: the three steps and the filters between them
+
+A pipeline here is three steps and whatever you put between them:
+
+1. **backbone generation** (RFD1, RFD3, RFD4, BindCraft, and the rest),
+2. **sequence design** (ProteinMPNN, soluble weights, no fixed positions),
+3. **structure validation** (AF3, AlphaFast, ESMFold2).
+
+The filters are the part worth understanding, because they are what makes a funnel a funnel. Generation is
+cheap and prediction is not, so what decides whether a campaign is affordable is what gets thrown away in
+between, and on what grounds. Four are available, each an ordinary CPU job of its own:
+
+| Filter | Where it goes | What it drops |
+|---|---|---|
+| `filter_backbones` | after a generator | a backbone whose binder does not reach the hotspots (CA to CA, 6.0 A, any one of them a pass) |
+| `filter_seqs` | after ProteinMPNN | all but the best sequence per backbone, plus anything over a composition or length limit |
+| `filter_structures` | after a predictor | anything under an ipTM, pLDDT, pTM or ranking-score floor, with the survivors' inputs re-emitted so a second predictor folds exactly them |
+| `combine_targets` | after two predictors | the AND-gate: ranks by `min()` across targets, and a design that is missing on one side never passes |
+
+That last one is why "screen everything with ESMFold2, gate, then run AF3 only on what is left" is one run
+here instead of two runs and a spreadsheet. Each filter writes a `report.tsv` saying what it kept, what it
+dropped and why, so the funnel can be read afterwards.
+
+Two honest limits. **ipSAE, pDockQ and the Ramachandran outlier fraction are not computed in this kit**, so no
+filter offers them; the thresholds that do exist are the ones ported from pipeline_opt_v2's own scripts. And a
+filter is a separate job, so changing a threshold and re-running it costs one CPU job and leaves the
+generation alone, which is the point of making them stages rather than options on another tool.
+
+The presets in the Pipeline tab are the lab's own funnels with their filters and thresholds already set
+(`plain_funnel`, `opt_v2`, `bdark_validate` for a dual-target binder, and `quick_screen`, which has no filters
+and says so). Each one also lists what the pipeline it is named after does that this kit does not, which is
+the part to read before comparing your numbers with somebody else's.
 
 ## 6. Rules you will see Claude follow
 
