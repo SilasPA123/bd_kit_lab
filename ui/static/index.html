@@ -165,6 +165,43 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 .pcard .miss{font-size:11.5px;color:var(--pend)}
 .flow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-family:var(--mono);font-size:12px}
 .flow .arr{color:var(--muted)}
+/* The flowchart. One row per step, drawn with boxes rather than an SVG: the rows have to wrap on a
+   narrow window, carry real buttons and be reachable by keyboard, and a hand-laid SVG gives up all
+   three to gain a diagonal line nobody needed. */
+.fchart{display:grid;gap:0;margin:0 0 4px}
+.fnode{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;
+  border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel);
+  text-align:left;width:100%;font:inherit;color:inherit;cursor:pointer}
+.fnode:hover{border-color:var(--accent)}
+.fnode[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg)}
+.fnode.drop{border-left:3px solid var(--pend)}
+.fnode.bad{border-color:var(--bad);background:var(--bad-bg)}
+.fnode .role{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);
+  min-width:9ch}
+.fnode .nm{font-family:var(--mono);font-size:12.5px}
+.fnode .does{display:block;font-size:11.5px;color:var(--muted)}
+.fnode .side{display:flex;gap:6px;align-items:center}
+.fedge{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center;
+  padding:3px 0 3px 14px;font-size:11.5px;color:var(--muted)}
+.fedge .bar{width:2px;height:22px;background:var(--line);margin-left:9px}
+.fedge .bar.fan{background:none;border-left:2px dashed var(--line);width:0}
+.fedge code{font-size:11px}
+.fgap{display:flex;gap:8px;align-items:center;padding:2px 0 2px 24px}
+.fgap .ins{font-size:11.5px;padding:1px 8px;border-radius:999px;border:1px dashed var(--line);
+  background:transparent;color:var(--muted);cursor:pointer;font:inherit}
+.fgap .ins:hover:not(:disabled){border-style:solid;border-color:var(--accent);color:var(--accent)}
+/* A refused one is shown, not hidden: "not offered" and "offered and quietly does nothing" look the
+   same from a form, and only one of them is safe. It has to LOOK refused, though, and carry why. */
+.fgap .ins:disabled{opacity:.42;cursor:help;text-decoration:line-through}
+.slots{display:grid;gap:8px;margin:0 0 14px}
+.slot{display:grid;grid-template-columns:minmax(0,14ch) minmax(0,1fr);gap:10px;align-items:start;
+  font-size:12.5px}
+.slot .t{color:var(--muted)}
+.slot .pick2{display:flex;gap:6px;flex-wrap:wrap}
+.slot .pick2 button{font:inherit;font-size:11.5px;font-family:var(--mono);padding:2px 9px;
+  border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer}
+.slot .pick2 button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-bg);color:var(--ink)}
+.slot .pick2 button:disabled{opacity:.45;cursor:not-allowed}
 .notelist{margin:0;padding:0;list-style:none;display:grid;gap:6px;font-size:12.5px;color:var(--muted)}
 .notelist b{font-family:var(--mono);color:var(--ink);font-weight:500}
 .btn.pick{padding:3px 10px;font-size:12px}
@@ -251,7 +288,7 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
   <nav role="tablist" aria-label="Views">
     <button role="tab" id="tab-runs" aria-selected="true">Runs</button>
     <button role="tab" id="tab-new" aria-selected="false">New run</button>
-    <button role="tab" id="tab-design" aria-selected="false">Design</button>
+    <button role="tab" id="tab-pipeline" aria-selected="false">Pipeline</button>
     <button role="tab" id="tab-tools" aria-selected="false">Tools</button>
   </nav>
 
@@ -286,16 +323,20 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
     </div>
   </section>
 
-  <section id="view-design" hidden>
+  <section id="view-pipeline" hidden>
     <p class="note">Describe the binder once, and each tool is given the same description in its own
-      spelling. Add stages and one run does the whole funnel: a stage that follows another is handed
-      what that stage produced, converted inside the job. Nothing here is a new way to reach the
-      cluster: every stage becomes an ordinary plan, and only a plan you have seen can be sent.</p>
+      spelling. A pipeline is three steps, backbone generation, sequence design and structure
+      validation, plus the filters between them: generation is cheap and prediction is not, so what
+      makes a funnel worth the name is what gets dropped in between. Every step is its own job, so a
+      threshold can be changed and re-run without generating anything again. Nothing here is a new
+      way to reach the cluster: every step becomes an ordinary plan, and only a plan you have seen
+      can be sent.</p>
     <div class="nsplit" id="dsplit">
       <div>
         <div class="card sec" id="dpresets"><h3>Start from</h3><div class="loading">Loading the presets</div></div>
         <div class="card sec" id="dbrief"><h3>The binder</h3><div class="loading">Loading the brief</div></div>
-        <div class="card sec" id="dstages"><h3>Stages</h3></div>
+        <div class="card sec" id="dflow"><h3>The pipeline</h3><div class="loading">Loading the catalogue</div></div>
+        <div class="card sec" id="dstages"><h3>Steps</h3></div>
       </div>
       <aside id="dprev" hidden></aside>
     </div>
@@ -322,7 +363,12 @@ var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines:
          d: {fields: null, tools: [], unsupported: {}, presets: null, links: null, staging: true,
              brief: {}, stages: [], notes: [], preset: null, missing: [], problems: [],
              adv: {}, plan: null, voided: false, sent: null, sending: false, planning: false,
-             confirmText: ""}};
+             confirmText: "",
+             /* The pipeline composer. `stages` above IS the pipeline; `cat` is what can fill each
+                role, `flow` is the server's reading of the current list (nodes, edges, what else
+                could do each step, what fits in each gap), `sel` is the step the person clicked,
+                and `flowSeq` drops a stale answer when a later edit has already asked again. */
+             cat: null, flow: null, sel: null, flowSeq: 0, stepNotes: []}};
 var $ = function (id) { return document.getElementById(id); };
 var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
   return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); };
@@ -1132,7 +1178,7 @@ function renderViewer() {
     '<div class="vbar"><button class="btn" id="vload">Load structure</button>' +
     '<select id="vchain" title="chain to show"><option value="">all chains</option></select>' +
     '<label class="check"><input type="checkbox" id="vhet"> ligands and waters</label>' +
-    (rr.chains ? '<button class="btn" id="vchains" title="write the shown chain into ' + esc(rr.chains) + '">Design this chain</button>' : "") +
+    (rr.chains ? '<button class="btn" id="vchains" title="design a binder against the chain ' + esc(rr.chains) + '">Design this chain</button>' : "") +
     '<span class="dim" id="vinfo"></span></div>' +
     (hf && wantsRange ? '<div class="vbar"><span class="dim">a click adds</span>' +
       '<label class="check"><input type="radio" name="vpick" value="hot" checked> hotspot</label>' +
@@ -1238,7 +1284,7 @@ function loadHealth() {
 }
 function setView(v) {
   S.view = v;
-  ["runs", "new", "design", "tools"].forEach(function (k) {
+  ["runs", "new", "pipeline", "tools"].forEach(function (k) {
     $("view-" + k).hidden = v !== k;
     $("tab-" + k).setAttribute("aria-selected", v === k);
   });
@@ -1246,7 +1292,7 @@ function setView(v) {
     call("/api/tools").then(function (t) { S.tools = t; renderTools(); });
     loadHealth().then(renderTools).catch(showError);
   }
-  if (v === "design") loadDesign();
+  if (v === "pipeline") loadPipeline();
   if (v === "new") {
     // The two are asked for separately: arriving here from "Re-run" already has the schema, and a
     // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
@@ -1271,16 +1317,17 @@ function setView(v) {
      * a preset is a brief plus a chain, and it carries what the pipeline it is named after does and
        this kit does not. That list is shown, not buried: a funnel that silently skips a filter is
        not comparable with the pipeline it borrowed its name from. */
-function loadDesign() {
-  if (!S.schema) call("/api/schema").then(function (x) { S.schema = x; renderDesign(); }).catch(showError);
-  if (!S.health) loadHealth().then(renderDesign).catch(showError);
+function loadPipeline() {
+  if (!S.schema) call("/api/schema").then(function (x) { S.schema = x; renderPipeline(); }).catch(showError);
+  if (!S.health) loadHealth().then(renderPipeline).catch(showError);
   if (!S.d.fields) call("/api/brief").then(function (j) {
     S.d.fields = j.fields; S.d.tools = j.tools; S.d.unsupported = j.unsupported; S.d.staging = j.staging;
-    renderDesign();
+    renderPipeline();
   }).catch(showError);
-  if (!S.d.presets) call("/api/presets").then(function (j) { S.d.presets = j.presets; renderDesign(); }).catch(showError);
-  if (!S.d.links) call("/api/chain/links").then(function (j) { S.d.links = j; renderDesign(); }).catch(showError);
-  renderDesign();          /* same reason as the New run tab: cached data still has to be drawn */
+  if (!S.d.presets) call("/api/presets").then(function (j) { S.d.presets = j.presets; renderPipeline(); }).catch(showError);
+  if (!S.d.links) call("/api/chain/links").then(function (j) { S.d.links = j; renderPipeline(); }).catch(showError);
+  if (!S.d.cat) call("/api/pipeline/catalogue").then(function (j) { S.d.cat = j; renderPipeline(); }).catch(showError);
+  renderPipeline();          /* same reason as the New run tab: cached data still has to be drawn */
 }
 function voidChain() {
   /* Any edit discards the plan and every token in it, for the same reason as the New run tab: a plan
@@ -1336,7 +1383,7 @@ function briefHTML() {
     '<div class="actions"><label class="dim" for="dgen">Generator</label>' +
     '<select id="dgen">' + S.d.tools.map(function (t) {
       return '<option' + (t === gen ? " selected" : "") + '>' + esc(t) + '</option>'; }).join("") + '</select>' +
-    '<button class="btn" id="dfill">Translate the brief into stage 1</button></div>' +
+    '<button class="btn" id="dfill">Translate the brief into the first step</button></div>' +
     (cannot.length ? '<p class="note" style="margin:12px 0 0">A brief cannot drive ' +
       cannot.map(function (t) { return "<code>" + esc(t) + "</code>"; }).join(", ") +
       '. Pick one on the Tools tab to read why, or set it up on the New run tab.</p>' : "") +
@@ -1365,13 +1412,25 @@ function stageHTML(i) {
     opts += '<option value="' + j + '"' + (st.after === j ? " selected" : "") + '>stage ' + (j + 1) +
       " (" + esc(S.d.stages[j].tool) + ")</option>";
   }
-  return '<div class="stage' + (bad ? " off" : "") + '">' +
-    '<div class="shead"><span class="num">stage ' + (i + 1) + '</span><span class="nm">' + esc(st.tool) + '</span>' +
+  var alt = (S.d.flow && S.d.flow.alternatives && S.d.flow.alternatives[i]) || null;
+  var swap = alt && alt.can.length
+    ? '<select data-swap="' + i + '"><option value="">swap for...</option>' +
+      alt.can.map(function (t) { return '<option value="' + esc(t) + '">' + esc(t) + '</option>'; }).join("") +
+      '</select>' : "";
+  return '<div class="stage' + (bad ? " off" : "") + '" data-step="' + i + '"' +
+    (S.d.sel === i ? ' style="border-color:var(--accent)"' : "") + '>' +
+    '<div class="shead"><span class="num">step ' + (i + 1) + '</span><span class="nm">' + esc(st.tool) + '</span>' +
+    (st.label ? '<span class="tag">' + esc(st.label) + '</span>' : "") +
     (bad ? '<span class="flag" title="' + esc((acc.problems || []).join("; ")) + '">' +
       esc(String(acc.status).replace("_", " ")) + '</span>' : "") +
     '<span class="grow"></span>' +
-    (i > 0 ? '<span class="dim">input from</span><select data-after="' + i + '">' + opts + '</select>' : "") +
-    '<button class="btn" data-dropstage="' + i + '">Remove</button></div>' +
+    (i > 0 && !st.root && !Array.isArray(st.after)
+      ? '<span class="dim">input from</span><select data-after="' + i + '">' + opts + '</select>' : "") +
+    (Array.isArray(st.after)
+      ? '<span class="dim">compares steps ' + st.after.map(function (a) { return a + 1; }).join(" and ") +
+        '</span>' : "") +
+    (st.root ? '<span class="dim">reads a directory that already exists</span>' : "") +
+    swap + '<button class="btn" data-dropstage="' + i + '">Remove</button></div>' +
     (st.wired ? '<p class="wired">Its <b>' + esc(st.wired.param) + '</b> is filled by the chain: ' +
       esc(st.wired.note) + '.</p>' : "") +
     '<div class="fields">' + n.basic.map(function (k) {
@@ -1391,11 +1450,11 @@ function addStageHTML() {
   var can = last ? (S.d.links.followers[last] || []) : S.d.tools;
   var why = last ? (S.d.links.why_not || []).filter(function (w) { return w.from === last; }) : [];
   var row = can.length
-    ? '<div class="actions"><label class="dim" for="dadd">Add a stage</label>' +
+    ? '<div class="actions"><label class="dim" for="dadd">Add a step</label>' +
       '<select id="dadd">' + can.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join("") + '</select>' +
       '<button class="btn" id="daddbtn">Add</button></div>'
     : '<p class="note" style="margin-top:10px">Nothing in this kit can take over from <code>' +
-      esc(last) + '</code>, so this is the last stage.</p>';
+      esc(last) + '</code>, so this is the last step.</p>';
   return row +
     (why.length ? '<p class="note" style="margin-top:10px">Not offered after <code>' + esc(last) + '</code>: ' +
       why.map(function (w) { return "<b>" + esc(w.to) + "</b> " + esc(w.message); }).join(" ") + '</p>' : "");
@@ -1403,22 +1462,216 @@ function addStageHTML() {
 function planButtonHTML() {
   if (!S.d.stages.length) return "";
   return '<div class="actions"><button class="btn go" id="dplanbtn"' + (S.d.planning ? " disabled" : "") +
-    '>' + (S.d.planning ? "Checking the cluster..." : "Check the cluster") + '</button>' +
-    '<span class="dim">One plan per stage. Nothing is created, uploaded or submitted.</span></div>';
+    '>' + (S.d.planning ? "Checking..." : "Check the scripts and the cluster") + '</button>' +
+    '<span class="dim">Translates the brief into every step, then checks each one against the ' +
+    'cluster and shows the exact script. Nothing is created, uploaded or submitted.</span></div>';
 }
 function stagesHTML() {
   if (!S.d.stages.length) {
-    return '<h3>Stages</h3><p class="note">Pick a preset, or translate the brief into a first stage. ' +
-      'Then add the stages that follow it.</p>' + addStageHTML();
+    return '<h3>Steps</h3><p class="note">Pick a preset, or translate the brief into a first step. ' +
+      'Then add the steps that follow it.</p>' + addStageHTML();
   }
-  var flow = S.d.stages.map(function (st) { return '<span>' + esc(st.tool) + '</span>'; })
-    .join('<span class="arr">to</span>');
-  return '<h3>Stages</h3><p class="flow" style="margin:0 0 12px">' + flow + '</p>' +
+  return '<h3>Steps</h3><p class="note" style="margin:0 0 12px">One job each, in this order. A ' +
+    'filter re-run with a different threshold costs one CPU job and leaves the generation alone.</p>' +
     S.d.stages.map(function (_, i) { return stageHTML(i); }).join("") + addStageHTML() + planButtonHTML();
 }
-function renderDesign() {
+/* ---------- the pipeline: roles, filters, and the flowchart ----------
+   The server owns no pipeline. This list of steps is the pipeline, and every answer about it is
+   recomputed from the list by `/api/pipeline/flow`: what each step does, what joins it to its
+   neighbours, what else could do its job, and what could be inserted in each gap. That is why
+   swapping a module is an ordinary edit here rather than a state transition somebody has to keep in
+   step: nothing is remembered that could disagree with the list. */
+function stepsBody() {
+  return S.d.stages.map(function (st) {
+    return {tool: st.tool, params: st.params, after: st.after,
+            root: !!st.root, label: st.label || ""};
+  });
+}
+function refreshFlow() {
+  /* Called after every edit, including a keystroke in a parameter, because a step's one-line
+     description is built from its own parameters. The route reaches nothing, so this costs nothing
+     but a local round trip. */
+  var seq = ++S.d.flowSeq;
+  call("/api/pipeline/flow", {method: "POST", body: {brief: S.d.brief, steps: stepsBody()}})
+    .then(function (j) {
+      if (seq !== S.d.flowSeq) return;         /* a later edit already asked; this answer is stale */
+      S.d.flow = j; wireFromFlow(); renderPipeline();
+    }).catch(showError);
+}
+function wireFromFlow() {
+  /* What the chain will fill in, per step, taken from the edges the server computed rather than
+     worked out again here. Two copies of this rule is one copy too many: the form would stop
+     offering a field the chain had stopped filling, or keep offering one it had started to. */
+  var edges = (S.d.flow && S.d.flow.edges) || [];
+  S.d.stages.forEach(function (st, i) {
+    var e = edges.filter(function (x) { return x.to === i; })[0];
+    st.wired = e ? {param: e.param, note: e.note} : null;
+  });
+}
+function reindexAfter(delta, at) {
+  /* An explicit parent is an index into this list, so inserting or removing a step moves it. The
+     dual-target pipeline is built on explicit parents (its second predictor reads the sequences, not
+     the first prediction), so losing them silently would turn it into a linear chain that asked the
+     first question twice. */
+  S.d.stages.forEach(function (st) {
+    if (st.after == null) return;
+    var shift = function (a) { return a >= at ? a + delta : a; };
+    if (Array.isArray(st.after)) { st.after = st.after.map(shift); return; }
+    st.after = shift(st.after);
+  });
+}
+function insertStep(pos, tool) {
+  S.d.stepNotes = [];                 /* they explained the pipeline as it was a moment ago */
+  reindexAfter(1, pos);
+  S.d.stages.splice(pos, 0, {tool: tool, params: {}, after: null});
+  S.d.sel = pos;
+  voidChain(); refreshFlow();
+}
+function removeStep(i) {
+  S.d.stages.forEach(function (st) {
+    if (st.after == null) return;
+    if (Array.isArray(st.after)) {
+      st.after = st.after.filter(function (a) { return a !== i; }).map(function (a) { return a > i ? a - 1 : a; });
+      if (!st.after.length) st.after = null;
+      return;
+    }
+    if (st.after === i) st.after = null;             /* it follows whatever is now before it */
+    else if (st.after > i) st.after -= 1;
+  });
+  S.d.stages.splice(i, 1);
+  if (S.d.sel >= S.d.stages.length) S.d.sel = null;
+  voidChain(); refreshFlow();
+}
+function swapTool(i, tool) {
+  S.d.stepNotes = [];
+  /* A different tool means different parameters, so the old ones go: keeping the ones whose names
+     happen to match is how a value set for RFD3 would end up meaning something else to RFD4. The
+     brief is re-translated instead, which is where those values came from. */
+  S.d.stages[i] = {tool: tool, params: {}, after: S.d.stages[i].after,
+                   root: S.d.stages[i].root, label: S.d.stages[i].label};
+  S.d.sel = i; S.d.preset = null; voidChain();
+  if (i === 0 && (S.d.tools || []).indexOf(tool) >= 0) { fillFromBrief(tool); return; }
+  refreshFlow();
+}
+function slotInsertPos(role) {
+  /* Where a role that is missing belongs: in the order of the three roles, after the last step that
+     comes before it. Derived from the order, not from a table, so the answer cannot disagree with
+     the rows the person is looking at. */
+  var order = (S.d.cat ? S.d.cat.roles.map(function (r) { return r.role; }) : []);
+  var mine = order.indexOf(role), pos = 0;
+  S.d.stages.forEach(function (st, i) {
+    var r = roleOfTool(st.tool);
+    var k = order.indexOf(r);
+    if (r === "filter" || (k >= 0 && k <= mine)) pos = i + 1;
+  });
+  return pos;
+}
+function roleOfTool(tool) {
+  var c = S.d.cat;
+  if (!c) return "";
+  if (c.filters.filter(function (f) { return f.name === tool; }).length) return "filter";
+  var hit = c.roles.filter(function (r) {
+    return r.tools.filter(function (t) { return t.name === tool; }).length; })[0];
+  return hit ? hit.role : "";
+}
+function slotsHTML() {
+  /* The three steps every funnel in this lab has, and what is filling each one. A role with nothing
+     in it says so: an empty sequence-design row is the difference between a funnel and a pile of
+     backbones, and it should not have to be inferred from the step list. */
+  var c = S.d.cat;
+  if (!c) return '<div class="loading">Loading the catalogue</div>';
+  var h = (S.health && S.health.tools) || {};
+  return '<div class="slots">' + c.roles.map(function (r) {
+    var idx = -1;
+    S.d.stages.forEach(function (st, i) { if (idx < 0 && roleOfTool(st.tool) === r.role) idx = i; });
+    var alt = (idx >= 0 && S.d.flow && S.d.flow.alternatives[idx]) ? S.d.flow.alternatives[idx] : null;
+    var offer = idx >= 0 ? [S.d.stages[idx].tool].concat((alt && alt.can) || [])
+                         : r.tools.map(function (t) { return t.name; });
+    var refused = {};
+    ((alt && alt.cannot) || []).forEach(function (x) { refused[x.tool] = x.why; });
+    var pills = offer.filter(function (t, i2) { return offer.indexOf(t) === i2; }).map(function (t) {
+      var acc = h[t], off = acc && acc.status !== "ok";
+      var title = off ? (acc.status + ": " + (acc.problems || []).join("; ")) : ((c.roles, ""));
+      return '<button type="button" data-slot="' + esc(r.role) + '" data-slottool="' + esc(t) + '"' +
+        (idx >= 0 && S.d.stages[idx].tool === t ? ' aria-pressed="true"' : "") +
+        (title ? ' title="' + esc(title) + '"' : "") + '>' + esc(t) + (off ? " (!)" : "") + '</button>';
+    }).join("");
+    var no = Object.keys(refused).map(function (t) {
+      return '<button type="button" disabled title="' + esc(refused[t]) + '">' + esc(t) + '</button>'; }).join("");
+    return '<div class="slot"><span class="t">' + esc(r.title) + '</span>' +
+      '<span><span class="pick2">' + pills + no + '</span>' +
+      (idx < 0 ? '<span class="does" style="color:var(--pend)">nothing does this yet</span>'
+               : '<span class="does">' + esc(r.why) + '</span>') + '</span></div>';
+  }).join("") + '</div>';
+}
+function flowChartHTML() {
+  var f = S.d.flow;
+  if (!S.d.stages.length) return "";
+  if (!f || !f.nodes.length) return '<div class="loading">Working out the wiring</div>';
+  var out = [];
+  for (var i = 0; i < f.nodes.length; i++) {
+    out.push(gapHTML(i));
+    var n = f.nodes[i], bad = (f.problems || []).filter(function (p2) { return p2.stage === i; });
+    out.push('<button type="button" class="fnode' + (n.drops ? " drop" : "") + (bad.length ? " bad" : "") +
+      '" data-node="' + i + '"' + (S.d.sel === i ? ' aria-pressed="true"' : "") +
+      (bad.length ? ' title="' + esc(bad.map(function (p2) { return p2.message; }).join(" ")) + '"' : "") + '>' +
+      '<span class="role">' + esc(n.role === "filter" ? "filter" : n.role) + '</span>' +
+      '<span><b class="nm">' + esc(n.tool) + '</b>' + (n.label ? ' <span class="dim">' + esc(n.label) + '</span>' : "") +
+      (n.root ? ' <span class="flag">reads an existing directory</span>' : "") +
+      '<span class="does">' + esc(n.does || n.summary) + '</span></span>' +
+      '<span class="side"><span class="dim">step ' + (i + 1) + '</span>' +
+      (n.gpu ? '<span class="tag" title="this step asks for a GPU">GPU</span>'
+             : '<span class="tag" title="this step runs on a CPU node">CPU</span>') + '</span></button>');
+    var edges = (f.edges || []).filter(function (e) { return e.to === i + 1; });
+    if (i + 1 < f.nodes.length) {
+      // A dashed bar when the step below does not read the step above it. That is the dual-target
+      // shape: both predictors read the sequences, so drawing a solid line down the list would
+      // claim the second one folds the first one's predictions.
+      var fan = edges.length && edges.filter(function (e) { return e.from === i; }).length === 0;
+      out.push('<div class="fedge"><span class="bar' + (fan ? " fan" : "") + '"></span><span>' +
+        (edges.length ? edges.map(function (e) {
+          return "fills <code>" + esc(e.param) + "</code> from step " + (e.from + 1) + ": " + esc(e.note) +
+            (e.needs_push ? " (needs <code>launch.py push</code>)" : ""); }).join(" and ")
+         : '<span style="color:var(--bad)">nothing joins these two</span>') + '</span></div>');
+    }
+  }
+  out.push(gapHTML(f.nodes.length));
+  return '<div class="fchart">' + out.join("") + '</div>';
+}
+function gapHTML(pos) {
+  /* What may be inserted here, and nothing else. A position that is not offered has a reason, shown
+     on the disabled pill, because "not offered" and "offered and quietly does nothing" look the same
+     from a form and only one of them is safe. */
+  var ins = S.d.flow && S.d.flow.inserts ? S.d.flow.inserts[pos] : null;
+  if (!ins) return "";
+  var fil = (S.d.cat ? S.d.cat.filters.map(function (x) { return x.name; }) : []);
+  var can = ins.can.filter(function (t) { return fil.indexOf(t) >= 0; });
+  var no = ins.cannot.filter(function (x) { return fil.indexOf(x.tool) >= 0; });
+  if (!can.length && !no.length) return "";
+  return '<div class="fgap">' + can.map(function (t) {
+      return '<button type="button" class="ins" data-ins="' + pos + '" data-instool="' + esc(t) +
+        '">+ ' + esc(t) + '</button>'; }).join("") +
+    no.map(function (x) {
+      return '<button type="button" class="ins" disabled title="' + esc(x.why) + '">+ ' +
+        esc(x.tool) + '</button>'; }).join("") + '</div>';
+}
+function flowHTML() {
+  var notes = (S.d.stepNotes || []).concat((S.d.flow && S.d.flow.notes) || []);
+  var probs = (S.d.flow && S.d.flow.problems) || [];
+  return '<h3>The pipeline</h3>' + slotsHTML() +
+    (S.d.stages.length ? flowChartHTML()
+     : '<p class="note">Pick a preset above, or translate the brief into a first step. Then the ' +
+       'filters that can go between any two steps are offered in the gaps.</p>') +
+    (probs.length ? '<ul class="probs" style="margin-top:10px">' + probs.map(function (p2) {
+      return '<li class="prob ' + esc(p2.severity) + '">' + esc(p2.message) + '</li>'; }).join("") + '</ul>' : "") +
+    (notes.length ? '<ul class="notelist" style="margin-top:12px">' + notes.map(function (n) {
+      return '<li>' + (n.tool ? '<b>' + esc(n.tool) + '</b> ' : "") +
+        (n.param ? '<b>' + esc(n.param) + '</b> ' : "") + esc(n.message) + '</li>'; }).join("") + '</ul>' : "");
+}
+function renderPipeline() {
   $("dpresets").innerHTML = presetsHTML();
   $("dbrief").innerHTML = briefHTML();
+  $("dflow").innerHTML = flowHTML();
   $("dstages").innerHTML = stagesHTML();
   renderChainPlan();
 }
@@ -1490,7 +1743,7 @@ function renderChainPlan() {
 function usePreset(name) {
   S.d.preset = name;
   var p2 = (S.d.presets || []).filter(function (x) { return x.name === name; })[0];
-  if (!p2 || !p2.available) { renderDesign(); return; }
+  if (!p2 || !p2.available) { renderPipeline(); return; }
   /* The preset's brief defaults fill only the fields that are still empty, so switching preset after
      typing a target does not throw the target away. */
   Object.keys(p2.brief).forEach(function (k) {
@@ -1500,26 +1753,30 @@ function usePreset(name) {
   call("/api/presets/expand", {method: "POST", body: {preset: name, brief: S.d.brief}})
     .then(function (j) {
       S.d.problems = j.problems || [];
-      S.d.notes = j.notes || [];
-      if (j.ok) { S.d.stages = j.stages.map(function (st) { return {tool: st.tool, params: st.params, after: st.after}; }); }
-      showError(null); wireStages(); renderDesign();
+      /* A note that names a step explains that step; one that does not is about the brief. They are
+         shown in different cards, so they are split here rather than printed in one pile. */
+      S.d.notes = (j.notes || []).filter(function (n) { return n.stage == null; });
+      S.d.stepNotes = (j.notes || []).filter(function (n) { return n.stage != null; });
+      /* `root` and `label` travel with the step: the dual-target preset starts from a directory
+         that already exists and labels the two targets, and dropping either of those turns it into
+         a linear chain that folds against one target twice.
+         `j.steps` is the pipeline as declared, `j.stages` the same thing with the brief written in.
+         Taking the first when the brief is incomplete is what lets somebody pick a preset to SEE
+         what it does, then fill the target in. */
+      var list = j.ok ? j.stages : (j.steps || []);
+      S.d.stages = list.map(function (st) {
+        return {tool: st.tool, params: st.params || {}, after: st.after == null ? null : st.after,
+                root: !!st.root, label: st.label || ""};
+      });
+      S.d.sel = null;
+      showError(null); refreshFlow();
     }).catch(showError);
 }
-function wireStages() {
-  /* What the chain will fill in, shown per stage so a field nobody should type is not offered. The
-     server decides the real value at plan time; this is only the label and the note. */
-  S.d.stages.forEach(function (st, i) {
-    st.wired = null;
-    if (i === 0 || !S.d.links) { st.after = i === 0 ? null : st.after; return; }
-    if (st.after == null) st.after = i - 1;
-    var prev = S.d.stages[st.after];
-    var link = prev ? (S.d.links.links || []).filter(function (l) {
-      return l.from === prev.tool && l.to === st.tool; })[0] : null;
-    if (link) st.wired = {param: link.param, note: link.note};
-  });
-}
-function fillFromBrief() {
-  var gen = $("dgen") ? $("dgen").value : "rfd3";
+function fillFromBrief(tool) {
+  /* `tool` is given when a role pill swapped the generator, so the brief follows the swap instead of
+     the new tool starting empty. Without it the brief would have to be re-typed to change one
+     generator for another, which is the opposite of what one brief for every tool is for. */
+  var gen = tool || ($("dgen") ? $("dgen").value : "rfd3");
   call("/api/brief/apply", {method: "POST", body: {tool: gen, brief: S.d.brief}})
     .then(function (j) {
       S.d.problems = j.problems || [];
@@ -1529,20 +1786,33 @@ function fillFromBrief() {
         S.d.stages[0] = {tool: gen, params: j.params, after: null};
         S.d.preset = null;
       }
-      voidChain(); showError(null); wireStages(); renderDesign();
+      voidChain(); showError(null); refreshFlow();
     }).catch(showError);
 }
 function doChainPlan() {
-  S.d.planning = true; renderDesign();
-  call("/api/chain/plan", {method: "POST", body: {stages: S.d.stages.map(function (st) {
-      return {tool: st.tool, params: st.params, after: st.after}; })}})
-    .then(function (j) {
-      S.d.problems = j.problems || [];
-      S.d.plan = j.stages && j.stages.length ? j : null;
-      S.d.voided = false; S.d.sent = null; S.d.confirmText = "";
-      showError(null);
+  /* The final check, in two parts, and the first one is not a formality.
+     BUILD turns the pipeline into stages: the brief is translated into the generator's own
+     spelling, and the values that have to travel further (the hotspots the backbone filter gates
+     on) are written into the steps that need them, each with a note saying so. A hand-built
+     pipeline needs that as much as a preset does, and before this route existed only the preset
+     path got it, so a filter added by hand gated on nothing.
+     PLAN is then the ordinary per-stage plan: one script and one token each, every precondition
+     checked against the cluster, and nothing created or sent. */
+  S.d.planning = true; renderPipeline();
+  call("/api/pipeline/build", {method: "POST", body: {brief: S.d.brief, steps: stepsBody()}})
+    .then(function (b) {
+      S.d.problems = b.problems || [];
+      S.d.notes = b.notes || [];
+      if (!b.ok) { S.d.plan = null; return null; }
+      return call("/api/chain/plan", {method: "POST", body: {stages: b.stages}})
+        .then(function (j) {
+          S.d.problems = j.problems || [];
+          S.d.plan = j.stages && j.stages.length ? j : null;
+          S.d.voided = false; S.d.sent = null; S.d.confirmText = "";
+          showError(null);
+        });
     }).catch(function (e) { S.d.plan = null; showError(e); })
-    .then(function () { S.d.planning = false; renderDesign(); });
+    .then(function () { S.d.planning = false; renderPipeline(); });
 }
 function doChainSubmit() {
   if (!S.d.plan || S.d.sending) return;
@@ -1557,7 +1827,7 @@ function doChainSubmit() {
 /* ---------- events ---------- */
 $("tab-runs").onclick = function () { setView("runs"); };
 $("tab-new").onclick = function () { setView("new"); };
-$("tab-design").onclick = function () { setView("design"); };
+$("tab-pipeline").onclick = function () { setView("pipeline"); };
 $("tab-tools").onclick = function () { setView("tools"); };
 $("npick").onclick = pickTool;
 function onFormChange(e) {
@@ -1731,7 +2001,7 @@ $("nprev").addEventListener("input", function (e) {
 });
 /* The Design tab. Three namespaces, dispatched the same way the New run form is: data-b is the
    brief, data-cs<i> is one stage's parameters, and anything else is a control. */
-function onDesignChange(e) {
+function onPipelineChange(e) {
   var el = e.target, ds = el.dataset || {};
   var stageParam = Object.keys(ds).filter(function (k) { return /^cs\d+$/.test(k); })[0];
   if (ds.b || stageParam || ds.after) voidChain();
@@ -1743,69 +2013,86 @@ function onDesignChange(e) {
     if (S.d.stages[i]) {
       S.d.stages[i].params[ds[stageParam]] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
     }
+    /* A step's description in the flowchart is built from its own parameters, so a threshold typed
+       here changes the node above. Debounced, not because the route is expensive (it reaches
+       nothing) but because redrawing the card on every keystroke would move the caret. */
+    if (S.d.flowTimer) clearTimeout(S.d.flowTimer);
+    S.d.flowTimer = setTimeout(refreshFlow, 350);
     renderChainPlan();
   } else if (ds.after) {
     var k = parseInt(ds.after, 10);
     if (S.d.stages[k]) S.d.stages[k].after = parseInt(el.value, 10);
-    wireStages(); renderDesign();
+    refreshFlow();
+  } else if (ds.swap) {
+    if (el.value) swapTool(parseInt(ds.swap, 10), el.value);
   } else if (ds.sadv) {
-    S.d.adv[parseInt(ds.sadv, 10)] = el.checked; renderDesign();
+    S.d.adv[parseInt(ds.sadv, 10)] = el.checked; renderPipeline();
   } else if (el.id === "dadvtoggle") {
-    S.d.adv.brief = el.checked; renderDesign();
+    S.d.adv.brief = el.checked; renderPipeline();
   } else if (el.id === "dconfirm") {
     S.d.confirmText = el.value.trim();
     var b = $("dsend");                      // enabled in place: a redraw would steal the focus
     if (b) b.disabled = !(S.d.plan && S.d.confirmText === "chain");
   }
 }
-$("view-design").addEventListener("input", onDesignChange);
-$("view-design").addEventListener("change", onDesignChange);
-$("view-design").addEventListener("click", function (e) {
+$("view-pipeline").addEventListener("input", onPipelineChange);
+$("view-pipeline").addEventListener("change", onPipelineChange);
+$("view-pipeline").addEventListener("click", function (e) {
   if (copyClick(e)) return;
   var t = e.target, pre = t.closest && t.closest("[data-preset]");
   if (pre) { usePreset(pre.dataset.preset); return; }
   var drop = t.closest && t.closest("[data-dropstage]");
-  if (drop) {
-    var i = parseInt(drop.dataset.dropstage, 10);
-    S.d.stages.splice(i, 1);
-    /* A stage that followed one after the removed one has to be re-pointed, and a stage that
-       followed the removed one itself falls back to the stage before it. */
-    S.d.stages.forEach(function (st, k) {
-      if (st.after == null) return;
-      if (st.after === i) st.after = null;
-      else if (st.after > i) st.after -= 1;
-      if (st.after == null || st.after >= k) st.after = k === 0 ? null : k - 1;
-    });
-    if (S.d.stages.length) S.d.stages[0].after = null;
-    S.d.preset = null; voidChain(); wireStages(); renderDesign();
+  if (drop) { S.d.preset = null; removeStep(parseInt(drop.dataset.dropstage, 10)); return; }
+  var ins = t.closest && t.closest("[data-ins]");
+  if (ins && !ins.disabled) {
+    S.d.preset = null;
+    insertStep(parseInt(ins.dataset.ins, 10), ins.dataset.instool);
+    return;
+  }
+  var node = t.closest && t.closest("[data-node]");
+  if (node) {
+    /* Clicking a node selects its step, which opens that step's parameters below and scrolls to
+       them. The flowchart is the map; the card is where the numbers are typed. */
+    var k2 = parseInt(node.dataset.node, 10);
+    S.d.sel = (S.d.sel === k2) ? null : k2;
+    renderPipeline();
+    if (S.d.sel != null) {
+      var card = $("dstages").querySelector('[data-step="' + S.d.sel + '"]');
+      if (card && card.scrollIntoView) card.scrollIntoView({block: "nearest"});
+    }
+    return;
+  }
+  var slot = t.closest && t.closest("[data-slottool]");
+  if (slot && !slot.disabled) {
+    var want = slot.dataset.slottool, role = slot.dataset.slot, at = -1;
+    S.d.stages.forEach(function (st, i2) { if (at < 0 && roleOfTool(st.tool) === role) at = i2; });
+    if (at >= 0) { if (S.d.stages[at].tool !== want) swapTool(at, want); }
+    else { S.d.preset = null; insertStep(slotInsertPos(role), want); }
     return;
   }
   if (t.id === "dfill") fillFromBrief();
   if (t.id === "daddbtn") {
     var tool = $("dadd") ? $("dadd").value : null;
-    if (tool) {
-      S.d.stages.push({tool: tool, params: {}, after: S.d.stages.length ? S.d.stages.length - 1 : null});
-      S.d.preset = null; voidChain(); wireStages(); renderDesign();
-    }
+    if (tool) { S.d.preset = null; insertStep(S.d.stages.length, tool); }
   }
   if (t.id === "dplanbtn") doChainPlan();
   if (t.id === "dsend") doChainSubmit();
 });
 /* The brief's own file picker. Same route and same staging directory as the New run form; the field
    id travels in data-pickfor, so one handler per panel is all it takes. */
-$("view-design").addEventListener("click", function (e) {
-  if (fetchClick(e, $("view-design"))) return;
+$("view-pipeline").addEventListener("click", function (e) {
+  if (fetchClick(e, $("view-pipeline"))) return;
   var b = e.target.closest && e.target.closest("[data-pick]");
   if (!b) return;
-  var inp = $("view-design").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
+  var inp = $("view-pipeline").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
   if (inp) inp.click();
 });
-$("view-design").addEventListener("keydown", function (e) { accKey(e, $("view-design")); });
-$("view-design").addEventListener("change", function (e) {
+$("view-pipeline").addEventListener("keydown", function (e) { accKey(e, $("view-pipeline")); });
+$("view-pipeline").addEventListener("change", function (e) {
   var inp = e.target;
   if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
   var f = inp.files[0], id = inp.dataset.pickfor;
-  var msg = $("view-design").querySelector('[data-pickmsg="' + id + '"]');
+  var msg = $("view-pipeline").querySelector('[data-pickmsg="' + id + '"]');
   inp.value = "";
   if (msg) msg.textContent = "sending " + f.name + "…";
   call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {

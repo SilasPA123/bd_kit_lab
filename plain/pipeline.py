@@ -249,10 +249,9 @@ def insertable(steps, pos):
     steps = [dict(s) for s in (steps or [])]
     before = steps[pos - 1].get("tool") if 0 < pos <= len(steps) else None
     after = steps[pos].get("tool") if 0 <= pos < len(steps) else None
+    targets = len([x for x in steps[:pos] if role_of(x.get("tool")) == "structure"])
     ok, no = [], []
     for name in filters() + [t for r in ROLES for t in by_role(r)]:
-        if name in [s.get("tool") for s in steps] and name in filters():
-            pass                                      # a filter may repeat; this is not a problem
         reasons = []
         if before is not None and not chain.link_for(before, name):
             reasons.append(chain.why_not(before, name))
@@ -260,6 +259,13 @@ def insertable(steps, pos):
             reasons.append(chain.why_not(name, after))
         if before is None and after is not None and not chain.link_for(name, after):
             reasons.append(chain.why_not(name, after))
+        if name in MULTI_INPUT and targets < 2:
+            # An AND-gate reads one predictor stage per target, so offering it where only one (or
+            # no) prediction has happened would put a step on the canvas that cannot be wired. The
+            # link check above cannot see this: it asks about the pair, and this is about the graph.
+            reasons.append("%s compares the same design across targets, so it needs at least two "
+                           "structure steps before it. There %s %d here."
+                           % (name, "is" if targets == 1 else "are", targets))
         if reasons:
             no.append({"tool": name, "why": " ".join(dict.fromkeys(reasons))})
         else:

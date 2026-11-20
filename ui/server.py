@@ -34,6 +34,7 @@ from fastapi import FastAPI, Request                                    # noqa: 
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
 from plain import (api, brief as brief_mod, chain as chain_mod, core,  # noqa: E402
+                   pipeline as pipeline_mod,
                    demo as demo_mod, metrics, outputs as out_mod, pdbfetch, plan as planning,
                    presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
@@ -356,6 +357,20 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
             st["params"] = _staged(st["params"])
         return r
 
+    def _after_of(st):
+        """A step's parents, as the page sends them: nothing, one index, or several.
+
+        Several is not a curiosity, it is the AND-gate: one predictor stage per target, compared by
+        the design they share. Coercing this to a single int is how a dual-target pipeline would
+        quietly become a linear one that answered the first question twice.
+        """
+        a = st.get("after")
+        if a in (None, ""):
+            return None
+        if isinstance(a, (list, tuple)):
+            return [int(x) for x in a if str(x) != ""]
+        return int(a)
+
     def _stage_request(body):
         """The stages of a chain, as the page sends them. Every value becomes a string, as always."""
         out = []
@@ -365,9 +380,68 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
                 "tool": str(st.get("tool") or ""),
                 "params": {k: str(v) for k, v in (st.get("params") or {}).items() if str(v) != ""},
                 "overrides": {k: str(v) for k, v in (st.get("slurm") or {}).items() if str(v) != ""},
-                "after": None if st.get("after") in (None, "") else int(st["after"]),
+                "after": _after_of(st),
+                "root": bool(st.get("root")),
+                "label": str(st.get("label") or ""),
             })
         return out
+
+    def _step_request(body):
+        """A pipeline as the page sends it: a brief, plus steps in the same shape as a chain's."""
+        return {"brief": body.get("brief") or {},
+                "steps": _stage_request({"stages": body.get("steps") or body.get("stages") or []})}
+
+    # ------------------------------------------------- the pipeline composer (layer E)
+    # One list of steps, each with a role, and every answer recomputed from it. There is no
+    # pipeline object on the server: the page owns the list, which is what makes "undo" and "swap
+    # this module" ordinary edits rather than state transitions somebody has to keep in step.
+
+    @app.get("/api/pipeline/catalogue")
+    def pipeline_catalogue():
+        """What can fill each role, and the filters that can go between them.
+
+        Health is passed through so a tool this account cannot run is marked where it would be
+        picked, not after a plan fails. It is the cached health, so this route stays instant.
+        """
+        health = _cached_or_none("health", lambda: api.health(prof, transport), ttl=300)
+        return pipeline_mod.catalogue(health=health)
+
+    @app.post("/api/pipeline/flow")
+    async def pipeline_flow(request: Request):
+        """The pipeline as a graph, with the choices available at every node and gap.
+
+        Everything the editor needs for one redraw, in one call: the nodes and edges, the problems,
+        the notes saying what was filled in from the brief and why, what else could do each step's
+        job, and what could be inserted in each gap. It reaches nothing and writes nothing, so the
+        page may call it on every keystroke.
+        """
+        body = await request.json()
+        req = _step_request(body)
+        try:
+            f = pipeline_mod.flow(req, staging=up_base)
+        except ValueError as exc:
+            return {"nodes": [], "edges": [], "notes": [], "ok": False,
+                    "problems": [_no_staging(exc)]}
+        steps = req["steps"]
+        f["alternatives"] = [pipeline_mod.alternatives(steps, i) for i in range(len(steps))]
+        f["inserts"] = [pipeline_mod.insertable(steps, i) for i in range(len(steps) + 1)]
+        return f
+
+    @app.post("/api/pipeline/build")
+    async def pipeline_build(request: Request):
+        """A pipeline, as stages ready for `/api/chain/plan`. Nothing is planned or submitted here.
+
+        It is the same object `/api/presets/expand` returns, because a preset IS a pipeline: what
+        the person edits afterwards goes down this path instead, and the two cannot drift.
+        """
+        body = await request.json()
+        try:
+            b = pipeline_mod.build(_step_request(body), staging=up_base)
+        except ValueError as exc:
+            return {"ok": False, "stages": [], "notes": [], "problems": [_no_staging(exc)]}
+        for st in b["stages"]:
+            st["params"] = _staged(st["params"])
+        return b
 
     @app.post("/api/chain/plan")
     async def chain_plan(request: Request):

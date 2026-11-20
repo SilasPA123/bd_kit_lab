@@ -213,6 +213,19 @@ class InsertTests(unittest.TestCase):
         r = pipeline.insertable(steps("rfd3", "mpnn", "esmfold2", "af3"), 3)
         self.assertIn("filter_structures", r["can"])
 
+    def test_the_and_gate_is_only_offered_where_there_are_two_targets_to_compare(self):
+        """Found by looking at the editor: it was offered in every gap, and inserting it would have
+        put a step on the canvas that cannot be wired. The link check cannot catch this, because it
+        asks about a pair of tools and this is a question about the graph."""
+        one = steps("rfd3", "mpnn", "af3")
+        no = {x["tool"]: x["why"] for x in pipeline.insertable(one, 3)["cannot"]}
+        self.assertIn("combine_targets", no)
+        self.assertIn("at least two structure steps", no["combine_targets"])
+        two = [{"tool": "filter_seqs", "params": {}, "root": True},
+               {"tool": "af3", "params": {}},
+               {"tool": "af3", "params": {}, "after": 0}]
+        self.assertIn("combine_targets", pipeline.insertable(two, 3)["can"])
+
     def test_a_refusal_carries_a_sentence_from_chain_why_not(self):
         r = pipeline.insertable(steps("rfd3", "mpnn"), 1)
         no = {x["tool"]: x["why"] for x in r["cannot"]}

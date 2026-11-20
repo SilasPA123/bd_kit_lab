@@ -1,4 +1,4 @@
-"""Tests for the brief, chain and preset routes (layers B, C and D) through the real app.
+"""Tests for the brief, chain, preset and pipeline routes (layers B to E) through the real app.
 
 FakeTransport and FakeWriter, so no ssh and no sbatch. What is being proved is that these three
 layers add no new way to reach the cluster: a brief becomes parameters, a chain becomes one ordinary
@@ -184,6 +184,85 @@ class PresetRouteTests(Base):
         self.assertFalse(e["ok"])
         self.assertEqual(e["stages"], [])
         self.assertEqual(e["problems"][0]["code"], "unknown_preset")
+
+
+FUNNEL = [{"tool": "rfd3", "params": {}},
+          {"tool": "filter_backbones", "params": {}},
+          {"tool": "mpnn", "params": {}},
+          {"tool": "filter_seqs", "params": {}},
+          {"tool": "esmfold2", "params": {}},
+          {"tool": "filter_structures", "params": {"min_plddt": "70"}},
+          {"tool": "af3", "params": {}}]
+
+
+class PipelineRouteTests(Base):
+    def test_the_catalogue_offers_the_roles_the_filters_and_the_health(self):
+        j = self.c.get("/api/pipeline/catalogue", headers=self.h).json()
+        self.assertEqual([r["role"] for r in j["roles"]], ["backbone", "sequence", "structure"])
+        self.assertTrue(j["filters"])
+        self.assertIn("combine_targets", j["multi_input"])
+        statuses = {t["status"] for r in j["roles"] for t in r["tools"]}
+        self.assertTrue(statuses, "a tool with no health is 'unchecked', never a silent pass")
+
+    def test_the_flow_route_answers_the_whole_editor_in_one_call(self):
+        j = self.post("/api/pipeline/flow", {"brief": BRIEF, "steps": FUNNEL}).json()
+        self.assertTrue(j["ok"], j["problems"])
+        self.assertEqual(len(j["nodes"]), 7)
+        self.assertEqual(len(j["edges"]), 6)
+        self.assertEqual(len(j["alternatives"]), 7, "one answer per node")
+        self.assertEqual(len(j["inserts"]), 8, "one answer per gap, including both ends")
+        self.assertEqual([n["index"] for n in j["nodes"] if n["drops"]], [1, 3, 5])
+
+    def test_the_flow_route_reaches_nothing(self):
+        """It is called on every edit, so it must not cost an ssh round trip. FakeTransport counts
+        them, which is the only way to assert "pure" from outside."""
+        before = len(self.t.calls)
+        self.post("/api/pipeline/flow", {"brief": BRIEF, "steps": FUNNEL})
+        self.assertEqual(len(self.t.calls), before)
+
+    def test_a_broken_pipeline_comes_back_drawable_with_its_problem_named(self):
+        j = self.post("/api/pipeline/flow",
+                      {"brief": BRIEF, "steps": [{"tool": "rfd3"}, {"tool": "filter_structures"}]}).json()
+        self.assertFalse(j["ok"])
+        self.assertEqual(len(j["nodes"]), 2, "the editor has to show the graph while it is wrong")
+        self.assertTrue(j["problems"][0]["message"])
+
+    def test_build_hands_back_stages_that_plan_cleanly(self):
+        b = self.post("/api/pipeline/build", {"brief": BRIEF, "steps": FUNNEL}).json()
+        self.assertTrue(b["ok"], b["problems"])
+        j = self.post("/api/chain/plan", {"stages": b["stages"]}).json()
+        fails = [(s["tool"], c["id"], c.get("message")) for s in j["stages"] for c in s["checks"]
+                 if c["status"] == "fail"]
+        self.assertEqual(fails, [])
+        self.assertTrue(j["ok"])
+        self.assertEqual(len(j["stages"]), 7, "a filter is its own job, so it is its own script")
+
+    def test_a_dual_target_pipeline_survives_the_round_trip_through_json(self):
+        """The regression this route was patched for: a step with TWO parents. An `after` coerced to
+        one int makes the AND-gate read a single target and answer the first question twice."""
+        steps = [{"tool": "filter_seqs", "params": {"in_dir": "/hpc/x/seqs"}, "root": True},
+                 {"tool": "af3", "params": {"target_pdb": "/hpc/x/t.pdb"}, "label": "primary"},
+                 {"tool": "af3", "params": {"target_pdb": "/hpc/x/lov2.pdb"}, "after": 0,
+                  "label": "secondary"},
+                 {"tool": "combine_targets", "params": {"min_weakest": "0.70"}, "after": [1, 2]}]
+        f = self.post("/api/pipeline/flow", {"brief": {}, "steps": steps}).json()
+        self.assertTrue(f["ok"], f["problems"])
+        self.assertEqual(sorted((e["from"], e["to"]) for e in f["edges"]),
+                         [(0, 1), (0, 2), (1, 3), (2, 3)])
+        b = self.post("/api/pipeline/build", {"brief": {}, "steps": steps}).json()
+        self.assertEqual(b["stages"][3]["after"], [1, 2])
+        j = self.post("/api/chain/plan", {"stages": b["stages"]}).json()
+        self.assertIn("=", j["stages"][3]["params"]["dirs"],
+                      "one labelled directory per target, which is what the AND-gate compares")
+
+    def test_the_pipeline_routes_still_cannot_submit_anything(self):
+        """Layer E adds no new way to reach the cluster: the only door is /api/chain, and it only
+        accepts tokens for plans that were shown first."""
+        b = self.post("/api/pipeline/build", {"brief": BRIEF, "steps": FUNNEL}).json()
+        r = self.post("/api/chain", {"plan_tokens": ["nope"], "confirm": "true"})
+        self.assertGreaterEqual(r.status_code, 400)
+        self.assertEqual([c for c in self.w.calls if c[0] == "send"], [], "nothing was sent")
+        self.assertTrue(b["ok"], "and the build itself still worked")
 
 
 if __name__ == "__main__":

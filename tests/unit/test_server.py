@@ -564,13 +564,48 @@ class PageTests(unittest.TestCase):
         self.assertIn("acc.advice", self.PAGE, "the new-run form does not warn about the chosen tool")
         self.assertNotIn("Why blocked: ", self.PAGE, "that label belonged to the old raw-problem panel")
 
-    def test_the_design_tab_is_wired_to_every_route_it_needs(self):
+    def test_the_pipeline_tab_is_wired_to_every_route_it_needs(self):
         """A tab that renders but asks nothing looks identical to a tab that works, until you use it."""
-        self.assertRegex(self.PAGE, r'id="tab-design"')
+        self.assertRegex(self.PAGE, r'id="tab-pipeline"')
         for route in ('"/api/brief"', '"/api/brief/apply"', '"/api/presets"', '"/api/presets/expand"',
-                      '"/api/chain/links"', '"/api/chain/plan"', '"/api/chain"'):
-            self.assertIn(route, self.PAGE, "the Design tab never calls %s" % route)
-        self.assertIn('["runs", "new", "design", "tools"]', self.PAGE, "setView does not know the tab")
+                      '"/api/chain/links"', '"/api/chain/plan"', '"/api/chain"',
+                      '"/api/pipeline/catalogue"', '"/api/pipeline/flow"', '"/api/pipeline/build"'):
+            self.assertIn(route, self.PAGE, "the Pipeline tab never calls %s" % route)
+        self.assertIn('["runs", "new", "pipeline", "tools"]', self.PAGE,
+                      "setView does not know the tab")
+
+    def test_the_check_builds_before_it_plans(self):
+        """Found by a test that asked whether the tab calls every route it needs: it did not call
+        /api/pipeline/build, so a filter added BY HAND was planned with no hotspots while the same
+        filter arriving from a preset had them. The translation has to happen on both paths."""
+        fn = self.PAGE.split("function doChainPlan() {")[1].split("\n}")[0]
+        self.assertLess(fn.index('"/api/pipeline/build"'), fn.index('"/api/chain/plan"'),
+                        "the pipeline is planned before it is built")
+        self.assertIn("if (!b.ok)", fn, "a build that failed must not be planned anyway")
+
+    def test_an_edit_to_the_pipeline_asks_the_server_what_it_now_means(self):
+        """Nothing about the graph is worked out in the page: what joins two steps, what else could
+        fill one, what fits in a gap. Two implementations of that rule would disagree the first time
+        a link was added, and the page's copy is the one nobody would think to update."""
+        self.assertIn('"/api/pipeline/flow"', self.PAGE)
+        for fn in ("function insertStep(", "function removeStep(", "function swapTool("):
+            body = self.PAGE.split(fn)[1].split("\n}")[0]
+            self.assertIn("refreshFlow()", body, "%s leaves the flowchart stale" % fn)
+
+    def test_a_refused_insertion_is_shown_with_its_reason_rather_than_hidden(self):
+        """The kit's own rule, in the one place a person meets it: a position that is not offered
+        and one that is offered and quietly does nothing look identical from a form."""
+        gap = self.PAGE.split("function gapHTML(")[1].split("\n}")[0]
+        self.assertIn("disabled", gap)
+        self.assertIn('title="' + "' + esc(x.why)", gap)
+
+    def test_a_steps_parents_survive_an_insertion(self):
+        """An explicit parent is an index into the list, so inserting a step moves it. The
+        dual-target pipeline is built on explicit parents, and losing them silently would turn it
+        into a linear chain folding against one target twice."""
+        self.assertIn("function reindexAfter(", self.PAGE)
+        body = self.PAGE.split("function insertStep(")[1].split("\n}")[0]
+        self.assertIn("reindexAfter(1, pos)", body)
 
     def test_the_check_button_does_not_live_inside_the_add_stage_row(self):
         """esmfold2 has no follower, so the add row disappears on the commonest chain there is. The
@@ -580,14 +615,14 @@ class PageTests(unittest.TestCase):
 
     def test_a_tab_whose_data_is_already_loaded_still_draws_itself(self):
         """The bug this is here for: the New run tab only rendered inside `if (!S.schema)`, so after
-        the Design tab (which loads the same schema) it sat on "Loading the tool catalogue" for ever,
+        the Pipeline tab (which loads the same schema) it sat on "Loading the tool catalogue" for ever,
         with everything it needed already in memory. A lazy FETCH is right; a lazy render is not."""
         new_tab = self.PAGE.split('if (v === "new") {')[1].split("\n  }")[0]
         self.assertIn("renderPick(); renderForm(); renderViewer();", new_tab.split("if (!S.health)")[1],
                       "setView draws the New run tab only when it had to fetch something")
-        design = self.PAGE.split("function loadDesign() {")[1].split("\n}")[0]
-        self.assertIn("renderDesign();", design.split("chain/links")[1],
-                      "loadDesign draws only from its fetch callbacks")
+        pipe = self.PAGE.split("function loadPipeline() {")[1].split("\n}")[0]
+        self.assertIn("renderPipeline();", pipe.split("pipeline/catalogue")[1],
+                      "loadPipeline draws only from its fetch callbacks")
 
     def test_a_structure_field_can_be_filled_from_an_accession(self):
         """And only a structure field: a PDB staged into an MSA or a FASTA parameter is a file of the
