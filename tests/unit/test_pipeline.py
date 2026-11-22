@@ -294,7 +294,10 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(b["stages"][1]["params"]["target_span"], BRIEF["target_range"])
         note = [n for n in b["notes"] if n.get("param") == "target_span"]
         self.assertTrue(note)
-        self.assertIn("renumbers", note[0]["message"], "and the note gives the real reason")
+        self.assertIn("renumber", note[0]["message"], "and the note gives the real reason")
+        self.assertIn("rfd1 keeps it", note[0]["message"],
+                      "naming the generator that does NOT renumber, because that is what makes the "
+                      "mapping safe to apply to all of them")
         self.assertIn("numbered as in 310-503",
                       pipeline.describe("filter_backbones", b["stages"][1]["params"]),
                       "the flowchart node and the final check say it too")
