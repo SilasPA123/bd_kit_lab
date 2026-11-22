@@ -445,6 +445,7 @@ REGISTRY = {
                     cutoff="contact distance in A, default 6.0",
                     min_hotspots="how many must be contacted, default 1",
                     target_chain="default A", binder_chain="default B",
+                    fail_if_empty="true to exit non-zero when nothing passes (the chain sets it when a later stage depends on this one)",
                     max_keep="keep at most this many, closest first (0 = all that pass)"),
         outputs="keep/ (the survivors), report.tsv (every input with its distances), summary.json",
         notes="Ported from pipeline_opt_v2 scripts/check_hotspot_contacts_opt.py: CA to CA, 6.0 A, ANY "
@@ -467,6 +468,7 @@ REGISTRY = {
                     aa="which residue that limit is about, default A",
                     min_len="shortest design to keep (0 = no limit)",
                     max_len="longest design to keep (0 = no limit)",
+                    fail_if_empty="true to exit non-zero when nothing passes (the chain sets it when a later stage depends on this one)",
                     max_total="overall cap, best global_score first (0 = no cap)"),
         outputs="seqs/ (ProteinMPNN's own layout, so the next stage needs no new code path), "
                 "report.tsv, summary.json",
@@ -489,6 +491,7 @@ REGISTRY = {
                     min_iptm="0 = off", min_plddt="0 = off", min_ptm="0 = off", min_ranking="0 = off",
                     no_clash="true to drop anything the predictor flagged as clashing",
                     top_n="keep at most this many (0 = all passing)",
+                    fail_if_empty="true to exit non-zero when nothing passes (the chain sets it when a later stage depends on this one)",
                     rank_by="iptm|plddt|ptm|ranking_score"),
         outputs="keep/ (survivors with their confidence sidecars), keep_inputs/ (their input JSONs), "
                 "report.tsv, summary.json",
@@ -507,6 +510,7 @@ REGISTRY = {
                     metric="iptm|plddt|ptm|ranking_score, default iptm",
                     min_weakest="a design passes only if its weakest side is at least this "
                                 "(0 = report only)",
+                    fail_if_empty="true to exit non-zero when nothing passes (the chain sets it when a later stage depends on this one)",
                     top_n="keep at most this many by weakest side (0 = all)"),
         outputs="combined.tsv (one row per design, every target plus the weakest side), summary.json",
         notes="pipeline_bdark's stage 4.6b. Ranking by the mean, or reporting each target's best "

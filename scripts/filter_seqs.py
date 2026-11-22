@@ -115,6 +115,19 @@ def judge_file(path, aa, max_aa_pct, best_n, min_len, max_len):
 COLUMNS = ("file", "design", "name", "keep", "why", "global_score", "aa_pct", "length")
 
 
+
+def _empty(fail, what, advice=""):
+    """Report that nothing was kept, as an error or as a result.
+
+    Which one it is depends on whether something downstream was waiting, which only the chain
+    knows, so it is passed in. The words differ because the two really are different: "so the next
+    stage has no input" is a consequence, and with no next stage it is simply untrue.
+    """
+    where = sys.stderr if fail else sys.stdout
+    print("%s: %s." % ("ERROR" if fail else "NOTE", what), file=where)
+    if advice:
+        print("  %s." % advice, file=where)
+
 def main():
     ap = argparse.ArgumentParser(description="Pick which MPNN sequences go on to be folded.")
     ap.add_argument("--in-dir", required=True, help="ProteinMPNN seqs directory")
@@ -125,6 +138,10 @@ def main():
                     help="reject a design with more than this %% of one residue type (0 = off)")
     ap.add_argument("--aa", default="A", help="which residue that limit is about (default A)")
     ap.add_argument("--min-len", type=int, default=0)
+    ap.add_argument("--fail-if-empty", action="store_true",
+                    help="exit non-zero when nothing passes. The chain sets this when a "
+                         "later stage depends on this one; on its own, a filter that found "
+                         "nothing reports that and exits 0")
     ap.add_argument("--max-len", type=int, default=0)
     ap.add_argument("--max-total", type=int, default=0,
                     help="overall cap, best global_score first (0 = no cap)")
@@ -194,9 +211,11 @@ def main():
     print("\n  kept %d of %d designs, on %d of %d backbones -> %s"
           % (written, len(rows), len(keep), len(files), seq_dir))
     if not written:
-        print("ERROR: every sequence was rejected, so there is nothing to fold. Raise --max-aa-pct "
-              "or check that ProteinMPNN wrote global_score in its headers.", file=sys.stderr)
-        return 1
+        _empty(a.fail_if_empty,
+               "every sequence was rejected, so there is nothing to fold" if a.fail_if_empty
+               else "every sequence was rejected",
+               "raise --max-aa-pct, or check that ProteinMPNN wrote global_score in its headers")
+        return 1 if a.fail_if_empty else 0
     return 0
 
 

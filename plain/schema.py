@@ -492,6 +492,8 @@ SCHEMA = {
                   placeholder="B12,B16", tier="advanced"),
         max_keep=P("int", "Keep at most this many, closest first. 0 keeps everything that passes.",
                    default=0, min=0, max=100000, tier="advanced"),
+        fail_if_empty=P("bool", "Exit non-zero when nothing passes, which stops the rest of the chain. The chain sets this on a stage another stage waits for; a filter nothing waits on reports what it found and exits 0.", default="false",
+                        tier="advanced"),
     ),
     "filter_seqs": dict(
         in_dir=P("dir", "ProteinMPNN seqs directory. Filled by the chain when this follows mpnn.",
@@ -509,6 +511,8 @@ SCHEMA = {
                   tier="advanced"),
         max_total=P("int", "Overall cap across all backbones, best global_score first. 0 = no cap.",
                     default=0, min=0, max=100000, tier="advanced"),
+        fail_if_empty=P("bool", "Exit non-zero when nothing passes, which stops the rest of the chain. The chain sets this on a stage another stage waits for; a filter nothing waits on reports what it found and exits 0.", default="false",
+                        tier="advanced"),
     ),
     "filter_structures": dict(
         in_dir=P("dir", "The predictor's output directory. Filled by the chain.", required=True,
@@ -531,6 +535,8 @@ SCHEMA = {
                       default=0.0, min=0.0, max=10.0, step=0.1, tier="advanced"),
         no_clash=P("bool", "Drop anything the predictor flagged as clashing.", default="false",
                    tier="advanced"),
+        fail_if_empty=P("bool", "Exit non-zero when nothing passes, which stops the rest of the chain. The chain sets this on a stage another stage waits for; a filter nothing waits on reports what it found and exits 0.", default="false",
+                        tier="advanced"),
     ),
     "combine_targets": dict(
         dirs=P("raw", "One predictor output directory per target, as LABEL=PATH, space separated. "
@@ -543,6 +549,8 @@ SCHEMA = {
         designed_chains=P("str", "Chain(s) the mean pLDDT is taken over.", default="B"),
         top_n=P("int", "Keep at most this many by weakest side. 0 keeps all that pass.", default=0,
                 min=0, max=100000, tier="advanced"),
+        fail_if_empty=P("bool", "Exit non-zero when nothing passes, which stops the rest of the chain. The chain sets this on a stage another stage waits for; a filter nothing waits on reports what it found and exits 0.", default="false",
+                        tier="advanced"),
     ),
     "seqkit": dict(
         args=P("raw", "Full seqkit argument string.", required=True, placeholder="stats $IN"),

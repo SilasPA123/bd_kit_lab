@@ -149,8 +149,8 @@ class Backbones(unittest.TestCase):
 
     def test_requiring_both_hotspots_rejects_the_same_file(self):
         rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
-                 "--hotspots", "A400,A401", "--min-hotspots", "2")
-        self.assertEqual(rc, 1, "nothing passes, so the chain must be stopped")
+                 "--hotspots", "A400,A401", "--min-hotspots", "2", "--fail-if-empty")
+        self.assertEqual(rc, 1, "nothing passes, and a stage was waiting, so the chain stops")
         self.assertFalse(list((self.out / "keep").glob("*.pdb")))
 
     def test_a_real_miss_says_how_close_the_best_one_came(self):
@@ -159,7 +159,7 @@ class Backbones(unittest.TestCase):
         a live run missed by 7.17 A against a 6.0 A cutoff, which is a sampling problem and not a
         threshold one. Reading that off report.tsv by hand is a step the stage can take itself."""
         rc, _, err = run_text(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
-                              "--hotspots", "A400,A401", "--min-hotspots", "2")
+                              "--hotspots", "A400,A401", "--min-hotspots", "2", "--fail-if-empty")
         self.assertEqual(rc, 1)
         self.assertIn("closest any of them came: 4.00 A against a 6.0 A cutoff", err)
         self.assertNotIn("numbering", err, "which is not the suspect once they were measured")
@@ -199,7 +199,7 @@ class Backbones(unittest.TestCase):
 
     def test_an_anchor_that_is_not_at_the_interface_fails(self):
         rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
-                 "--hotspots", "A400", "--anchors", "B2")      # B2 is 9 A out
+                 "--hotspots", "A400", "--anchors", "B2", "--fail-if-empty")   # B2 is 9 A out
         self.assertEqual(rc, 1)
         row = {r["file"]: r for r in tsv(self.out)}["hit.pdb"]
         self.assertIn("anchor residues not at the interface", row["why"])
@@ -256,7 +256,7 @@ class HotspotNumbering(unittest.TestCase):
         """It would be no use if it mapped everything onto a contact. A404 is the second residue,
         6.4 A from the binder, so it is outside a 6.0 A cutoff."""
         rc = run(filter_backbones, "--in-dir", self.inp, "--out-dir", self.out,
-                 "--hotspots", "A404", "--target-span", "403-405")
+                 "--hotspots", "A404", "--target-span", "403-405", "--fail-if-empty")
         self.assertEqual(rc, 1)
         row = {r["file"]: r for r in tsv(self.out)}["RFD_0.pdb"]
         self.assertEqual(row["present"], "1", "the residue exists, it is just not contacted")
@@ -332,12 +332,23 @@ class PlddtScale(unittest.TestCase):
         self.assertEqual(rows["af3_model.cif"]["keep"], "True")
         self.assertIn("pLDDT scale:", out, "and the conversion is said out loud, not assumed")
 
+    def test_keeping_nothing_is_not_a_failure_on_its_own(self):
+        """filter_structures as the LAST stage of a funnel: this is opt_v2's own ending. The report
+        is written either way, which is the evidence; the exit code only says whether something
+        downstream has to be stopped."""
+        cif(self.inp / "weak_model.cif", iptm=0.29, plddt_by_chain=(("B", 0.58),))
+        rc, out, _ = run_text(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
+                              "--designed-chains", "B", "--min-plddt", "70")
+        self.assertEqual(rc, 0)
+        self.assertIn("NOTE", out)
+        self.assertTrue((self.out / "report.tsv").is_file(), "the evidence is written regardless")
+
     def test_the_conversion_is_not_a_free_pass(self):
         """The risk of rescaling is that it turns a gate into a formality. 0.58 is 58, which is
         under 70, and it has to still fail."""
         cif(self.inp / "weak_model.cif", iptm=0.29, plddt_by_chain=(("B", 0.58),))
         rc = run(filter_structures, "--in-dir", self.inp, "--out-dir", self.out,
-                 "--designed-chains", "B", "--min-plddt", "70")
+                 "--designed-chains", "B", "--min-plddt", "70", "--fail-if-empty")
         self.assertEqual(rc, 1, "nothing passes")
         row = {r["file"]: r for r in tsv(self.out)}["weak_model.cif"]
         self.assertEqual(row["plddt"], "58.0000")
@@ -406,11 +417,25 @@ class Sequences(unittest.TestCase):
         self.assertTrue((self.out / "seqs" / "bb1.fa").exists())
 
     def test_rejecting_everything_stops_the_chain(self):
-        """Nothing to fold must be a non-zero exit, so the predictor stage never starts on an empty
-        directory and exits 0 having folded nothing."""
-        rc = run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--min-len", "100")
+        """Nothing to fold must be a non-zero exit WHEN A STAGE IS WAITING, so the predictor stage
+        never starts on an empty directory and exits 0 having folded nothing. The chain passes
+        --fail-if-empty for exactly that reason, and nothing else passes it."""
+        rc = run(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out, "--min-len", "100",
+                 "--fail-if-empty")
         self.assertEqual(rc, 1)
         self.assertFalse(list((self.out / "seqs").glob("*.fa")))
+
+    def test_rejecting_everything_is_a_RESULT_when_nothing_is_waiting(self):
+        """The other half, and the live failure of 2026-11-22: opt_v2 ends on a gate, the gate kept
+        0 of 1 at its own ipTM 0.70, and SLURM showed FAILED for the ordinary outcome of a funnel.
+        A badge that lies about the ordinary case is a badge nobody reads."""
+        rc, out, err = run_text(filter_seqs, "--in-dir", self.inp, "--out-dir", self.out,
+                                "--min-len", "100")
+        self.assertEqual(rc, 0, "nothing was waiting on it, so this is an answer, not a failure")
+        self.assertIn("NOTE", out)
+        self.assertIn("every sequence was rejected", out)
+        self.assertNotIn("nothing to fold", out, "there is no next stage to have nothing to fold")
+        self.assertEqual(err.strip(), "", "and it is not an error")
 
     def test_a_header_with_no_score_sorts_last_instead_of_first(self):
         """+inf, not 0.0: a malformed header that ranked best would take over the shortlist."""

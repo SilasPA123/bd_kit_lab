@@ -268,5 +268,68 @@ class MixedPredictors(unittest.TestCase):
         self.assertIn("combine_targets", pipeline.insertable(steps, 3)["can"])
 
 
+class WhoStopsTheChain(unittest.TestCase):
+    """Who sets --fail-if-empty, and on which stage.
+
+    A filter that keeps nothing is reporting a result, not failing, UNLESS a stage was waiting for
+    its survivors. Only the chain knows which, so `wire` is what says it. The live case on
+    2026-11-22: opt_v2 ends on filter_structures, the gate kept 0 of 1 at its own ipTM 0.70, and
+    SLURM showed FAILED for the ordinary outcome of a funnel.
+    """
+
+    def wired(self, stages):
+        norm, problems = chain.normalise(stages)
+        self.assertEqual([p for p in problems if p["severity"] == "error"], [])
+        wired, _info = chain.wire(norm, DIRS[:len(norm)], PROF)
+        return wired
+
+    def test_a_filter_with_a_stage_after_it_stops_the_chain(self):
+        w = self.wired([{"tool": "rfd3", "params": {"spec": "/hpc/x/s.json"}},
+                        {"tool": "filter_backbones", "params": {"hotspots": "A1"}},
+                        {"tool": "mpnn", "params": {}}])
+        self.assertEqual(w[1]["params"].get("fail_if_empty"), "true",
+                         "mpnn is waiting on its survivors, so keeping none must stop the chain")
+        t = (PROF.get("tools") or {}).get("filter_backbones", {})
+        script = "".join(ADAPTERS["filter_backbones"](w[1]["params"], t, DIRS[1], PROF))
+        self.assertIn("--fail-if-empty", script, "and it has to reach the script")
+
+    def test_the_last_filter_of_a_funnel_does_not(self):
+        """opt_v2's shape, ending on the gate."""
+        w = self.wired([{"tool": "esmfold2", "params": {"inputs": "/hpc/x/in"}},
+                        {"tool": "filter_structures", "params": {"min_iptm": "0.7"}}])
+        self.assertNotIn("fail_if_empty", w[1]["params"],
+                         "nothing is waiting, so keeping none is an answer")
+        t = (PROF.get("tools") or {}).get("filter_structures", {})
+        script = "".join(ADAPTERS["filter_structures"](w[1]["params"], t, DIRS[1], PROF))
+        self.assertNotIn("--fail-if-empty", script)
+
+    def test_the_gate_is_terminal_because_nothing_can_follow_it(self):
+        """Why combine_targets never needs the flag today, checked against the link table instead
+        of assumed: there is no conversion from a gate's output into anything, so a chain cannot
+        put a stage after it. The flag exists on it anyway, for the day one is added."""
+        self.assertEqual(chain.followers("combine_targets"), [],
+                         "if this ever gains a follower, the gate's exit code has to be revisited")
+
+    def test_a_root_filter_with_two_children_stops_them_both(self):
+        """The dual-target shape: one filter feeding two predictors. Two stages are waiting, so an
+        empty result is a failure, and the parent is found through `after`, not by position."""
+        w = self.wired([{"tool": "filter_seqs", "params": {"in_dir": "/hpc/x/seqs"},
+                         "root": True},
+                        {"tool": "esmfold2", "params": {"target_pdb": "/hpc/x/t.pdb"}},
+                        {"tool": "esmfold2", "params": {"target_pdb": "/hpc/x/t2.pdb"},
+                         "after": 0},
+                        {"tool": "combine_targets", "params": {}, "after": [1, 2]}])
+        self.assertEqual(w[0]["params"].get("fail_if_empty"), "true")
+        self.assertNotIn("fail_if_empty", w[3]["params"], "and the gate itself ends the chain")
+
+    def test_what_the_person_set_wins(self):
+        """A value typed into the editor is a decision, and the chain does not overrule it."""
+        w = self.wired([{"tool": "rfd3", "params": {"spec": "/hpc/x/s.json"}},
+                        {"tool": "filter_backbones",
+                         "params": {"hotspots": "A1", "fail_if_empty": "false"}},
+                        {"tool": "mpnn", "params": {}}])
+        self.assertEqual(w[1]["params"]["fail_if_empty"], "false")
+
+
 if __name__ == "__main__":
     unittest.main()

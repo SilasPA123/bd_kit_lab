@@ -335,6 +335,13 @@ def why_not(prev_tool, tool):
             "when there is a conversion that has actually been run." % (prev_tool, tool))
 
 
+#: Tools whose empty result must stop a chain that has a stage after them. They all write a
+#: directory of survivors, so a stage reading one of these would start on an empty directory and
+#: either fold nothing and exit 0, or fail with a message about the wrong thing.
+STOPS_THE_CHAIN_WHEN_EMPTY = ("filter_backbones", "filter_seqs", "filter_structures",
+                              "combine_targets")
+
+
 def _after_list(st):
     """A stage's parents as a list, whatever shape `after` was given in."""
     if st.get("root"):
@@ -458,6 +465,17 @@ def wire(stages, run_dirs, prof):
     "missing" for a directory stage 1 is about to write is noise, and noise is what gets ignored.
     """
     stages = [dict(s) for s in stages]
+    # A filter's exit code is not a verdict on the science, it is about whether anything downstream
+    # has to be stopped, and only the chain knows that. So the chain is what says it. Without this,
+    # the last stage of a funnel reports FAILED for the ordinary outcome of finding nothing, which
+    # is how opt_v2's own gate came back FAILED on 2026-11-22 after doing its job correctly.
+    depended_on = set()
+    for s in stages:
+        depended_on.update(_after_list(s))
+    for i, s in enumerate(stages):
+        if s.get("tool") in STOPS_THE_CHAIN_WHEN_EMPTY and i in depended_on:
+            s["params"] = dict(s.get("params") or {})
+            s["params"].setdefault("fail_if_empty", "true")
     info = []
     for i, s in enumerate(stages):
         entry = {"stage": i, "tool": s.get("tool"), "after": s.get("after"), "filled": None,

@@ -86,6 +86,19 @@ def _fmt(v):
     return "" if v is None else ("%.4f" % v if isinstance(v, float) else str(v))
 
 
+
+def _empty(fail, what, advice=""):
+    """Report that nothing was kept, as an error or as a result.
+
+    Which one it is depends on whether something downstream was waiting, which only the chain
+    knows, so it is passed in. The words differ because the two really are different: "so the next
+    stage has no input" is a consequence, and with no next stage it is simply untrue.
+    """
+    where = sys.stderr if fail else sys.stdout
+    print("%s: %s." % ("ERROR" if fail else "NOTE", what), file=where)
+    if advice:
+        print("  %s." % advice, file=where)
+
 def main():
     ap = argparse.ArgumentParser(description="Keep the predictions that pass a confidence gate.")
     ap.add_argument("--in-dir", required=True, help="the predictor's out directory")
@@ -101,6 +114,10 @@ def main():
     ap.add_argument("--no-clash", action="store_true", help="drop anything flagged as clashing")
     ap.add_argument("--top-n", type=int, default=0, help="keep at most this many (0 = all passing)")
     ap.add_argument("--rank-by", default="iptm", choices=RANKABLE)
+    ap.add_argument("--fail-if-empty", action="store_true",
+                    help="exit non-zero when nothing passes. The chain sets this when a "
+                         "later stage depends on this one; on its own, a filter that found "
+                         "nothing reports that and exits 0")
     a = ap.parse_args()
 
     designed = [c.strip() for c in a.designed_chains.split(",") if c.strip()]
@@ -186,10 +203,16 @@ def main():
         if not r["keep"]:
             print("  [drop] %-50s %s" % (r["file"], r["why"]))
     if not kept:
-        print("ERROR: nothing passed the gate, so the next stage has no input. The report lists "
-              "every structure with its numbers; lower the thresholds or look at the screen first.",
-              file=sys.stderr)
-        return 1
+        # Keeping nothing is an ANSWER: these structures did not meet the threshold. It is a
+        # failure only for whatever was going to read the survivors, and only the chain knows
+        # whether anything was. opt_v2 ends on this gate, and a FAILED badge on its ordinary
+        # outcome teaches you to ignore the badge.
+        _empty(a.fail_if_empty,
+               "nothing passed the gate, so the next stage has no input" if a.fail_if_empty
+               else "nothing passed the gate",
+               "the report lists every structure with its numbers; lower the thresholds or look "
+               "at the screen first")
+        return 1 if a.fail_if_empty else 0
     return 0
 
 

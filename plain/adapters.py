@@ -894,6 +894,8 @@ def filter_backbones(p, t, out, prof):
         flags += ["--target-span", str(p["target_span"])]
     if p.get("anchors"):
         flags += ["--anchors", str(p["anchors"])]
+    if str(p.get("fail_if_empty", "false")).lower() == "true":
+        flags.append("--fail-if-empty")
     return _filter_cmd(prof, "filter_backbones.py", flags)
 
 
@@ -908,6 +910,8 @@ def filter_seqs(p, t, out, prof):
              "--min-len", str(p.get("min_len", 0)),
              "--max-len", str(p.get("max_len", 0)),
              "--max-total", str(p.get("max_total", 0))]
+    if str(p.get("fail_if_empty", "false")).lower() == "true":
+        flags.append("--fail-if-empty")
     return _filter_cmd(prof, "filter_seqs.py", flags)
 
 
@@ -927,6 +931,8 @@ def filter_structures(p, t, out, prof):
         flags += ["--inputs-dir", str(p["inputs_dir"])]
     if str(p.get("no_clash", "false")).lower() == "true":
         flags.append("--no-clash")
+    if str(p.get("fail_if_empty", "false")).lower() == "true":
+        flags.append("--fail-if-empty")
     return _filter_cmd(prof, "filter_structures.py", flags)
 
 
@@ -950,6 +956,8 @@ def combine_targets(p, t, out, prof):
              "--top-n", str(p.get("top_n", 0))]
     for pair in pairs:
         flags += ["--dir", pair]
+    if str(p.get("fail_if_empty", "false")).lower() == "true":
+        flags.append("--fail-if-empty")
     return _filter_cmd(prof, "combine_targets.py", flags)
 
 

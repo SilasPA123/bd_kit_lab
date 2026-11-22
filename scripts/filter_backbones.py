@@ -199,6 +199,19 @@ def write_report(rows, out_dir, meta):
     return summary
 
 
+
+def _empty(fail, what, advice=""):
+    """Report that nothing was kept, as an error or as a result.
+
+    Which one it is depends on whether something downstream was waiting, which only the chain
+    knows, so it is passed in. The words differ because the two really are different: "so the next
+    stage has no input" is a consequence, and with no next stage it is simply untrue.
+    """
+    where = sys.stderr if fail else sys.stdout
+    print("%s: %s." % ("ERROR" if fail else "NOTE", what), file=where)
+    if advice:
+        print("  %s." % advice, file=where)
+
 def main():
     ap = argparse.ArgumentParser(description="Keep backbones that contact the hotspots.")
     ap.add_argument("--in-dir", required=True, help="directory of backbones (PDB or CIF)")
@@ -216,6 +229,10 @@ def main():
     ap.add_argument("--binder-chain", default="B")
     ap.add_argument("--max-keep", type=int, default=0,
                     help="keep at most this many, closest first (0 = all that pass)")
+    ap.add_argument("--fail-if-empty", action="store_true",
+                    help="exit non-zero when nothing passes. The chain sets this when a "
+                         "later stage depends on this one; on its own, a filter that found "
+                         "nothing reports that and exits 0")
     a = ap.parse_args()
 
     hotspots = parse_residues(a.hotspots, a.target_chain)
@@ -286,8 +303,9 @@ def main():
         return 1
     if not summary["kept"]:
         sys.stdout.flush()
-        print("ERROR: no backbone passed, so there is nothing to design sequences for.",
-              file=sys.stderr)
+        _empty(a.fail_if_empty,
+               "no backbone passed, so there is nothing to design sequences for"
+               if a.fail_if_empty else "no backbone passed")
         near = [float(r["min_dist"]) for r in rows if r["min_dist"]]
         if near:
             # The hotspots were found and measured, so this is a real miss and the numbering is the
@@ -301,7 +319,7 @@ def main():
         else:
             print("  nothing was measurable, so check the chain letters and the hotspots first.",
                   file=sys.stderr)
-        return 1
+        return 1 if a.fail_if_empty else 0
     return 0
 
 

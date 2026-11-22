@@ -93,6 +93,19 @@ def predictor_of(out_dir):
     return ""
 
 
+
+def _empty(fail, what, advice=""):
+    """Report that nothing was kept, as an error or as a result.
+
+    Which one it is depends on whether something downstream was waiting, which only the chain
+    knows, so it is passed in. The words differ because the two really are different: "so the next
+    stage has no input" is a consequence, and with no next stage it is simply untrue.
+    """
+    where = sys.stderr if fail else sys.stdout
+    print("%s: %s." % ("ERROR" if fail else "NOTE", what), file=where)
+    if advice:
+        print("  %s." % advice, file=where)
+
 def main():
     ap = argparse.ArgumentParser(description="Rank designs by their weakest target (AND-gate).")
     ap.add_argument("--dir", action="append", default=[], metavar="LABEL=PATH",
@@ -103,6 +116,10 @@ def main():
     ap.add_argument("--min-weakest", type=float, default=0.0,
                     help="a design passes only if its weakest side is at least this (0 = report only)")
     ap.add_argument("--top-n", type=int, default=0)
+    ap.add_argument("--fail-if-empty", action="store_true",
+                    help="exit non-zero when nothing passes. The chain sets this when a "
+                         "later stage depends on this one; on its own, a filter that found "
+                         "nothing reports that and exits 0")
     ap.add_argument("--allow-mixed-predictors", action="store_true",
                     help="go ahead even when the sides were folded by different predictors. The "
                          "number it then reports is not a comparison between targets; it exists so "
@@ -207,8 +224,13 @@ def main():
     for r in kept[:20]:
         print("  [pass] %-40s weakest %s %.3f" % (r["design"], r["weakest_side"], r["weakest"]))
     print("  table: %s" % (out / "combined.tsv"))
-    # Passing nothing is a RESULT here, not a failure: the stage after a combine is a person reading
-    # the table, so exit 0 and let the number speak.
+    # Passing nothing is a RESULT here, not a failure: what reads a gate's table is usually a
+    # person, so exit 0 and let the number speak. The exception is a chain that puts a stage AFTER
+    # the gate, and then the chain says so with --fail-if-empty.
+    if not kept and a.fail_if_empty:
+        _empty(True, "no design passed the AND-gate, so the next stage has no input",
+               "the table lists every design with both sides; the weakest side is what to look at")
+        return 1
     return 0
 
 

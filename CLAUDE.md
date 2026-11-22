@@ -363,6 +363,58 @@ Also settled that day, by reading output that already existed rather than guessi
 numbering** (contig A189-383 in, chain A 189-383 out) while **rfd3 and rfd4 renumber from 1** (rfd4 on every chain).
 Two of three, so the position mapping in `filter_backbones` is not optional, and rfd1 falls through it as the identity.
 
+## Every preset has now run, and the console has submitted one (2026-11-22)
+`opt_v2` end to end (six stages, 62434739 to 62434748) and `quick_screen` (three stages), the
+second one submitted from the browser rather than from a script, which is the path the lab kit is
+actually for. LOV2 as the target in both, sampling cut, thresholds left as the presets write them.
+
+**The hotspot mapping, live, with a generator that renumbers.** `rfd3` hands back a target
+numbered from 1, and the brief is written in the file's numbering. The filter says so now:
+
+    hotspots:     A522, A529, A536
+    target span:  403-546 (the numbering the hotspots are written in)
+    NOTE: chain A is numbered 1-144 here and 403-546 in the brief, so the hotspots were mapped
+          by position: A522 -> A120, A529 -> A127, A536 -> A134
+    kept 1 of 4
+    [drop] RFD_0.pdb   contacts 0 of the 3 hotspots present within 6.0 A, needs 1
+
+"0 of the **3** hotspots **present**" is the sentence worth keeping. It used to read "0 of the 0",
+which is what a hotspot that is absent and a hotspot that is missed look like when they are counted
+in the same number.
+
+**The direct `rfd3 -> mpnn` link** (no filter in between, `quick_screen`'s shape) converted both
+backbones and designed 2 sequences of 223 residues each in 1.1 s of CPU, chain A fixed, chain B
+designed. ESMFold2 then gave ipTM 0.40, 0.73 and 0.50 on three of the four, which is above the
+range this predictor had shown here before and still not evidence of anything: the preset says so
+itself in the console, and the AF3 comparison above is why.
+
+**`alphafast` in a chain**, 14 min including its MSA, one design, AF3-format input built inside the
+job from the kept backbone rather than from a target file: ipTM 0.30, pTM 0.70, no clash.
+
+### The defect that only a finished funnel could show: FAILED for finding nothing
+opt_v2 ends on `filter_structures`. The gate read its one structure, found ipTM 0.30 against
+opt_v2's own 0.70, wrote the report, printed the drop line, and exited 1 saying "nothing passed the
+gate, so the next stage has no input". There was no next stage. SLURM showed **FAILED** for the
+ordinary outcome of a funnel, which is the outcome a funnel has most of the time.
+
+The exit code of a filter is not a verdict on the designs. It exists to stop whatever was going to
+read the survivors, and only the chain knows whether anything was. So the chain is what says it:
+`chain.wire` sets `fail_if_empty` on a filter another stage names as a parent, and nothing else
+sets it. A filter nobody waits on reports what it found and exits 0:
+
+    NOTE: nothing passed the gate.
+      the report lists every structure with its numbers; lower the thresholds or ...
+    == finished rc=0
+
+Same work, same report, same drop line, different claim about whether something went wrong.
+Re-run of that exact stage on 2026-11-22: job 62436044, COMPLETED. The rule is one rule for all
+four filters, and two things are deliberately NOT part of it: an empty INPUT directory is still an
+error (nothing to do is not the same as nothing passing), and `combine_targets` still ends every
+chain it is in, which `followers("combine_targets") == []` now pins rather than assumes.
+
+A badge that lies about the ordinary case is a badge nobody reads, and that is the whole cost here:
+every real opt_v2 run that finds no binder would have come back FAILED.
+
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
    from the PDB or a prediction; trim to the domain; record both in `projects/<name>/`.
