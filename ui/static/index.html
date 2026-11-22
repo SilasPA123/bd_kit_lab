@@ -335,6 +335,7 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
       <div>
         <div class="card sec" id="dpresets"><h3>Start from</h3><div class="loading">Loading the presets</div></div>
         <div class="card sec" id="dbrief"><h3>The binder</h3><div class="loading">Loading the brief</div></div>
+        <div id="dview" hidden></div>
         <div class="card sec" id="dflow"><h3>The pipeline</h3><div class="loading">Loading the catalogue</div></div>
         <div class="card sec" id="dstages"><h3>Steps</h3></div>
       </div>
@@ -1067,17 +1068,62 @@ function loadMol() {
   }, Promise.resolve(false));
   return S.molLoad;
 }
-function roleField(role) {
-  if (!S.schema || !S.newTool) return null;
-  var ps = S.schema.tools[S.newTool].params, hit = null;
-  Object.keys(ps).forEach(function (k) { if (!hit && ps[k].role === role) hit = k; });
+/* The viewer serves two panels: the New run form, where the fields are ONE TOOL's parameters, and
+   the Pipeline tab's brief, where they are the four facts every generator needs. Everything else
+   about picking a hotspot off a structure is identical, so the difference is this object rather
+   than a second viewer. `box` is where it draws, and the element ids inside are the same in both,
+   which is what lets one set of handlers serve both. */
+function fieldsOf(decl, role) {
+  var hit = null;
+  Object.keys(decl || {}).forEach(function (k) { if (!hit && decl[k].role === role) hit = k; });
   return hit;
+}
+function newCtx() {
+  return {
+    name: "new", box: "nview", prefix: "p-",
+    decl: function () {
+      return S.schema && S.newTool ? S.schema.tools[S.newTool].params : null;
+    },
+    get: function (n) { return S.values[n]; },
+    set: function (n, v) {
+      S.values[n] = v;
+      var el = $("p-" + n);                 // write straight into the input: a redraw loses focus
+      if (el) el.value = v;
+      else { S.adv = true; renderForm(); }  // an advanced field: open the fold, never write blind
+    }
+  };
+}
+function briefCtx() {
+  return {
+    name: "brief", box: "dview", prefix: "b-",
+    decl: function () { return S.d.fields || null; },
+    get: function (n) { return S.d.brief[n]; },
+    set: function (n, v) {
+      S.d.brief[n] = v;
+      var el = $("b-" + n);
+      if (el) el.value = v;
+      else { S.d.adv.brief = true; renderBrief(); }
+      // A brief that changed describes a different job, so the plan it produced is no longer the
+      // plan for it. Exactly what typing in the field does, because it is the same state.
+      voidChain(); renderChainPlan();
+    }
+  };
+}
+function roleField(role) {
+  var c = S.vctx || (S.vctx = newCtx());
+  return fieldsOf(c.decl(), role);
+}
+function fieldDecl(name) {
+  var d = (S.vctx || newCtx()).decl();
+  return (d && d[name]) || {};
 }
 function hotText() {
   var f = roleField("hotspots"); if (!f) return "";
   var body = S.hot.map(function (k) { var p = k.split(":"); return p[0] + p[1]; }).join(",");
   // rfd1 spells it [A30,A33] and rfd4 spells it A56,A115. The schema says which; never guess.
-  return body && S.schema.tools[S.newTool].params[f].syntax === "bracket" ? "[" + body + "]" : body;
+  // rfd1 spells it [A30,A33], rfd4 A56,A115, and the brief always bare: the declaration says
+  // which, and brief.apply is what re-spells it per tool.
+  return body && fieldDecl(f).syntax === "bracket" ? "[" + body + "]" : body;
 }
 function parseHot(text) {
   return String(text || "").replace(/[\[\]\s]/g, "").split(",").filter(Boolean).map(function (t) {
@@ -1086,9 +1132,7 @@ function parseHot(text) {
 }
 function writeHot() {
   var f = roleField("hotspots"); if (!f) return;
-  S.values[f] = hotText();
-  var el = $("p-" + f);                       // write straight into the input: a redraw would lose focus
-  if (el) el.value = S.values[f];
+  S.vctx.set(f, hotText());
   renderChips();
 }
 function renderChips() {
@@ -1108,10 +1152,7 @@ function rangeRoles() {
 }
 function writeField(name, value) {
   if (!name) return;
-  S.values[name] = value;
-  var el = $("p-" + name);
-  if (el) el.value = value;
-  else { S.adv = true; renderForm(); }         // an advanced field: open the fold so it is not written blind
+  S.vctx.set(name, value);
 }
 function renderRange() {
   var bar = $("vrange"); if (!bar) return;
@@ -1140,7 +1181,7 @@ function applyRange(what) {
     S.vlen = len;
     writeField(rr.contigs, "[" + r.chain + r.a + "-" + r.b + "/0 " + len + "]");
   } else if (what === "segment") {
-    var cur = String(S.values[rr.segments] || "").trim().replace(/,+$/, "");
+    var cur = String(S.vctx.get(rr.segments) || "").trim().replace(/,+$/, "");
     var seg = r.chain + r.a + "-" + r.b;
     var parts = cur ? cur.split(",").map(function (s) { return s.trim(); }).filter(Boolean) : [];
     if (parts.indexOf(seg) < 0) parts.push(seg);
@@ -1154,13 +1195,33 @@ function vmsg(text) {
   var m = $("vmsg"); if (!m) return;
   m.hidden = !text; m.textContent = text || "";
 }
-function renderViewer() {
-  var box = $("nview"), sf = roleField("structure");
-  S.viewer = null; S.struct = null; S.range = null;
-  if (!sf) { box.hidden = true; box.innerHTML = ""; return; }
+function viewerShape() {
+  /* What the panel LOOKS like, which is the only thing worth rebuilding for: which panel it is,
+     and which fields a click can write into. Not the structure path: that changes what is drawn,
+     and drawing is what the Load button is for. */
+  var rr = rangeRoles();
+  return [S.vctx.name, roleField("structure") || "", roleField("hotspots") || "",
+          rr.contigs || "", rr.segments || "", rr.resrange || "", rr.chains || ""].join("|");
+}
+function renderViewer(ctx) {
+  S.vctx = ctx || newCtx();
+  var box = $(S.vctx.box), sf = roleField("structure");
+  if (!box) return;
   var hf = roleField("hotspots"), rr = rangeRoles();
   var wantsRange = !!(rr.contigs || rr.segments || rr.resrange);
-  S.hot = hf ? parseHot(S.values[hf]) : [];
+  var shape = viewerShape();
+  if (shape === S.vshape && box.innerHTML) {
+    // Same panel, same fields: keep the structure that is already on screen and only re-read the
+    // values. The Pipeline tab re-renders on every keystroke, and a viewer that reloaded the
+    // target each time would be one nobody uses.
+    S.hot = hf ? parseHot(S.vctx.get(hf)) : [];
+    renderChips(); renderRange(); styleStructure();
+    return;
+  }
+  S.vshape = shape;
+  S.viewer = null; S.struct = null; S.range = null;
+  if (!sf) { box.hidden = true; box.innerHTML = ""; return; }
+  S.hot = hf ? parseHot(S.vctx.get(hf)) : [];
   S.pick = hf ? "hot" : (wantsRange ? "range" : "hot");
   var what = [];
   if (hf) what.push('a hotspot into <b class="mono">' + esc(hf) + '</b>');
@@ -1190,7 +1251,7 @@ function renderViewer() {
   renderChips(); renderRange();
 }
 function loadStructure() {
-  var sf = roleField("structure"), path = String(S.values[sf] || "").trim();
+  var sf = roleField("structure"), path = String(S.vctx.get(sf) || "").trim();
   if (!path) { vmsg("Fill in " + sf + " first."); return; }
   vmsg("Reading " + path);
   Promise.all([call("/api/structure?path=" + encodeURIComponent(path)), loadMol()]).then(function (a) {
@@ -1668,9 +1729,15 @@ function flowHTML() {
       return '<li>' + (n.tool ? '<b>' + esc(n.tool) + '</b> ' : "") +
         (n.param ? '<b>' + esc(n.param) + '</b> ' : "") + esc(n.message) + '</li>'; }).join("") + '</ul>' : "");
 }
+function renderBrief() {
+  $("dbrief").innerHTML = briefHTML();
+  // The brief is where hotspots are written ONCE for every generator, so it is where picking them
+  // off the structure belongs. Same viewer, pointed at the brief's fields.
+  renderViewer(briefCtx());
+}
 function renderPipeline() {
   $("dpresets").innerHTML = presetsHTML();
-  $("dbrief").innerHTML = briefHTML();
+  renderBrief();
   $("dflow").innerHTML = flowHTML();
   $("dstages").innerHTML = stagesHTML();
   renderChainPlan();
@@ -1953,7 +2020,7 @@ $("nform").onclick = function (e) {
   if (e.target.id === "nplanbtn") doPlan();
   pickTool(e);                 /* "usable instead: esmfold2" switches the form to that tool */
 };
-$("nview").onclick = function (e) {
+function viewClick(e) {
   var id = e.target.id;
   if (id === "vload") { loadStructure(); return; }
   if (id === "vcontig") { applyRange("contig"); return; }
@@ -1971,12 +2038,19 @@ $("nview").onclick = function (e) {
     S.hot = S.hot.filter(function (k) { return k !== chip.dataset.hot; });
     writeHot(); styleStructure();
   }
-};
-$("nview").addEventListener("change", function (e) {
+}
+function viewChange(e) {
   if (e.target.id === "vchain") { S.vchain = e.target.value; styleStructure(true); }
   if (e.target.id === "vhet") styleStructure();
   if (e.target.name === "vpick") S.pick = e.target.value;
   if (e.target.id === "vlen") S.vlen = e.target.value;
+}
+/* Both panels, one implementation. The ids inside the two boxes are the same because only one
+   viewer is ever mounted: renderViewer sets S.vctx, and whichever box it drew into is the one the
+   person is looking at. */
+["nview", "dview"].forEach(function (id) {
+  $(id).onclick = viewClick;
+  $(id).addEventListener("change", viewChange);
 });
 function copyClick(e) {
   var b = e.target.closest && e.target.closest("[data-copy]");
@@ -2001,12 +2075,28 @@ $("nprev").addEventListener("input", function (e) {
 });
 /* The Design tab. Three namespaces, dispatched the same way the New run form is: data-b is the
    brief, data-cs<i> is one stage's parameters, and anything else is a control. */
+function briefToViewer(name, value) {
+  /* Typed by hand: the picture follows the field, the same way the New run form does it. A viewer
+     that only reads its fields once is a drawing of residues that are no longer the ones listed. */
+  if (!S.vctx || S.vctx.name !== "brief" || !S.struct) return;
+  if (name === roleField("hotspots")) {
+    S.hot = parseHot(value); renderChips(); styleStructure(); return;
+  }
+  var rr = rangeRoles();
+  if (name === rr.resrange || name === rr.chain) {
+    var span = /(-?\d+)\s*-\s*(-?\d+)/.exec(String(S.d.brief[rr.resrange] || ""));
+    var ch = String(S.d.brief[rr.chain] || "").trim() || (S.struct.chains[0] || {}).id;
+    S.range = span && ch ? {chain: ch, a: parseInt(span[1], 10), b: parseInt(span[2], 10)} : null;
+    renderRange(); styleStructure();
+  }
+}
 function onPipelineChange(e) {
   var el = e.target, ds = el.dataset || {};
   var stageParam = Object.keys(ds).filter(function (k) { return /^cs\d+$/.test(k); })[0];
   if (ds.b || stageParam || ds.after) voidChain();
   if (ds.b) {
     S.d.brief[ds.b] = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
+    briefToViewer(ds.b, el.value);
     renderChainPlan();
   } else if (stageParam) {
     var i = parseInt(stageParam.slice(2), 10);

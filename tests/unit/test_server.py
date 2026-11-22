@@ -624,6 +624,47 @@ class PageTests(unittest.TestCase):
         self.assertIn("renderPipeline();", pipe.split("pipeline/catalogue")[1],
                       "loadPipeline draws only from its fetch callbacks")
 
+    def test_the_structure_viewer_serves_the_brief_as_well_as_a_tool(self):
+        """The whole point of the brief is that hotspots are written ONCE for every generator, and
+        until 2026-11-22 that was the one panel where they could not be picked off the structure:
+        renderViewer read S.schema.tools[S.newTool].params, wrote into S.values and drew into
+        #nview. The difference between the two panels is where the fields are declared and where
+        the values live, so it is one object and not a second viewer."""
+        self.assertIn('id="dview"', self.PAGE, "the Pipeline tab has a box to draw into")
+        self.assertIn("function newCtx()", self.PAGE)
+        self.assertIn("function briefCtx()", self.PAGE)
+        self.assertIn("renderViewer(briefCtx());", self.PAGE)
+        body = self.PAGE.split("function roleField(role) {")[1].split("\n}")[0]
+        self.assertNotIn("S.newTool", body,
+                         "roleField goes through the context, or the brief gets the tool's fields")
+        self.assertIn("fieldsOf(c.decl(), role)", body)
+
+    def test_one_set_of_viewer_handlers_for_both_boxes(self):
+        """A click on a chip and a change of chain are the same code in both panels. Two copies
+        would be two behaviours, and the second one is always the one nobody tries."""
+        self.assertIn('["nview", "dview"].forEach(', self.PAGE)
+        self.assertEqual(self.PAGE.count("function viewClick(e)"), 1)
+        self.assertEqual(self.PAGE.count("function viewChange(e)"), 1)
+
+    def test_the_brief_keeps_both_directions_in_step(self):
+        """The panel says so in its own text: "every field stays editable by hand, and the two
+        directions stay in step". The New run form does it in onFormChange; the Pipeline tab
+        recorded the value and left the old residues drawn, which is a picture of the wrong ones."""
+        self.assertIn("function briefToViewer(", self.PAGE)
+        body = self.PAGE.split("if (ds.b) {")[1].split("}")[0]
+        self.assertIn("briefToViewer(ds.b, el.value)", body)
+
+    def test_a_re_render_does_not_throw_the_loaded_structure_away(self):
+        """The Pipeline tab re-renders after every keystroke in a step's parameters, because a
+        step's description is built from them. A viewer that reloaded the target each time would be
+        one nobody uses, so the panel is rebuilt only when its SHAPE changes: which panel, and
+        which fields a click can write into. The path is not part of that: loading is a button."""
+        self.assertIn("function viewerShape()", self.PAGE)
+        body = self.PAGE.split("function renderViewer(ctx) {")[1].split("\n}")[0]
+        self.assertIn("if (shape === S.vshape && box.innerHTML) {", body)
+        self.assertIn("S.viewer = null; S.struct = null; S.range = null;", body,
+                      "and a real change still starts from nothing")
+
     def test_a_structure_field_can_be_filled_from_an_accession(self):
         """And only a structure field: a PDB staged into an MSA or a FASTA parameter is a file of the
         wrong kind in a field that is only ever read as its own."""

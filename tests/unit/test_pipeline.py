@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from plain import chain, pipeline                                        # noqa: E402
+from plain import brief, chain, pipeline                                 # noqa: E402
 from plain.registry import REGISTRY, ROLES                               # noqa: E402
 
 BRIEF = {"target": "/hpc/x/t.pdb", "target_chain": "A", "target_range": "310-503",
@@ -397,6 +397,29 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn("/hpc/group", json.dumps(f["edges"]),
                          "a flowchart that quoted a real run directory would be claiming one exists")
 
+
+
+class BriefRoles(unittest.TestCase):
+    """The brief fields carry the roles the structure viewer keys off.
+
+    This is the join between a python module and a page: `renderViewer` asks for the field whose
+    role is "structure", "hotspots", "resrange" or "chain", and offers to write into exactly the
+    ones it finds. A role dropped here does not break anything that would fail: the panel simply
+    stops offering that write, with no error anywhere.
+    """
+
+    def test_the_four_roles_the_viewer_needs_are_declared(self):
+        roles = {k: v.get("role") for k, v in brief.FIELDS.items()}
+        self.assertEqual(roles.get("target"), "structure")
+        self.assertEqual(roles.get("hotspots"), "hotspots")
+        self.assertEqual(roles.get("target_range"), "resrange")
+        self.assertEqual(roles.get("target_chain"), "chain")
+
+    def test_the_brief_spells_hotspots_plainly(self):
+        """The viewer writes `A522,A529,A536` unless the field says syntax=bracket. rfd1 wants
+        them bracketed, but the brief is not rfd1: `brief.apply` is what re-spells them per tool,
+        and a bracketed brief would be bracketed twice."""
+        self.assertNotEqual(brief.FIELDS["hotspots"].get("syntax"), "bracket")
 
 if __name__ == "__main__":
     unittest.main()

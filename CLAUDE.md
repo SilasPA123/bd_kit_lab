@@ -415,6 +415,47 @@ chain it is in, which `followers("combine_targets") == []` now pins rather than 
 A badge that lies about the ordinary case is a badge nobody reads, and that is the whole cost here:
 every real opt_v2 run that finds no binder would have come back FAILED.
 
+## The structure viewer serves both panels (2026-11-22)
+Picking hotspots off the target was only possible on the New run tab, against ONE tool's
+parameters. The brief is where hotspots are written once for every generator, so it was the one
+place the picker was missing, and the brief fields had been declaring the roles it keys off
+(`structure`, `hotspots`, `resrange`, `chain` in `plain/brief.py`) since they were written.
+
+The two panels differ only in where the fields are declared and where the values live, so the
+difference is one object, `S.vctx`, and not a second viewer:
+
+| | New run | Pipeline |
+|---|---|---|
+| fields | `S.schema.tools[S.newTool].params` | `S.d.fields` (the brief) |
+| values | `S.values` | `S.d.brief` |
+| box | `#nview` | `#dview` |
+| a write also | opens the advanced fold | voids the plan, as typing does |
+
+Everything else is shared, the element ids inside the box included, which is what lets one set of
+handlers serve both. In the brief the clickable targets are `hotspots` and `target_range`, and
+`target_range` is the field that makes the hotspot numbers survive a generator that renumbers, so
+picking a range and picking hotspots in the same panel is the point rather than a convenience.
+
+Two things learned building it:
+- **A re-render must not throw the structure away.** The Pipeline tab re-renders after every
+  keystroke in a step's parameters (a step's description is built from them), so the first version
+  reloaded the target over SSH on every keystroke. The panel is now rebuilt only when its SHAPE
+  changes: which panel, and which fields a click can write into. The path is deliberately not part
+  of that, because loading is a button on purpose.
+- **Both directions, or neither.** The panel's own text says "every field stays editable by hand,
+  and the two directions stay in step". `onFormChange` did that for the New run form;
+  `onPipelineChange` recorded the value and left the old residues drawn, which is worse than no
+  picture: a stale drawing of a residue list is a drawing of the wrong residues. `briefToViewer`
+  is the brief's half.
+
+Known limit, left as it is: switching tabs rebuilds the panel, so the structure has to be loaded
+again. Caching one structure per panel is more state and more ways to show a stale file, and
+loading is already a deliberate press.
+
+Verified in the browser against the real cluster on 2026-11-22: LOV2 read from `/hpc/...` by the
+console, a click on the cartoon wrote `A488` into the brief's `hotspots`, and typing
+`A522,A529,A536` and `403-546` by hand drew all three hotspots red with the range in orange.
+
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
    from the PDB or a prediction; trim to the domain; record both in `projects/<name>/`.
