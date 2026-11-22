@@ -31,6 +31,7 @@ Two conversions exist, both in `scripts/` and both pushed to the cluster by `lau
 Stdlib only.
 """
 import copy
+from pathlib import Path
 from shlex import quote as q
 
 from . import core, plan as planning
@@ -139,7 +140,16 @@ def _af3_inputs_prelude(prev, prev_dir, run_dir, prof, ctx):
         # this run. This is the dual-target case, and it is explicit for a reason: without it the
         # second predictor would be handed the first target's backbones and would quietly answer
         # the first question twice.
-        cmd += " --target-pdb %s --target-chain %s" % (q(str(own["target_pdb"])),
+        #
+        # The file may be LOCAL, which is how every target starts. `prepare_files` uploads it to
+        # `<run>/inputs/<basename>` at submit time, but that happens after this prelude is
+        # rendered, so the remote name is asked for here instead of being guessed. Before this, a
+        # local target rendered a path that does not exist on the cluster and the job failed inside
+        # the input builder, minutes in, for a reason that looked like a missing file.
+        target = str(own["target_pdb"])
+        if not target.startswith("/") and Path(target).exists():
+            target = core.remote_input_path(run_dir, target)
+        cmd += " --target-pdb %s --target-chain %s" % (q(target),
                                                        q(str(own.get("target_chain", "A"))))
     elif pdb_dir:
         # The target sequence comes from the backbone each sequence was designed on, so a FASTA can

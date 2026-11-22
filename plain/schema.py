@@ -303,12 +303,14 @@ SCHEMA = {
         inputs=P("dir", "Directory of AF3 JSON inputs, laid out as <dir>/<name>/<name>_seqN.json. "
                         "`launch.py make-inputs` writes this from a ProteinMPNN FASTA.",
                  required=True, upload=True),
-        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
-                            "of the backbone the sequences were designed on. It is how a dual-target "
-                            "chain folds one sequence set against a second target, which has no "
-                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
-                            "input builder runs inside the job, before anything would be uploaded.",
-                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_pdb=P("file", "Fold every design against the target chain of THIS structure instead "
+                             "of the backbone the sequences were designed on. It is how a "
+                             "dual-target chain folds one sequence set against a second target, "
+                             "which has no backbone of its own in the run. A local file is "
+                             "uploaded with the run; a path already on the cluster is used as "
+                             "given. Read by the chain's input builder, not by this tool.",
+                     placeholder="/hpc/.../lov2.pdb or targets/lov2.pdb", tier="advanced",
+                     conditional=True, upload=True),
         target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
                        tier="advanced", conditional=True),
         num_samples=P("int", "Diffusion samples per seed.", default=5, min=1, max=50),
@@ -317,12 +319,14 @@ SCHEMA = {
     ),
     "alphafast": dict(
         inputs=P("dir", "Same layout as af3.", required=True, upload=True),
-        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
-                            "of the backbone the sequences were designed on. It is how a dual-target "
-                            "chain folds one sequence set against a second target, which has no "
-                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
-                            "input builder runs inside the job, before anything would be uploaded.",
-                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_pdb=P("file", "Fold every design against the target chain of THIS structure instead "
+                             "of the backbone the sequences were designed on. It is how a "
+                             "dual-target chain folds one sequence set against a second target, "
+                             "which has no backbone of its own in the run. A local file is "
+                             "uploaded with the run; a path already on the cluster is used as "
+                             "given. Read by the chain's input builder, not by this tool.",
+                     placeholder="/hpc/.../lov2.pdb or targets/lov2.pdb", tier="advanced",
+                     conditional=True, upload=True),
         target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
                        tier="advanced", conditional=True),
         num_samples=P("int", "Diffusion samples per seed.", default=5, min=1, max=50),
@@ -330,12 +334,14 @@ SCHEMA = {
     ),
     "esmfold2": dict(
         inputs=P("dir", "Same AF3-format JSON layout as af3.", required=True, upload=True),
-        target_pdb=P("str", "Fold every design against the target chain of THIS structure instead "
-                            "of the backbone the sequences were designed on. It is how a dual-target "
-                            "chain folds one sequence set against a second target, which has no "
-                            "backbone of its own in the run. An absolute path ON THE CLUSTER: the "
-                            "input builder runs inside the job, before anything would be uploaded.",
-                     placeholder="/hpc/.../lov2.pdb", tier="advanced", conditional=True),
+        target_pdb=P("file", "Fold every design against the target chain of THIS structure instead "
+                             "of the backbone the sequences were designed on. It is how a "
+                             "dual-target chain folds one sequence set against a second target, "
+                             "which has no backbone of its own in the run. A local file is "
+                             "uploaded with the run; a path already on the cluster is used as "
+                             "given. Read by the chain's input builder, not by this tool.",
+                     placeholder="/hpc/.../lov2.pdb or targets/lov2.pdb", tier="advanced",
+                     conditional=True, upload=True),
         target_chain=P("str", "Which chain of target_pdb is the target.", default="A",
                        tier="advanced", conditional=True),
         designed_chains=P("str", "Chains treated as designed, comma-separated.", default="A"),

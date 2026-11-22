@@ -21,6 +21,7 @@ while every job exits 0:
 """
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -155,6 +156,69 @@ class LinkWiring(unittest.TestCase):
                       "stage's own inputs, the very files it designed on, not from the brief and "
                       "not from the generator's raw output: a FASTA can then never be paired with "
                       "the wrong target")
+
+
+class SecondTarget(unittest.TestCase):
+    """The second target of a dual-target chain, when its structure is a local file.
+
+    `target_pdb` is read by the chain's input builder inside the job and by no adapter, and nothing
+    used to upload it, so a local file (how every target starts) rendered a path that does not exist
+    on the cluster and the job died inside the input builder for what looked like a missing file.
+
+    What is pinned here is that the two halves AGREE: `chain.wire` renders the prelude before
+    `core.prepare_files` uploads anything, so both have to name the same destination. They call one
+    helper for it, and that is the only reason they can.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.local = self.d / "lov2.pdb"
+        self.local.write_text("ATOM      1  CA  ALA A 403       0.000   0.000   0.000\n")
+
+    def graph(self, target):
+        return [{"tool": "filter_seqs", "params": {"in_dir": IN + "/seqs"}, "root": True},
+                {"tool": "af3", "params": {"target_pdb": str(target), "target_chain": "A"}}]
+
+    def prelude_of(self, target):
+        norm, problems = chain.normalise(self.graph(target))
+        self.assertEqual([p for p in problems if p["severity"] == "error"], [])
+        _wired, info = chain.wire(norm, DIRS[:2], PROF)
+        return " ".join(info[1]["prelude"])
+
+    def test_a_local_second_target_is_named_where_the_upload_will_put_it(self):
+        prelude = self.prelude_of(self.local)
+        expected = core.remote_input_path(DIRS[1], self.local)
+        self.assertIn("--target-pdb " + expected, prelude)
+        self.assertNotIn(str(self.d), prelude,
+                         "the local path must not reach the job: it does not exist there")
+
+    def test_the_uploader_lands_the_file_exactly_there(self):
+        """The agreement, checked against `prepare_files` itself rather than against a second copy
+        of its naming rule. upload=False does the rewriting without touching the network."""
+        from plain import core as c
+        params = {"inputs": DIRS[1] + "/inputs/af3_in", "target_pdb": str(self.local)}
+        out = c.prepare_files("af3", params, PROF, DIRS[1], upload=False)
+        self.assertEqual(out["target_pdb"], c.remote_input_path(DIRS[1], self.local))
+        self.assertIn("--target-pdb " + out["target_pdb"], self.prelude_of(self.local))
+        self.assertEqual(out["inputs"], params["inputs"],
+                         "a path already on the cluster does not exist locally, so it is untouched")
+
+    def test_a_cluster_path_is_passed_through_unchanged(self):
+        prelude = self.prelude_of("/hpc/group/dhvi/targets/lov2.pdb")
+        self.assertIn("--target-pdb /hpc/group/dhvi/targets/lov2.pdb", prelude)
+
+    def test_without_a_second_target_the_primary_side_reads_the_backbones(self):
+        """And the other half of why it is explicit: with no `target_pdb` and no backbone directory
+        upstream, the builder gets no target at all and the predictor would fold the binder alone.
+        A root chain that means to fold a complex has to say which target, on BOTH sides."""
+        norm, _p = chain.normalise([{"tool": "filter_seqs", "params": {"in_dir": IN + "/s"},
+                                     "root": True},
+                                    {"tool": "af3", "params": {}}])
+        _w, info = chain.wire(norm, DIRS[:2], PROF)
+        prelude = " ".join(info[1]["prelude"])
+        self.assertNotIn("--target-pdb", prelude)
+        self.assertNotIn("--pdb-dir", prelude,
+                         "nothing upstream designed on a backbone, so there is no target to find")
 
 
 class MixedPredictors(unittest.TestCase):

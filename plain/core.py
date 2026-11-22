@@ -129,6 +129,17 @@ def render_sbatch(tool, params, prof, run_dir, slurm_overrides=None, prelude=Non
     return "\n".join(lines)
 
 
+def remote_input_path(run_dir, local):
+    """Where an uploaded file param lands: `<run_dir>/inputs/<basename>`.
+
+    One rule, two callers. `prepare_files` does the upload and the rewriting, but `chain.wire`
+    renders the input-building prelude BEFORE that happens and has to name the same path, so the
+    rule cannot live only inside the loop below. A second copy of it would be two chances to
+    disagree about where one file went.
+    """
+    return "%s/inputs/%s" % (str(run_dir).rstrip("/"), Path(local).name)
+
+
 def prepare_files(tool, params, prof, run_dir, upload):
     """Rewrite FILE_PARAMS that exist locally to remote paths under run_dir/inputs.
 
@@ -157,7 +168,7 @@ def prepare_files(tool, params, prof, run_dir, upload):
             if shlex.quote(local.name) != local.name:
                 raise SystemExit("input file name %r contains a space or shell metacharacter; rename it "
                                  "before uploading (param %s)" % (local.name, k))
-            remote = "%s/inputs/%s" % (run_dir, local.name)
+            remote = remote_input_path(run_dir, local)
             if upload:
                 r = scp_up(prof, local, remote, recursive=local.is_dir())
                 if r.returncode:

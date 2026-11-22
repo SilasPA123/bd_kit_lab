@@ -212,7 +212,12 @@ def af3(p, t, out, prof):
              ns=q(str(p.get("num_samples", 5))), norun=norun)
 
 
-af3.FILE_PARAMS = ["inputs"]
+#: `target_pdb` is not read by this adapter at all (see chain.CHAIN_PARAMS): the chain's input
+#: builder reads it. It is listed so a LOCAL second target is uploaded, to the same
+#: `<run>/inputs/<basename>` that `chain._af3_inputs_prelude` names through
+#: `core.remote_input_path`. A path already on the cluster does not exist locally, so it is left
+#: exactly as given.
+af3.FILE_PARAMS = ["inputs", "target_pdb"]
 
 
 def alphafast(p, t, out, prof):
@@ -248,7 +253,7 @@ def alphafast(p, t, out, prof):
              model=q(t["model_path"]), ns=q(str(p.get("num_samples", 5))))
 
 
-alphafast.FILE_PARAMS = ["inputs"]
+alphafast.FILE_PARAMS = ["inputs", "target_pdb"]      # see the note on af3.FILE_PARAMS
 
 
 def esmfold2(p, t, out, prof):
@@ -279,7 +284,7 @@ def esmfold2(p, t, out, prof):
          q(str(p.get("seed", 0))), extra)
 
 
-esmfold2.FILE_PARAMS = ["inputs"]
+esmfold2.FILE_PARAMS = ["inputs", "target_pdb"]      # see the note on af3.FILE_PARAMS
 
 # --------------------------------------------- library-style tools (you write the script)
 def _script_runner(python_bin, script, args, out, preamble=""):
