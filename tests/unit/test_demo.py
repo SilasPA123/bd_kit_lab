@@ -27,6 +27,21 @@ from plain import api, core, demo, metrics                                # noqa
 
 PROF = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
 PAGE = (ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+SERVER = (ROOT / "ui" / "server.py").read_text(encoding="utf-8")
+
+
+def server_source(name):
+    """The text of one top-level function of ui/server.py, WITHOUT importing it.
+
+    Asserting on the source needs the source, not the module, and importing ui.server pulls in
+    fastapi. Two tests here used inspect.getsource and so errored, rather than skipped, on a
+    machine without the console's venv, which reads exactly like a real failure (2026-11-22).
+    """
+    nl = chr(10)
+    start = SERVER.index(nl + "def %s(" % name) + 1
+    rest = SERVER[start:]
+    ends = [i for i in (rest.find(nl + "def "), rest.find(nl + "if __name__")) if i > 0]
+    return rest[: min(ends)] if ends else rest
 
 
 class FixtureTests(unittest.TestCase):
@@ -150,9 +165,7 @@ class FixtureTests(unittest.TestCase):
         self.assertIn('if [ "$DEMO" = no ] && [ ! -f cluster_profile.json ]', sh)
 
     def test_the_demo_server_is_the_one_that_uses_them(self):
-        import inspect
-        from ui import server
-        src = inspect.getsource(server.main)
+        src = server_source("main")
         self.assertIn("demo_mod.staging_dir()", src)
         self.assertIn("demo_mod.outputs_dir()", src)
 
@@ -290,13 +303,11 @@ class PageTests(unittest.TestCase):
     def test_the_default_console_is_not_a_demo(self):
         """`--demo` has to be asked for: a console that quietly starts in demo mode would show a
         working-looking job list for a cluster nobody is connected to."""
-        from ui import server
-        import inspect
-        src = inspect.getsource(server.main)
+        src = server_source("main")
         self.assertIn('"--demo", action="store_true"', src)
         self.assertIn("if a.demo:", src)
-        sig = inspect.signature(server.create_app)
-        self.assertIs(sig.parameters["demo"].default, False)
+        self.assertIn("demo=False)", server_source("create_app").split('"""')[0],
+                      "create_app must default to no demo, so only --demo can switch it on")
 
 
 if __name__ == "__main__":

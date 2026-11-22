@@ -253,6 +253,77 @@ Worth knowing from the same run: `filter_seqs` picked the lowest `global_score` 
 that was the sequence with 34.9 percent alanine over one with 17.5 percent. The alanine problem is visible in the
 report's own columns, which is the argument for keeping them side by side.
 
+## The audit of 2026-11-22: what had never run, and the three defects in it
+The chain above exercised 5 of the 23 pairs in `chain.LINKS`, and none of the four presets had run end to end. Going
+through the rest found three more defects, all of them in code that planned perfectly:
+
+1. **An AND-gate could never be SUBMITTED.** `submit_chain` looked its parent up with `job_of.get(after)`, and a
+   gate's `after` is a list, so it raised `unhashable type: 'list'`. The `bdark_validate` preset, the one that carries
+   pipeline_bdark's own method, planned clean and crashed at the moment of submission, every time. It now waits for
+   both parents with `afterok:A:B`, which is also the semantics wanted: a gate that ran after one side failed would
+   rank a single target and present it as a weakest link. Only submitting one could have found this.
+2. **A mixed-predictor AND-gate built clean**, with no error and no warning. `min(AF3 0.85, ESMFold2 0.29)` is 0.29
+   whatever the targets are doing, so the weakest side would be the ESMFold2 one every time and the other target would
+   stop being measured. Refused now in three places, because there are three ways to reach the gate: the editor does
+   not offer it, an assembled graph is illegal, and `combine_targets.py` itself reads each run's `plain.json` for the
+   tool that wrote it. An unknown side is left unchecked rather than assumed; `--allow-mixed-predictors` makes it
+   possible on purpose and never by accident.
+3. **A LOCAL `target_pdb` could not work.** It is read by the chain's input builder inside the job and by no adapter,
+   nothing uploaded it, and `wire` renders that prelude before `prepare_files` rewrites any path, so a local file (how
+   every target starts) named a path that does not exist on the cluster. `core.remote_input_path` now states the
+   upload destination once and both callers use it; `target_pdb` is in FILE_PARAMS on the three predictors. The schema
+   used to document the limitation instead of fixing it, which made the dual-target preset unusable with real targets.
+
+`tests/unit/test_links.py` now renders all 23 pairs from the table itself, asserting per link that the input parameter
+is filled, that its name is one the tool DECLARES (a link filling an unknown name wires perfectly and does nothing),
+that the value points inside the chain, and that it reaches the rendered sbatch.
+
+### The first live AND-gate (2026-11-22)
+Two sequences from the 2026-11-20 chain, folded against LOV2 and against TIAM1 PH-DH by the same
+predictor, ranked by their weaker side. Four stages, all COMPLETED, 2 minutes of GPU in total:
+
+    predictor:    esmfold2 on 2 of 2 sides
+    2 designs, 1 pass the AND-gate on iptm >= 0.15 (0 incomplete)
+    [pass] rfd_6_seq1        weakest tiam1 0.290
+
+    design      keep   weakest  weakest_side  iptm_lov2  iptm_tiam1
+    RFD_6_seq1  True   0.2903   tiam1         0.4735     0.2903
+    RFD_4_seq1  False  0.0877   tiam1         0.2777     0.0877
+
+The weaker side is TIAM1 for both, which is what these backbones should do: they came from a LOV2
+run and had never seen TIAM1. That is the case the gate exists for, a single-target binder with a
+good story, and the ranking names the side that is weak rather than hiding it in an average.
+0.15 was chosen to reach both branches with ESMFold2's own range; the bdark funnel gates AF3 ipTM
+at 0.70, and these are not design results.
+
+Three things this confirmed that only a live run could:
+- The **local target PDB is uploaded and used**: `inputs/tiam1phdh.pdb`, and the input builder in
+  the job received that rewritten path.
+- The **predictor guard prints what it checked** ("esmfold2 on 2 of 2 sides") instead of staying
+  silent, so a mixed pair is visible in the log and not only in a refusal.
+- ESMFold2 again wrote pLDDT on the **0 to 1 scale** (0.7), on a second target and a second day.
+
+Two things it found:
+- **The gate's `design` column carried the lowercased matching key** (`rfd_6_seq1` for a design
+  every other stage calls `RFD_6_seq1`). The lowercase is needed to match one design across two
+  predictors; reporting it was a bug, because the column would not join against any other stage's
+  report. Fixed: `design_key` matches, `design_name` is what the table says.
+- **A gapped target is folded with the gaps closed.** `tiam1phdh.pdb` chain A has 2 breaks in its
+  numbering, and the input builder says so in the log ("the sequence read here skips the missing
+  residues"), but what then gets folded is a chain with two deletions, not the biological sequence.
+  Harmless for exercising plumbing with ESMFold2. For a real validation the target sequence must
+  come from UniProt, as pipeline_bdark does through its cached MSA.
+
+A fourth thing, found by the crash rather than by the run: the AND-gate submit bug left **three
+jobs queued** (62433115, 62433119, 62433122) before the fourth stage raised. They ran to
+completion with no gate above them. `submit_chain` refuses in stage order and says how many are
+already queued, which is the honest behaviour, but a chain that dies at its last stage has still
+spent the GPU for the others. Plan errors are free; submit errors are not.
+
+Also settled that day, by reading output that already existed rather than guessing: **rfd1 preserves the target
+numbering** (contig A189-383 in, chain A 189-383 out) while **rfd3 and rfd4 renumber from 1** (rfd4 on every chain).
+Two of three, so the position mapping in `filter_backbones` is not optional, and rfd1 falls through it as the identity.
+
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
    from the PDB or a prediction; trim to the domain; record both in `projects/<name>/`.

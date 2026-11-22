@@ -44,13 +44,23 @@ except ImportError:                                  # imported as a module from
     from _structio import find_structures
 
 
-def design_key(path):
-    """The design name a prediction belongs to, with the predictor's decorations removed."""
+def design_name(path):
+    """The design a prediction belongs to, with the predictor's decorations removed."""
     name = Path(str(path).replace(".gz", "")).stem
     for tail in ("_model", "_seed-1_sample-0"):
         if name.endswith(tail):
             name = name[: -len(tail)]
-    return name.lower()
+    return name
+
+
+def design_key(path):
+    """The same name lowercased, to MATCH one design across two predictors.
+
+    The key exists only for matching. What the table REPORTS is design_name, because a lowercased
+    id does not join against the other stages, whose reports carry the design's real name: the
+    first live gate wrote rfd_6_seq1 for a design every other file calls RFD_6_seq1.
+    """
+    return design_name(path).lower()
 
 
 def read_side(label, in_dir, designed_chains):
@@ -63,7 +73,7 @@ def read_side(label, in_dir, designed_chains):
         # itself would rank first. Taking the last file the glob happened to return is not a choice.
         old = out.get(key)
         if old is None or (m.get("iptm") or -1) > (old.get("iptm") or -1):
-            out[key] = dict(m, file=p.name, label=label)
+            out[key] = dict(m, file=p.name, name=design_name(p), label=label)
     return out
 
 
@@ -142,7 +152,9 @@ def main():
     keys = sorted(set().union(*[set(t) for t in tables.values()]))
     rows = []
     for key in keys:
-        row = {"design": key, "complete": True, "weakest": None, "weakest_side": "",
+        # the real name from whichever side has it, never the lowercased matching key
+        name = next((tables[lab][key]["name"] for lab in labels if key in tables[lab]), key)
+        row = {"design": name, "complete": True, "weakest": None, "weakest_side": "",
                "keep": False, "why": ""}
         vals = []
         for lab in labels:
