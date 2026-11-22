@@ -512,6 +512,74 @@ class Structures(unittest.TestCase):
         self.assertEqual(s["not_computed"], ["ipsae", "pdockq", "rama_outlier"])
 
 
+class AndGatePredictors(unittest.TestCase):
+    """The AND-gate must refuse sides folded by different predictors.
+
+    This is the cluster-side layer of that guard. `chain.normalise` and `pipeline.insertable` refuse
+    it in the editor (tests/unit/test_links.py), but this script can be run by hand, and the layout
+    it reads is real: every stage of a chain writes `plain.json` beside its `out/`, carrying `tool`.
+
+    Why it matters: min(AF3 0.85, ESMFold2 0.29) is 0.29 whatever the targets are doing, so a mixed
+    pair turns "weakest target" into "most pessimistic predictor" and the other side stops being
+    measured at all.
+    """
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.out = self.d / "out"
+
+    def side(self, name, tool, iptm):
+        """One run directory in the kit's real shape: <run>/out plus <run>/plain.json."""
+        run = self.d / name
+        cif(run / "out" / "d1" / "d1_model.cif", iptm=iptm)
+        if tool:
+            (run / "plain.json").write_text(json.dumps({"tool": tool, "run_id": name}))
+        return run / "out"
+
+    def gate(self, a, b, *extra):
+        return run_text(combine_targets, "--out-dir", self.out, "--dir", "primary=%s" % a,
+                        "--dir", "secondary=%s" % b, "--min-weakest", "0.7", *extra)
+
+    def test_two_different_predictors_are_refused_with_the_reason(self):
+        rc, _out, err = self.gate(self.side("r1", "af3", 0.90),
+                                  self.side("r2", "esmfold2", 0.29))
+        self.assertEqual(rc, 1)
+        self.assertIn("different predictors", err)
+        self.assertIn("primary=af3", err)
+        self.assertIn("secondary=esmfold2", err)
+        self.assertIn("measures the predictor", err, "it says why, not just no")
+        self.assertFalse((self.out / "combined.tsv").exists(),
+                         "and it refuses before writing a ranking anyone could read")
+
+    def test_the_same_predictor_on_both_sides_runs_and_says_which(self):
+        rc, out, _err = self.gate(self.side("r1", "af3", 0.90), self.side("r2", "af3", 0.88))
+        self.assertEqual(rc, 0)
+        self.assertIn("predictor:    af3 on 2 of 2 sides", out)
+
+    def test_it_can_be_done_on_purpose_and_then_says_the_number_is_not_a_comparison(self):
+        rc, out, _err = self.gate(self.side("r1", "af3", 0.90),
+                                  self.side("r2", "esmfold2", 0.29),
+                                  "--allow-mixed-predictors")
+        self.assertEqual(rc, 0, "passing nothing is a result here, not a failure: this stage is "
+                                "terminal, so nothing downstream is starved by it")
+        self.assertIn("0 pass the AND-gate", out, "and 0.29 is under the 0.7 floor")
+        self.assertIn("WARNING: mixed predictors", out)
+        self.assertIn("not a comparison between targets", out)
+
+    def test_a_directory_with_no_plain_json_is_left_unchecked(self):
+        """A hand-assembled directory is legitimate and carries no plain.json. An unknown side is
+        not an excuse to guess, and not a reason to refuse either."""
+        rc, out, _err = self.gate(self.side("r1", None, 0.90), self.side("r2", None, 0.88))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("predictor:", out)
+        self.assertNotIn("different predictors", out)
+
+    def test_one_known_side_and_one_unknown_is_not_a_mismatch(self):
+        rc, out, _err = self.gate(self.side("r1", "af3", 0.90), self.side("r2", None, 0.88))
+        self.assertEqual(rc, 0)
+        self.assertIn("af3 on 1 of 2 sides", out, "and it says how much it could actually check")
+
+
 class AndGate(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())

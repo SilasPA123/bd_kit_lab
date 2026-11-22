@@ -391,6 +391,14 @@ def normalise(stages):
                                         "predictor stages, one per target. With one it would "
                                         "report a ranking it already had."
                                         % (i + 1, tool), "severity": "error"})
+        if multi and len(set(parents)) >= 2:
+            kinds = sorted({(stages[a] or {}).get("tool") for a in parents if 0 <= a < i})
+            if len(kinds) > 1:
+                problems.append({"param": "after", "stage": i, "code": "mixed_predictors",
+                                 "message": "stage %d (%s) would compare %s against each other. min() across DIFFERENT predictors measures the predictor and not the weaker target: this kit's ESMFold2 writes a complex ipTM of 0.20 to 0.47 where AF3 writes 0.7 to 0.9 for the same complex, so the weakest side would be the ESMFold2 one every time and the other target would stop being measured at all. Fold every target with the same predictor."
+                                            % (i + 1, tool, " and ".join(kinds)),
+                                 "severity": "error"})
+
         bad = [a for a in parents if not (0 <= a < i)]
         if bad:
             problems.append({"param": "after", "stage": i, "code": "bad_after",

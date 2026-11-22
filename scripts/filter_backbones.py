@@ -19,10 +19,10 @@ The rule, taken from `check_hotspot_contacts_opt.py` rather than reinvented:
   collapsed to zero and "contacts 0 of the 0 hotspots" read like a verdict about the binder);
 - `--target-span LO-HI` is the range of the target the generator was pointed at, and it is what
   makes the two numbering frames line up. A generator does not have to hand the target back with
-  the numbering it was given, and RFD3 does not: its mmCIF carries auth_seq_id 1..N whatever the
-  contig said. The mapping needs no per-generator knowledge, only that the target chain is the same
-  residues in the same order, so the n-th residue of the span is the n-th residue of this chain.
-  That is checked against the chain's own length, never assumed;
+  the numbering it was given. Verified on this cluster 2026-11-22, by reading existing output rather than guessing: rfd1 PRESERVES it (a run given contig A189-383 wrote chain A as 189-383), while rfd3 and rfd4 both renumber from 1 (rfd3 A403-546 -> 1-144; an rfd4 pMHC run wrote every chain from 1). Mapping by position covers all three without knowing which is which, and the preserved case falls through as the identity.
+  The mapping needs no per-generator knowledge, only that the target chain is the same residues in
+  the same order, so the n-th residue of the span is the n-th residue of this chain. That is checked
+  against the chain's own length, never assumed;
 - `--anchors` are binder residues that must themselves be near the target, which is the other half
   of the opt_v2 check (a fixed motif that has to stay at the interface).
 

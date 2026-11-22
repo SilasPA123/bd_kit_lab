@@ -21,7 +21,14 @@ passes: a missing side is not a weak side, it is an unanswered question.
         --dir primary=<run1>/out --dir secondary=<run2>/out
 
 Nothing is re-folded and nothing is re-scored: it reads what the predictor stages already wrote,
-through the same parser the single-target gate uses. Stdlib only.
+through the same parser the single-target gate uses.
+
+One thing it checks before comparing anything: that both sides came from the SAME predictor, read
+from each run's `plain.json`. min(AF3 0.85, ESMFold2 0.29) is 0.29 whatever the targets are doing,
+so a mixed pair quietly turns "weakest target" into "most pessimistic predictor" and the other side
+stops being measured. That is the same error as ranking by the best number per target, wearing a
+different hat. `--allow-mixed-predictors` exists so it can be done deliberately, never by accident.
+Stdlib only.
 """
 import argparse
 import json
@@ -60,6 +67,22 @@ def read_side(label, in_dir, designed_chains):
     return out
 
 
+def predictor_of(out_dir):
+    """Which tool wrote this output directory, or "" when it cannot be told.
+
+    Every stage of a chain writes `plain.json` beside its `out/`, carrying `tool`. So the gate can
+    check something it otherwise has to take on trust: that both sides were folded by the SAME
+    predictor. It never guesses from the path, and an unknown side is left unchecked rather than
+    assumed, because a directory assembled by hand is legitimate and has no plain.json.
+    """
+    for cand in (Path(out_dir).parent / "plain.json", Path(out_dir) / "plain.json"):
+        try:
+            return str(json.loads(cand.read_text()).get("tool") or "")
+        except (OSError, ValueError, AttributeError):
+            continue
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser(description="Rank designs by their weakest target (AND-gate).")
     ap.add_argument("--dir", action="append", default=[], metavar="LABEL=PATH",
@@ -70,6 +93,10 @@ def main():
     ap.add_argument("--min-weakest", type=float, default=0.0,
                     help="a design passes only if its weakest side is at least this (0 = report only)")
     ap.add_argument("--top-n", type=int, default=0)
+    ap.add_argument("--allow-mixed-predictors", action="store_true",
+                    help="go ahead even when the sides were folded by different predictors. The "
+                         "number it then reports is not a comparison between targets; it exists so "
+                         "that a deliberate experiment is possible, never by accident")
     a = ap.parse_args()
 
     sides = []
@@ -82,6 +109,26 @@ def main():
         sides.append((label.strip(), path.strip()))
     if len(sides) < 2:
         return _bad("an AND-gate needs at least two targets; got %d" % len(sides))
+
+    # Same design, same metric, two targets: only comparable if the same predictor produced both.
+    # min(AF3 ipTM 0.85, ESMFold2 ipTM 0.29) is 0.29 whatever the targets are, so a mixed pair turns
+    # "weakest target" into "most pessimistic predictor" and stops measuring the other side.
+    tools = {lab: predictor_of(path) for lab, path in sides}
+    known = {lab: t for lab, t in tools.items() if t}
+    if len(set(known.values())) > 1:
+        detail = ", ".join("%s=%s" % (lab, t) for lab, t in sorted(known.items()))
+        if not a.allow_mixed_predictors:
+            return _bad("the sides were folded by different predictors (%s), and min() across "
+                        "predictors measures the predictor and not the weaker target: this kit's "
+                        "ESMFold2 writes a complex ipTM of 0.20 to 0.47 where AF3 writes 0.7 to 0.9 "
+                        "for the same complex, so the weakest side would be the ESMFold2 one every "
+                        "time. Fold every target with the same predictor, or pass "
+                        "--allow-mixed-predictors if you mean it." % detail)
+        print("  WARNING: mixed predictors (%s), allowed on purpose. The weakest side below is not "
+              "a comparison between targets." % detail)
+    elif known:
+        print("  predictor:    %s on %d of %d sides"
+              % (sorted(set(known.values()))[0], len(known), len(sides)))
 
     designed = [c.strip() for c in a.designed_chains.split(",") if c.strip()]
     tables = {}

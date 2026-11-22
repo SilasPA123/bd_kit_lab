@@ -16,8 +16,12 @@ cost a live chain (2026-11-20). RFD3's own mmCIF carries auth_seq_id 1..N for th
 range the contig asked for, so this script faithfully writes 1..N and the original numbering is
 already gone upstream of here: it cannot be recovered from what RFD3 hands over. Hotspots written
 in the target file's numbering therefore do NOT apply to these files. `filter_backbones` takes
-`--target-span` for exactly this and maps them by position; rfd1 output, which does keep the
-numbering, falls through that mapping unchanged.
+`--target-span` for exactly this and maps them by position.
+
+Which generators do it, checked on real output 2026-11-22 rather than assumed: rfd1 PRESERVES the
+numbering (contig A189-383 in, chain A 189-383 out), rfd3 and rfd4 both renumber from 1 (rfd4 does
+it on every chain). So the mapping matters for two of the three, and rfd1 falls through it as the
+identity, which is why it is a position mapping and not a per-tool offset.
 
 Chain roles are decided by SIZE, not by the letter the generator happened to use. `--target-len`
 makes that explicit, and with it the script refuses a file whose largest chain is the wrong size

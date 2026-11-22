@@ -65,10 +65,16 @@ BRIEF_TO_PARAM = {
 BRIEF_WHY = {
     ("filter_backbones", "target_span"):
         "the filter measures on the GENERATOR'S output, and a generator does not have to hand the "
-        "target back with the numbering it was given (RFD3 renumbers it from 1). The span is what "
-        "maps A522 onto whichever residue that is here, by position, checked against the chain's "
-        "own length. Without it a perfectly good backbone is dropped for a numbering mismatch.",
+        "target back with the numbering it was given: rfd3 and rfd4 renumber it from 1, rfd1 keeps "
+        "it (all three checked on real output). The span is what maps A522 onto whichever residue "
+        "that is here, by position, checked against the chain's own length, so a generator that "
+        "kept its numbering is left alone. Without it a perfectly good backbone is dropped for a "
+        "numbering mismatch.",
 }
+
+#: Why an AND-gate refuses a mixed pair. One sentence, in three places (here, `chain.normalise`
+#: and `combine_targets.py` itself), so the refusal reads the same wherever you meet it.
+MIXED_WHY = ("min() across DIFFERENT predictors measures the predictor and not the weaker target: this kit's ESMFold2 writes a complex ipTM of 0.20 to 0.47 where AF3 writes 0.7 to 0.9 for the same complex, so the weakest side would be the ESMFold2 one every time and the other target would stop being measured at all. Fold every target with the same predictor.")
 
 #: A step's one-line description, built from its own parameters. This is what the flowchart node and
 #: the final check both read, so there is one account of what a step does, not two.
@@ -262,7 +268,11 @@ def insertable(steps, pos):
     steps = [dict(s) for s in (steps or [])]
     before = steps[pos - 1].get("tool") if 0 < pos <= len(steps) else None
     after = steps[pos].get("tool") if 0 <= pos < len(steps) else None
-    targets = len([x for x in steps[:pos] if role_of(x.get("tool")) == "structure"])
+    # For an AND-gate, what counts is not how many predictions happened but how many were made
+    # with the SAME predictor, since that is the only comparison its min() can mean.
+    _preds = [x.get("tool") for x in steps[:pos] if role_of(x.get("tool")) == "structure"]
+    targets = max([_preds.count(t) for t in set(_preds)] or [0])
+    _mixed = len(set(_preds)) > 1 and targets < 2
     ok, no = [], []
     for name in filters() + [t for r in ROLES for t in by_role(r)]:
         reasons = []
@@ -276,9 +286,15 @@ def insertable(steps, pos):
             # An AND-gate reads one predictor stage per target, so offering it where only one (or
             # no) prediction has happened would put a step on the canvas that cannot be wired. The
             # link check above cannot see this: it asks about the pair, and this is about the graph.
-            reasons.append("%s compares the same design across targets, so it needs at least two "
-                           "structure steps before it. There %s %d here."
-                           % (name, "is" if targets == 1 else "are", targets))
+            if _mixed:
+                reasons.append("%s ranks a design by its weakest target, and the %d structure "
+                               "steps before it use different predictors. %s"
+                               % (name, len(_preds), MIXED_WHY))
+            else:
+                reasons.append("%s compares the same design across targets, so it needs at least "
+                               "two structure steps before it with the SAME predictor, one per "
+                               "target. There %s %d here."
+                               % (name, "is" if targets == 1 else "are", targets))
         if reasons:
             no.append({"tool": name, "why": " ".join(dict.fromkeys(reasons))})
         else:

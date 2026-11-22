@@ -238,7 +238,10 @@ hotspots A522/A529/A536. It took three attempts and each failure was a real defe
 
 1. **Hotspot numbering frame.** The gate measured on RFD3's output, which renumbers the target chain from 1, against
    hotspots written in the target file's 403-546. It dropped a backbone that was contacting two hotspots at 5.27 and
-   5.85 A, and said "contacts 0 of the 0 hotspots". `target_span` now maps them by position.
+   5.85 A, and said "contacts 0 of the 0 hotspots". `target_span` now maps them by position. Which generators renumber,
+   read off real output 2026-11-22: **rfd1 keeps the numbering** (contig A189-383 in, chain A 189-383 out), **rfd3 and
+   rfd4 renumber from 1** (rfd4 on every chain). Two of three, so the mapping is not optional, and rfd1 falls through
+   it as the identity.
 2. **Sample size, not threshold.** One backbone per run is a coin flip: the first two runs came out 5.3 A (pass) and
    7.2 A (miss) on the same hotspot. At 8 backbones, 4 passed, and every one of the 8 put A522 between 5.3 and 7.3 A,
    so a 6.0 A cutoff sits in the middle of that distribution. Expect roughly half, and do not read a single miss as a
