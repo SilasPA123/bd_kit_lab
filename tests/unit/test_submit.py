@@ -284,5 +284,60 @@ class RenderAgreementTests(Base):
         self.assertEqual(core.render_sbatch(rec["tool"], remote, PROF, rec["run_dir"], {}), p["script"])
 
 
+class WalltimeTests(Base):
+    """One `time` in the slurm block served 27 tools, so a four minute rfd3 asked for twelve hours.
+
+    That is not wasted compute, SLURM bills what you use, but it is a worse queue position: the
+    scheduler backfills short jobs into gaps a twelve hour reservation cannot fit in. The number
+    is now per tool, measured, and still overridable, because the two mistakes are not symmetric:
+    a lost slot costs minutes and a walltime that kills a job at 95% costs the run.
+    """
+
+    def time_of(self, tool, params=None, overrides=None):
+        script = core.render_sbatch(tool, params or {}, PROF, "/R/plain_runs/x", overrides or {})
+        for line in script.split("\n"):
+            if line.startswith("#SBATCH --time="):
+                return line.split("=", 1)[1]
+        self.fail("no --time in the rendered script")
+
+    def test_the_tool_decides_not_the_block(self):
+        self.assertEqual(PROF["slurm"]["time"], "12:00:00", "the block's catch-all")
+        self.assertEqual(self.time_of("mpnn", dict(pdb="/R/t.pdb", chains="A")), "02:00:00")
+        self.assertEqual(self.time_of("bindcraft", dict(settings="/R/s.json", advanced="/R/a.json")), "16:00:00",
+                         "a campaign is meant to run for hours; it is not an outlier to clip")
+
+    def test_every_wired_tool_that_renders_a_script_has_a_measured_number(self):
+        """A tool with no walltime silently falls back to the block, which is how this started.
+        optimize_mpnn is the one exception on purpose: it is a driver, it renders no sbatch."""
+        from plain.registry import REGISTRY, WALLTIME
+        missing = sorted(t for t, v in REGISTRY.items()
+                         if v.get("wired") and t != "optimize_mpnn" and t not in WALLTIME)
+        self.assertEqual(missing, [])
+
+    def test_a_site_override_in_the_profile_beats_the_table(self):
+        prof = json.loads(json.dumps(PROF))
+        prof["tools"]["mpnn"]["time"] = "00:20:00"
+        script = core.render_sbatch("mpnn", dict(pdb="/R/t.pdb", chains="A"), prof,
+                                    "/R/plain_runs/x", {})
+        self.assertIn("#SBATCH --time=00:20:00", script)
+
+    def test_the_command_line_beats_everything(self):
+        self.assertEqual(self.time_of("mpnn", dict(pdb="/R/t.pdb", chains="A"),
+                                      {"time": "00:05:00"}), "00:05:00")
+
+    def test_cpus_is_a_flag_like_the_other_three(self):
+        """`run` could override partition, gres, mem and time but not the cpu count, so a tool
+        that wanted 16 threads needed an edit to the shared profile. --cpus is not --cpu: that
+        one moves the whole job to the cpu_slurm block and drops the GPU."""
+        import launch
+        self.assertEqual(launch.SLURM_FLAGS["cpus"], "cpus_per_task")
+        a = launch.build_parser().parse_args(
+            ["run", "mpnn", "-p", "pdb=/R/t.pdb", "-p", "chains=A", "--cpus", "16"])
+        self.assertEqual(launch._slurm(a), {"cpus_per_task": "16"})
+        script = core.render_sbatch("mpnn", dict(pdb="/R/t.pdb", chains="A"), PROF,
+                                   "/R/plain_runs/x", launch._slurm(a))
+        self.assertIn("#SBATCH --cpus-per-task=16", script)
+
+
 if __name__ == "__main__":
     unittest.main()

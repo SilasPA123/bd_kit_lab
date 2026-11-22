@@ -665,6 +665,31 @@ class PageTests(unittest.TestCase):
         self.assertIn("S.viewer = null; S.struct = null; S.range = null;", body,
                       "and a real change still starts from nothing")
 
+    def test_a_rebuilt_panel_does_not_cost_a_second_read(self):
+        """The panel name is part of the viewer's shape, so moving between New run and Pipeline
+        rebuilds it, and the first version of that lost the loaded structure: the person pressed
+        Load again to see the same file. The memo is keyed by PATH rather than by panel, because
+        it is the same file in either one, which also covers switching tools on the New run form."""
+        self.assertIn("vmemo: {}", self.PAGE, "the memo is part of the state, not a global")
+        self.assertIn("S.vmemo[path] = a[0];", self.PAGE)
+        self.assertIn("function restoreStructure()", self.PAGE)
+        body = self.PAGE.split("function renderViewer(ctx) {")[1].split("\n}")[0]
+        self.assertIn("restoreStructure();", body, "a rebuild ends by drawing what it already has")
+
+    def test_pressing_load_always_re_reads(self):
+        """The division is the point: a rebuild restores what was on screen, and a deliberate
+        press goes back to disk. A memo consulted by loadStructure would show a file from memory
+        after it changed, which is the one failure mode worth avoiding here."""
+        body = self.PAGE.split("function loadStructure() {")[1].split("\n}")[0]
+        self.assertIn('call("/api/structure?path="', body)
+        self.assertNotIn("if (S.vmemo[path])", body)
+
+    def test_one_place_puts_a_structure_on_screen(self):
+        """A fresh read and a restored one filled the chain list and the info line separately once,
+        which is how two code paths drift. showStructure is both."""
+        self.assertEqual(self.PAGE.count("function showStructure("), 1)
+        self.assertEqual(self.PAGE.count('sel.innerHTML = \'<option value="">all chains</option>\''), 1)
+
     def test_a_structure_field_can_be_filled_from_an_accession(self):
         """And only a structure field: a PDB staged into an MSA or a FASTA parameter is a file of the
         wrong kind in a field that is only ever read as its own."""

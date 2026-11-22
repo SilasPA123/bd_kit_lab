@@ -85,6 +85,14 @@ def render_sbatch(tool, params, prof, run_dir, slurm_overrides=None, prelude=Non
     if not wants_gpu:
         sl.pop("gres", None)
         sl.setdefault("mail_user", prof["slurm"].get("mail_user"))
+    # The walltime, loosest first. The block's number is one value for 27 tools, so a four minute
+    # rfd3 asked for twelve hours and queued behind every slot big enough to hold it; the registry
+    # carries the measured time per tool, a site can override it per tool in the profile, and
+    # --time wins because the person typing it knows what they are about to run.
+    if REGISTRY.get(tool, {}).get("walltime"):
+        sl["time"] = REGISTRY[tool]["walltime"]
+    if prof["tools"].get(tool, {}).get("time"):
+        sl["time"] = prof["tools"][tool]["time"]
     sl.update(slurm_overrides or {})
     rt = prof["runtime"]
     lines = [

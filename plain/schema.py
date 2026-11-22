@@ -549,7 +549,7 @@ SCHEMA = {
         designed_chains=P("str", "Chain(s) the mean pLDDT is taken over.", default="B"),
         top_n=P("int", "Keep at most this many by weakest side. 0 keeps all that pass.", default=0,
                 min=0, max=100000, tier="advanced"),
-        fail_if_empty=P("bool", "Exit non-zero when nothing passes, which stops the rest of the chain. The chain sets this on a stage another stage waits for; a filter nothing waits on reports what it found and exits 0.", default="false",
+        fail_if_empty=P("bool", "Exit non-zero when nothing passes. Nothing in this kit can follow the AND-gate yet, so the chain never sets this for you, and the gate reports an empty result and exits 0. Set it by hand if something downstream reads the exit code.", default="false",
                         tier="advanced"),
     ),
     "seqkit": dict(

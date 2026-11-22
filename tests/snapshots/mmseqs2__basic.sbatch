@@ -3,7 +3,7 @@
 #SBATCH --partition=common
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=8
-#SBATCH --time=04:00:00
+#SBATCH --time=02:00:00
 #SBATCH --output=/R/plain_runs/20000101_000000_mmseqs2/slurm_%j.log
 
 set -u

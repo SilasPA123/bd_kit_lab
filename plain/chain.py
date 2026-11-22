@@ -338,6 +338,12 @@ def why_not(prev_tool, tool):
 #: Tools whose empty result must stop a chain that has a stage after them. They all write a
 #: directory of survivors, so a stage reading one of these would start on an empty directory and
 #: either fold nothing and exit 0, or fail with a message about the wrong thing.
+#:
+#: `combine_targets` is listed for what it does, not for today's graph: `followers("combine_targets")`
+#: is empty, so no legal chain puts a stage after it and `wire` never sets the flag for it. It is
+#: inert on purpose rather than by accident, and it is the AND-gate, which is exactly the stage a
+#: later link would want to read. Passing `fail_if_empty=true` to it by hand works today; a reader
+#: who tests the automatic path and sees nothing happen is looking at a missing link, not a bug.
 STOPS_THE_CHAIN_WHEN_EMPTY = ("filter_backbones", "filter_seqs", "filter_structures",
                               "combine_targets")
 

@@ -510,7 +510,7 @@ REGISTRY = {
                     metric="iptm|plddt|ptm|ranking_score, default iptm",
                     min_weakest="a design passes only if its weakest side is at least this "
                                 "(0 = report only)",
-                    fail_if_empty="true to exit non-zero when nothing passes (the chain sets it when a later stage depends on this one)",
+                    fail_if_empty="true to exit non-zero when nothing passes. Nothing can follow the AND-gate today, so the chain never sets this for you; pass it by hand if you are reading the exit code",
                     top_n="keep at most this many by weakest side (0 = all)"),
         outputs="combined.tsv (one row per design, every target plus the weakest side), summary.json",
         notes="pipeline_bdark's stage 4.6b. Ranking by the mean, or reporting each target's best "
@@ -524,6 +524,64 @@ REGISTRY = {
 #: Tools whose adapter needs a binary copied into the user's own space by `launch.py setup-bin`.
 LOCAL_BIN = {name: t["needs_local_bin"] for name, t in REGISTRY.items() if t.get("needs_local_bin")}
 
+
+
+# ---------------------------------------------------------------------------- walltime
+#: Default `--time` per tool, applied by core.render_sbatch.
+#:
+#: One number in the profile's `slurm` block served every tool, so a four minute rfd3 asked for
+#: twelve hours on an a6000. That is not wasted compute (SLURM bills what you use) but it is a
+#: worse queue position: the scheduler backfills short jobs into gaps that a twelve hour
+#: reservation does not fit in, so every small job waited for a slot sized for the largest
+#: imaginable one.
+#:
+#: Each number is the measured smoke time with a real campaign's worth of room on top. They are
+#: deliberately loose, because the two mistakes are not symmetric: a slot lost costs minutes, a
+#: walltime that kills a job at 95% costs the whole run. Order of precedence, loosest first:
+#: the profile's slurm/cpu_slurm block, then this table, then `tools.<tool>.time` in the profile,
+#: then `--time` on the command line.
+WALLTIME = {
+    # CPU utilities: seconds to minutes on real pools
+    "seqkit": "00:30:00",
+    "mmseqs2": "02:00:00",
+    "cdhit": "02:00:00",
+    "filter_backbones": "00:30:00",
+    "filter_seqs": "00:30:00",
+    "filter_structures": "00:30:00",
+    "combine_targets": "00:30:00",
+    # sequence design: 1 s for 2 sequences, so thousands stay well inside
+    "mpnn": "02:00:00",
+    "raygun": "02:00:00",
+    # scoring and analysis
+    "pyrosetta": "04:00:00",        # 37 s to init; your script decides the rest
+    "protonpotts": "04:00:00",      # 195 structures on an a5000
+    "protonpotts_design": "06:00:00",
+    "novelty": "04:00:00",          # ESMFold v1 plus foldseek per sequence
+    "rfd4_evaluate": "04:00:00",
+    # structure prediction: model load dominates a small job, the pool dominates a real one
+    "esmfold2": "06:00:00",
+    "boltz": "06:00:00",
+    "alphafast": "06:00:00",
+    "af3": "08:00:00",
+    "colabfold": "08:00:00",        # MSA then fold
+    "rfaa": "08:00:00",             # 4 min 47 s on crambin; a real complex is far slower
+    # backbone generation: minutes per design, and a job is a batch of them
+    "rfd1": "06:00:00",
+    "rfd3": "06:00:00",
+    "rfd4": "06:00:00",
+    "rfdesign": "06:00:00",
+    "rfd4_search": "08:00:00",      # beam search refolds at every step
+    # campaigns: these are meant to run for hours, and bindcraft needed 50 min for 2 designs
+    "mosaic": "08:00:00",
+    "colabdesign": "08:00:00",
+    "boltzgen": "08:00:00",
+    "bindcraft": "16:00:00",
+    "bindcraft2": "16:00:00",
+    "evopro": "16:00:00",
+}
+
+for _t, _w in WALLTIME.items():
+    REGISTRY[_t]["walltime"] = _w
 
 #: What to DO when `health` says a tool is blocked or missing, as facts rather than prose.
 #:

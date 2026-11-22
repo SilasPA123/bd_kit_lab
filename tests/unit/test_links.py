@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from plain import chain, core                                           # noqa: E402
+from plain import chain, core, schema                                   # noqa: E402
 from plain.adapters import ADAPTERS                                     # noqa: E402
 from plain.registry import REGISTRY                                     # noqa: E402
 
@@ -330,6 +330,15 @@ class WhoStopsTheChain(unittest.TestCase):
                         {"tool": "mpnn", "params": {}}])
         self.assertEqual(w[1]["params"]["fail_if_empty"], "false")
 
+    def test_the_and_gate_says_its_own_flag_is_inert(self):
+        """combine_targets is in STOPS_THE_CHAIN_WHEN_EMPTY for what it does, and nothing can
+        follow it yet, so `wire` never sets the flag for it. Inert code that does not say it is
+        inert reads as broken, and the next person to check spends an afternoon on a missing link.
+        The parameter's own description is where they would look."""
+        self.assertIn("combine_targets", chain.STOPS_THE_CHAIN_WHEN_EMPTY)
+        self.assertEqual(chain.followers("combine_targets"), [])
+        doc = schema.SCHEMA["combine_targets"]["fail_if_empty"]["help"]
+        self.assertIn("never sets this for you", doc)
 
 if __name__ == "__main__":
     unittest.main()

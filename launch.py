@@ -106,11 +106,18 @@ def _params(a):
     return params
 
 
+#: The sbatch fields a run can override from the command line, flag -> sbatch key. `cpus` is
+#: spelled shorter than the field it sets, and it is NOT `--cpu`: that one is a switch that moves
+#: the whole job to the cpu_slurm block and drops the GPU, which is a different decision.
+SLURM_FLAGS = dict(partition="partition", gres="gres", mem="mem", time="time",
+                   cpus="cpus_per_task")
+
+
 def _slurm(a):
     sl = {}
-    for key in ("partition", "gres", "mem", "time"):
-        if getattr(a, key, None):
-            sl[key] = getattr(a, key)
+    for flag, key in SLURM_FLAGS.items():
+        if getattr(a, flag, None):
+            sl[key] = getattr(a, flag)
     if getattr(a, "cpu", False):
         sl["_force_cpu"] = True       # use the cpu_slurm block and drop --gres entirely
     return sl
@@ -262,10 +269,8 @@ def cmd_optimize(a, prof):
     sys.exit(cli.main(a.rest))
 
 
-def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "optimize":      # pass everything after `optimize` straight to the module (argparse REMAINDER drops leading options)
-        from optimization import cli
-        sys.exit(cli.main(sys.argv[2:]))
+def build_parser():
+    """The whole CLI surface, as a value. main() dispatches it; a test can read it."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -279,8 +284,8 @@ def main():
     p.add_argument("--submit", action="store_true", help="actually upload + sbatch/spawn (default: dry run)")
     p.add_argument("--backend", choices=["slurm", "modal"], default="slurm")
     p.add_argument("--cpu", action="store_true", help="force the cpu_slurm block and request no GPU")
-    for k in ("partition", "gres", "mem", "time"):
-        p.add_argument("--" + k)
+    for k in SLURM_FLAGS:
+        p.add_argument("--" + k, help="override this sbatch field (--cpus sets cpus-per-task)")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("plan", help="preflight a run: the script plus the checks that need the cluster "
                                     "(read-only, creates nothing)")
@@ -289,8 +294,8 @@ def main():
     p.add_argument("--cpu", action="store_true", help="force the cpu_slurm block and request no GPU")
     p.add_argument("--quick", action="store_true", help="skip the access and history lookups (one ssh call)")
     p.add_argument("--json", action="store_true")
-    for k in ("partition", "gres", "mem", "time"):
-        p.add_argument("--" + k)
+    for k in SLURM_FLAGS:
+        p.add_argument("--" + k, help="override this sbatch field (--cpus sets cpus-per-task)")
     p.set_defaults(fn=cmd_plan)
     p = sub.add_parser("make-inputs"); p.add_argument("--fasta", required=True); p.add_argument("--out", required=True)
     p.add_argument("--design-chains", required=True); p.add_argument("--target-fasta")
@@ -306,7 +311,14 @@ def main():
     p = sub.add_parser("optimize", help="optimization module: rounds of SolubleMPNN interface redesign + AF3/ESMFold2 re-prediction")
     p.add_argument("rest", nargs=argparse.REMAINDER, help="init|step|run|status|extend|retry|best|report ... (python -m optimization --help)")
     p.set_defaults(fn=cmd_optimize)
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "optimize":      # pass everything after `optimize` straight to the module (argparse REMAINDER drops leading options)
+        from optimization import cli
+        sys.exit(cli.main(sys.argv[2:]))
+    a = build_parser().parse_args()
     a.fn(a, core.load_profile(a.profile))
 
 

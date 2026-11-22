@@ -352,7 +352,7 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
 <script>
 "use strict";
 var TOKEN = document.querySelector('meta[name="plain-token"]').content;
-var S = {runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines: 80, tools: [], health: null,
+var S = {vmemo: {}, runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "log", lines: 80, tools: [], health: null,
          fetchedAt: 0, open: null, view: "runs",
          schema: null, newTool: null, values: {}, run: {label: "", cpu: "false"}, slurm: {},
          adv: false, problems: [], preview: null, plan: null, planning: false, voided: false,
@@ -1249,6 +1249,7 @@ function renderViewer(ctx) {
     (hf ? '<div class="chips" id="vchips"></div>' : "") +
     (wantsRange ? '<div class="chips" id="vrange"></div>' : "");
   renderChips(); renderRange();
+  restoreStructure();
 }
 function loadStructure() {
   var sf = roleField("structure"), path = String(S.vctx.get(sf) || "").trim();
@@ -1259,15 +1260,31 @@ function loadStructure() {
       vmsg("3Dmol.js could not be loaded, so there is nothing to draw. With no internet, put a copy at ui/static/vendor/3Dmol-min.js. The parameters and the script preview do not need it.");
       return;
     }
-    S.struct = a[0];
-    var sel = $("vchain");
-    sel.innerHTML = '<option value="">all chains</option>' + S.struct.chains.map(function (c) {
-      return '<option value="' + esc(c.id) + '">chain ' + esc(c.id) + ' (' + c.n_residues + ' residues, ' +
-        esc(c.first) + " to " + esc(c.last) + ')</option>'; }).join("");
-    sel.value = S.vchain || "";
-    $("vinfo").textContent = S.struct.source === "cluster" ? "read on the cluster" : "read on this machine";
-    drawStructure();
+    S.vmemo[path] = a[0];     // keyed by path: the same file in either panel, and in any tool
+    showStructure(a[0]);
   }).catch(function (e) { vmsg(e && e.message ? e.message : String(e)); });
+}
+function showStructure(st, fromMemo) {
+  /* Everything that follows from having the file: the chain list, where it was read, the drawing.
+     Shared by a fresh read and by a rebuilt panel, so the two cannot drift apart. */
+  S.struct = st;
+  var sel = $("vchain");
+  if (!sel) return;                                    // the panel is gone (tab switched mid-read)
+  sel.innerHTML = '<option value="">all chains</option>' + st.chains.map(function (c) {
+    return '<option value="' + esc(c.id) + '">chain ' + esc(c.id) + ' (' + c.n_residues + ' residues, ' +
+      esc(c.first) + " to " + esc(c.last) + ')</option>'; }).join("");
+  sel.value = S.vchain || "";
+  $("vinfo").textContent = (st.source === "cluster" ? "read on the cluster" : "read on this machine") +
+    (fromMemo ? ", still in this page" : "");
+  drawStructure();
+}
+function restoreStructure() {
+  /* A rebuilt panel draws the file it already has rather than reading it again. Load structure
+     still re-reads every time it is pressed, which is how a changed file gets seen. */
+  var sf = roleField("structure");
+  if (!sf) return;
+  var path = String(S.vctx.get(sf) || "").trim();
+  if (path && S.vmemo[path]) showStructure(S.vmemo[path], true);
 }
 function drawStructure() {
   if (!S.struct) return;

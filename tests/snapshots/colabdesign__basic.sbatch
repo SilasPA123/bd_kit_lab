@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:a6000:1
 #SBATCH --mem=64G
 #SBATCH --cpus-per-task=4
-#SBATCH --time=12:00:00
+#SBATCH --time=08:00:00
 #SBATCH --output=/R/plain_runs/20000101_000000_colabdesign/slurm_%j.log
 
 set -u

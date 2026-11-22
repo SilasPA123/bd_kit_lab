@@ -415,6 +415,40 @@ chain it is in, which `followers("combine_targets") == []` now pins rather than 
 A badge that lies about the ordinary case is a badge nobody reads, and that is the whole cost here:
 every real opt_v2 run that finds no binder would have come back FAILED.
 
+## Walltime per tool, and --cpus (2026-11-22)
+Every job asked for the profile's `slurm.time`, which is one number for 27 tools, so a four minute
+rfd3 reserved twelve hours on an a6000. That is not wasted compute (SLURM bills what you use) but
+it is a worse queue position: the scheduler backfills short jobs into gaps a twelve hour
+reservation cannot fit in, so every small job waited for a slot sized for the largest imaginable
+one.
+
+`registry.WALLTIME` now carries a number per tool, each the measured smoke time with a real
+campaign's worth of room on top. They are deliberately loose, because the two mistakes are not
+symmetric: a lost slot costs minutes, and a walltime that kills a job at 95% costs the run.
+Precedence, loosest first:
+
+1. the profile's `slurm` / `cpu_slurm` block, still the fallback for a tool with no number;
+2. `registry.WALLTIME[tool]`, what this kit measured;
+3. `tools.<tool>.time` in `cluster_profile.json`, a site's own correction;
+4. `--time` on the command line, because the person typing it knows what they are about to run.
+
+`run` and `plan` also take `--cpus N` now. They could already override partition, gres, mem and
+time, so a tool that wanted 16 threads was the one case that needed an edit to the shared profile.
+It is not `--cpu`: that switch moves the whole job to the `cpu_slurm` block and drops the GPU,
+which is a different decision. The flags live in one table, `launch.SLURM_FLAGS`, and the parser is
+now `launch.build_parser()`, so a test can ask what the CLI takes instead of running it.
+
+Pinned by `tests/unit/test_submit.py::WalltimeTests`, and the 52 sbatch snapshots moved by exactly
+one line each.
+
+## The AND-gate's fail_if_empty is inert on purpose (2026-11-22)
+`combine_targets` is in `chain.STOPS_THE_CHAIN_WHEN_EMPTY` for what it does: it writes a directory
+of survivors, so a stage reading it would start on nothing. But `followers("combine_targets")` is
+empty, no legal chain puts a stage after the gate, and `wire` therefore never sets the flag for it.
+Passing `fail_if_empty=true` by hand works today. The parameter's own description and the comment
+on the tuple now say this, because inert code that does not say it is inert reads as broken, and
+the next person to check it spends an afternoon looking for a bug in a missing link.
+
 ## The structure viewer serves both panels (2026-11-22)
 Picking hotspots off the target was only possible on the New run tab, against ONE tool's
 parameters. The brief is where hotspots are written once for every generator, so it was the one
@@ -448,9 +482,12 @@ Two things learned building it:
   picture: a stale drawing of a residue list is a drawing of the wrong residues. `briefToViewer`
   is the brief's half.
 
-Known limit, left as it is: switching tabs rebuilds the panel, so the structure has to be loaded
-again. Caching one structure per panel is more state and more ways to show a stale file, and
-loading is already a deliberate press.
+That known limit is fixed (2026-11-22): a structure read once is kept in `S.vmemo`, keyed by
+PATH rather than by panel, because it is the same file in either one, so switching tabs or
+switching tools draws it again for free. The worry that held it back, showing a stale file, is
+answered by the division rather than by not caching: a rebuilt panel restores what was on screen
+and `Load structure` always goes back to disk. Both paths end in one `showStructure`, so a fresh
+read and a restored one cannot drift apart.
 
 Verified in the browser against the real cluster on 2026-11-22: LOV2 read from `/hpc/...` by the
 console, a click on the cartoon wrote `A488` into the brief's `hotspots`, and typing
