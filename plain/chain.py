@@ -15,6 +15,8 @@ What a chain is here:
   a chain is not forced to be a straight line. Two predictors can follow one sequence stage, which
   is how a dual-target check is expressed.
 - `--dependency=afterok:<job id>` on the sbatch, so a stage never starts if what it needs failed.
+  An AND-gate stage names BOTH its parents (`afterok:A:B`), because a gate that ran after one side
+  failed would rank one target and present it as a weakest link.
   The dependency is passed to sbatch, not written into the script, because the job id does not
   exist yet when the script is rendered and reviewed.
 

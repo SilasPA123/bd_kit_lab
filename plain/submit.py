@@ -358,12 +358,22 @@ def submit_chain(tokens, store, prof, writer, confirm=False, log=None):
         after = rec.get("after")
         dep = None
         if after is not None:
-            dep = job_of.get(after)
-            if not dep:
+            # One stage kind has SEVERAL parents: the AND-gate waits for one predictor per target.
+            # SLURM takes them as afterok:A:B, meaning both must succeed, which is exactly the
+            # semantics wanted: a gate that ran after one side failed would rank one target and
+            # call it a weakest link.
+            parents = list(after) if isinstance(after, (list, tuple)) else [after]
+            ids = [job_of.get(a) for a in parents]
+            missing = [a for a, j in zip(parents, ids) if not j]
+            if missing:
                 raise SubmitError("chain_broken",
-                                  "stage %d waits for stage %d, which has no job id" % (i + 1, after + 1),
-                                  "stages must be submitted in order, and %d of them are already queued"
-                                  % len(queued))
+                                  "stage %d waits for stage%s %s, which %s no job id"
+                                  % (i + 1, "s" if len(missing) > 1 else "",
+                                     ", ".join(str(a + 1) for a in missing),
+                                     "have" if len(missing) > 1 else "has"),
+                                  "stages must be submitted in order, and %d of them are already "
+                                  "queued" % len(queued))
+            dep = ":".join(str(j) for j in ids)
         try:
             res = submit(token, store, prof, writer, confirm=confirm, log=log, dependency=dep)
         except SubmitError as exc:

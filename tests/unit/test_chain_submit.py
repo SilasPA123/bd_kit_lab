@@ -1,8 +1,9 @@
 """Tests for plan_chain + submit_chain: the order, the dependency, and what a half-failed chain says.
 
 FakeWriter everywhere, so nothing reaches ssh, scp or sbatch. The point being proved is that a chain
-cannot be queued out of order, cannot be queued at all if any stage fails a check, and that when a
-later stage is refused the error names the jobs that are already in the queue.
+cannot be queued out of order, cannot be queued at all if any stage fails a check, that when a
+later stage is refused the error names the jobs that are already in the queue, and that an AND-gate
+waits for BOTH of its parents (which it could not: see the test that says so).
 """
 import json
 import sys
@@ -18,10 +19,14 @@ from plain.transport import FakeTransport, ReadOnlyTransport             # noqa:
 
 PROF = json.loads((ROOT / "tests" / "snapshots" / "profile_frozen.json").read_text())
 HEALTHY = {"tools": {t: {"status": "ok", "problems": []} for t in
-                     ("rfd3", "mpnn", "alphafast", "af3", "esmfold2", "rfd1")}}
+                     ("rfd3", "mpnn", "alphafast", "af3", "esmfold2", "rfd1",
+                      # the filter stages run a stdlib script from scripts/, so they are healthy on
+                      # any cluster that has had `launch.py push`
+                      "filter_backbones", "filter_seqs", "filter_structures", "combine_targets")}}
 NODES = "NODE|gpu:a6000:4(S:0-1)|gpu:a6000:0(IDX:N/A)|idle\n"
 SPACE = "SPACE|104857600|/hpc/group\n"
-FACTS = SPACE + NODES + "P|/hpc/x/t.pdb|file|4096\n"
+FACTS = (SPACE + NODES + "P|/hpc/x/t.pdb|file|4096\n"
+         + "P|/hpc/x/seqs|dir|4096\n")
 
 STAGES = [
     {"tool": "rfd3", "params": {"spec": "/hpc/x/t.pdb", "num_designs": "2"}},
@@ -57,6 +62,44 @@ class ChainSubmitTests(Base):
         self.assertEqual(deps, [None, "111", "222"],
                          "stage 1 waits for nothing, then each stage waits for the job before it")
         self.assertEqual([s["job_id"] for s in r["stages"]], ["111", "222", "333"])
+
+    def test_an_and_gate_waits_for_both_of_its_parents(self):
+        """Found by submitting one. `job_of.get(after)` with after=[1, 2] raised "unhashable type:
+        'list'", so the dual-target shape, the one preset that carries pipeline_bdark's method,
+        planned clean and then crashed at submit every single time. Nothing had ever sent one.
+
+        afterok:A:B is also the semantics wanted rather than a convenience: a gate that ran after
+        one side had failed would rank a single target and present it as a weakest link."""
+        self.w = submit.FakeWriter(job_ids=["111", "222", "333", "444"])
+        dual = [{"tool": "filter_seqs", "params": {"in_dir": "/hpc/x/seqs"}, "root": True},
+                {"tool": "af3", "params": {"target_pdb": "/hpc/x/t.pdb"}, "label": "primary"},
+                {"tool": "af3", "params": {"target_pdb": "/hpc/x/t.pdb"}, "label": "secondary",
+                 "after": 0},
+                {"tool": "combine_targets", "params": {"min_weakest": "0.7"}, "after": [1, 2]}]
+        c = self.planned(dual)
+        self.assertTrue(c["ok"], [ch for p in c["stages"] for ch in p["checks"]
+                                  if ch["status"] == "fail"])
+        r = self.send(c)
+        deps = [call[3] for call in self.w.calls if call[0] == "send"]
+        self.assertEqual(deps, [None, "111", "111", "222:333"],
+                         "the gate names both predictor jobs; the two predictors both wait for the "
+                         "root stage that produced the sequences")
+        self.assertEqual(r["stages"][3]["after"], [1, 2], "and the record keeps both parents")
+        self.assertEqual(r["stages"][3]["dependency"], "222:333")
+
+    def test_a_gate_whose_parent_has_no_job_id_names_every_missing_one(self):
+        """The other half: the refusal has to read correctly for two parents as well, and it is
+        reached when a stage is submitted out of order."""
+        dual = [{"tool": "filter_seqs", "params": {"in_dir": "/hpc/x/seqs"}, "root": True},
+                {"tool": "af3", "params": {"target_pdb": "/hpc/x/t.pdb"}},
+                {"tool": "af3", "params": {"target_pdb": "/hpc/x/t.pdb"}, "after": 0},
+                {"tool": "combine_targets", "params": {}, "after": [1, 2]}]
+        c = self.planned(dual)
+        tokens = [c["stages"][i]["plan_token"] for i in (0, 3)]     # the gate without its parents
+        with self.assertRaises(submit.SubmitError) as e:
+            submit.submit_chain(tokens, self.store, PROF, self.w, log=str(self.log))
+        self.assertEqual(e.exception.code, "chain_broken")
+        self.assertIn("stages 2, 3", str(e.exception.message))
 
     def test_the_conversion_step_is_in_the_script_that_is_sent(self):
         """A chained stage's prelude is part of the reviewed script, so it must survive the re-render."""
