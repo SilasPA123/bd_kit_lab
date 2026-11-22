@@ -103,7 +103,12 @@ PRESETS = [
                      "and 0.47 for four backbones that had all passed the hotspot gate). Single "
                      "sequence and no MSA makes it pessimistic about a de novo interface, so a 0.7 "
                      "floor here is a sieve with no holes. Binder pLDDT on the same four was 57.9 "
-                     "to 71.8, which separates them. top_n is what caps the AF3 bill."},
+                     "to 71.8, which separates them. top_n is what caps the AF3 bill. The proof "
+                     "arrived on 2026-11-22: the one survivor of this gate, RFD_4_seq1, had "
+                     "ESMFold2 ipTM 0.28 and AF3 ipTM 0.87 on a byte-identical complex, and the "
+                     "two models contact the same patch of the target (22 of 25 residues within "
+                     "5 A, jaccard 0.65). ESMFold2 found the pose and doubted it. An ipTM floor "
+                     "here would have thrown away the best design in the batch."},
             {"tool": "af3",
              "params": {"num_samples": "5"},
              "note": "The confirmation, on the survivors only, which is the whole point of the two "

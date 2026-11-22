@@ -278,6 +278,45 @@ through the rest found three more defects, all of them in code that planned perf
 is filled, that its name is one the tool DECLARES (a link filling an unknown name wires perfectly and does nothing),
 that the value points inside the chain, and that it reaches the rendered sbatch.
 
+### The funnel's second predictor, and what the two predictors disagreed about (2026-11-22)
+`filter_structures` as a ROOT stage over the 2026-11-20 ESMFold2 output, gating pLDDT >= 70, then
+AF3 on the survivors only. That is the `filter_structures -> af3` hand-off, the point of a
+two-predictor funnel, and it had never run:
+
+    pLDDT scale:  4 of 4 files carried pLDDT on the 0 to 1 scale ... and were multiplied by 100
+    kept 1 of 4 -> .../out/keep          survivor inputs: 1 -> .../out/keep_inputs
+    [drop] RFD_3_seq1 plddt 57.909 | RFD_6_seq1 60.466 | RFD_7_seq1 64.390   under 70
+
+AF3 then folded that one survivor, `RFD_4_seq1` against LOV2, 5 samples, 21 minutes:
+**ipTM 0.87, pTM 0.91, ranking 0.88, no clash, 1 percent disordered.**
+
+The MSA policy held exactly as the invariant says, and this is where to read it off a real run.
+The hand-off JSON leaves the TARGET's MSA fields absent and the BINDER's explicitly empty, and AF3
+accordingly built **18,346 MSA rows and 4 templates for the target** and used **1 row, no
+templates, for the binder**. A de novo binder has no homologues, so searching for them is twenty
+minutes spent to find nothing, or worse, something.
+
+#### ESMFold2 said 0.28 and AF3 said 0.87 about the same two sequences
+`RFD_4_seq1` against LOV2 was folded by both predictors in these two chains, and the inputs were
+compared byte for byte: identical binder (74 aa) and identical target (144 aa). ESMFold2 complex
+ipTM **0.2777**; AF3 ipTM **0.87**. Comparing the interfaces of the two models, 5 A heavy-atom
+contacts on the target chain:
+
+    af3      25 residues | esmfold2 31 | shared 22 | jaccard 0.65
+    core in both: A6, A7, A17 to A30, A40, A41, A44 to A46, A69, A106
+
+So the two models put the binder on the **same patch**. ESMFold2 found the pose and was not
+confident about it; it did not find a different pose. The operational rule that follows, and the
+reason `plain_funnel` gates ESMFold2 on pLDDT and not on ipTM: **an ipTM threshold must never be
+carried from one predictor to another.** An ESMFold2 ipTM gate at anything like the usual 0.5
+would have thrown this design away, and AF3 then calls it 0.87. Use the cheap predictor to rank
+and to place, use the expensive one to decide.
+
+Caveats, stated because one run is not a result: n = 1, and the comparison is confounded, since
+AF3 had an 18k-row MSA and 4 templates for the target while ESMFold2 ran single-sequence on both
+chains. What is NOT confounded is the conclusion about thresholds, which only needs the two
+numbers to be on different scales, and they are.
+
 ### The first live AND-gate (2026-11-22)
 Two sequences from the 2026-11-20 chain, folded against LOV2 and against TIAM1 PH-DH by the same
 predictor, ranked by their weaker side. Four stages, all COMPLETED, 2 minutes of GPU in total:
