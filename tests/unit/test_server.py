@@ -2,6 +2,7 @@
 
 Skipped when FastAPI is not installed (pip install -r ui/requirements.txt, ideally in ui/.venv).
 """
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -571,8 +572,13 @@ class PageTests(unittest.TestCase):
                       '"/api/chain/links"', '"/api/chain/plan"', '"/api/chain"',
                       '"/api/pipeline/catalogue"', '"/api/pipeline/flow"', '"/api/pipeline/build"'):
             self.assertIn(route, self.PAGE, "the Pipeline tab never calls %s" % route)
-        self.assertIn('["runs", "new", "pipeline", "tools"]', self.PAGE,
-                      "setView does not know the tab")
+        # Derived from the tab bar rather than quoting the list: a new tab used to mean editing a
+        # literal here, and a literal that has to be edited is a literal that gets forgotten.
+        tabs = re.findall(r'id="tab-([a-z]+)"', self.PAGE)
+        self.assertIn("pipeline", tabs)
+        known = self.PAGE.split("function setView(v) {")[1].split("setView")[0]
+        for tab in tabs:
+            self.assertIn('"%s"' % tab, known, "setView does not know the %s tab" % tab)
 
     def test_the_check_builds_before_it_plans(self):
         """Found by a test that asked whether the tab calls every route it needs: it did not call
@@ -651,8 +657,14 @@ class PageTests(unittest.TestCase):
         directions stay in step". The New run form does it in onFormChange; the Pipeline tab
         recorded the value and left the old residues drawn, which is a picture of the wrong ones."""
         self.assertIn("function briefToViewer(", self.PAGE)
-        body = self.PAGE.split("if (ds.b) {")[1].split("}")[0]
-        self.assertIn("briefToViewer(ds.b, el.value)", body)
+        # EVERY handler that writes a brief field, not just the first one the file happens to hold.
+        # There are two now (the Pipeline tab and the Configs tab, which share one brief object),
+        # and the second one was written without this line.
+        parts = self.PAGE.split("if (ds.b) {")[1:]
+        self.assertGreaterEqual(len(parts), 2)
+        for i, part in enumerate(parts):
+            self.assertIn("briefToViewer(ds.b, el.value)", part.split("} else")[0],
+                          "brief handler %d records the value and leaves the old drawing" % i)
 
     def test_a_re_render_does_not_throw_the_loaded_structure_away(self):
         """The Pipeline tab re-renders after every keystroke in a step's parameters, because a
@@ -696,16 +708,56 @@ class PageTests(unittest.TestCase):
         self.assertIn('sp.role === "structure"', self.PAGE)
         self.assertIn('"/api/target/fetch"', self.PAGE)
         self.assertIn("function doFetchTarget(panel, fieldId)", self.PAGE)
-        # Both panels, one implementation.
-        self.assertEqual(self.PAGE.count("fetchClick(e, $("), 2)
+        # One implementation, and a call from every panel that has a form. Derived both ways: one
+        # definition of each half, and one call site per panel, named rather than counted.
+        self.assertEqual(self.PAGE.count("function doFetchTarget("), 1)
+        self.assertEqual(self.PAGE.count("function fetchClick("), 1)
+        for panel in ('$("nform")', '$("view-pipeline")', '$("view-configs")'):
+            self.assertIn("fetchClick(e, %s)" % panel, self.PAGE,
+                          "%s has a form and no accession fetch" % panel)
         self.assertIn("solvent_only", self.PAGE, "a water chain must not be offered as the target")
 
-    def test_the_three_forms_do_not_share_one_namespace(self):
-        """The brief, a chain stage and a tool's parameters are three forms on one page. They
-        dispatch on the data attribute, so a shared one would write into the wrong state."""
-        self.assertIn('fieldHTML(k, f[k], S.d.brief[k], probs, "b")', self.PAGE)
-        self.assertIn('probs, "cs" + i)', self.PAGE)
+    def test_no_two_forms_share_one_namespace(self):
+        """The brief, a chain stage, a tool's parameters, the shared config settings and one config
+        file are five forms on one page. They dispatch on the data attribute, so two forms sharing
+        a namespace would write into each other's state. Read off the call sites rather than
+        quoting them: this test used to name three forms and broke when `fieldHTML` grew an
+        argument, which says nothing about namespaces."""
+        seen = {}
+        for args in self._field_calls():
+            where, ns = args[2], args[4]
+            self.assertTrue(ns.startswith('"'), "fieldHTML called with a computed namespace: %r" % ns)
+            self.assertEqual(seen.setdefault(ns, where), where,
+                             "%s and %s are two different stores under the namespace %s"
+                             % (seen[ns], where, ns))
+        self.assertGreaterEqual(len(seen), 5, "a form stopped passing its own namespace: %r" % seen)
+        self.assertEqual(len(set(seen.values())), len(seen),
+                         "one store is read under two namespaces: %r" % seen)
         self.assertIn('ns = ns || "p";', self.PAGE)
+
+    def _field_calls(self):
+        """Every `fieldHTML(...)` call, as a list of its top-level arguments."""
+        out = []
+        for m in re.finditer(r"fieldHTML\(", self.PAGE):
+            i, depth, args, cur = m.end(), 1, [], ""
+            while depth:
+                ch = self.PAGE[i]
+                if ch in "([":
+                    depth += 1
+                elif ch in ")]":
+                    depth -= 1
+                    if not depth:
+                        break
+                if depth == 1 and ch == ",":
+                    args.append(cur.strip()); cur = ""
+                else:
+                    cur += ch
+                i += 1
+            args.append(cur.strip())
+            if args[0] != "name":                       # skip the declaration itself
+                out.append(args)
+        self.assertGreaterEqual(len(out), 8)
+        return out
 
     def test_the_page_shows_the_servers_sentences_and_writes_none_of_its_own(self):
         """Two screens explaining the same failure differently send the person to ask which is right.

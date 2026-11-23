@@ -102,6 +102,12 @@ the login node.
                          residue numbers. A wrong spelling does not fail, it runs and ignores the field, so every
                          translation comes back with a note saying what was written where. `UNSUPPORTED` names the
                          tools a brief cannot drive, and why
+- `plain/configs.py`     a config FILE asked as a form, for the tools whose settings live in a file instead of
+                         in parameters (`bindcraft` has one typed parameter and four files). Three are declared
+                         field by field (`rfd3.spec`, `bindcraft.settings`, `bindcraft2.config`), six get a builder
+                         derived from the file you load, four are YAML and are refused in words. The brief's two
+                         file builders moved in here and `brief.apply` now CALLS them, so the wizard and the brief
+                         cannot write different files. Read bd_core's CLAUDE.md for the two stores
 - `plain/chain.py`       several stages in one run: each stage is its own run dir, sbatch and job, and each stage
                          after the first is handed what the stage it follows produced. `LINKS` holds the pairs that
                          can be chained and the conversion each one needs (it runs inside the job, in the script you
@@ -528,6 +534,65 @@ read and a restored one cannot drift apart.
 Verified in the browser against the real cluster on 2026-11-22: LOV2 read from `/hpc/...` by the
 console, a click on the cartoon wrote `A488` into the brief's `hotspots`, and typing
 `A522,A529,A536` and `403-546` by hand drew all three hotspots red with the range in orange.
+
+## The Configs tab: the settings, decoupled from the tool (2026-11-23)
+
+The wizard asks for the configuration ONCE, in its own tab, and the form reshapes itself when you
+pick a different file. That shape came from one sentence of the person asking for it: the settings
+must adapt to the tool selected **without losing what was already set**. So the tab does not belong
+to a tool and nothing is keyed by one. Five read-only-ish routes, all gated on `up_base` exactly
+like `/api/files` and `/api/target/fetch`, because the only thing any of them writes is a file on
+THIS machine:
+
+    GET  /api/config/catalogue        every (tool, param) with a builder, and the shared fields
+    POST /api/config/form            the fields and the layered values for one file
+    POST /api/config/load            a file you already have, opened filled in
+    POST /api/config/build           writes it into staging and answers with the TEXT
+    GET  /api/config/saved           the ones you saved by name, in `uploads/configs/`
+
+They are called **saved configs**, not presets: `plain/presets.py` already exists and means a whole
+pipeline. Build a bc2 campaign once, save it as `bulk30`, and the next arm starts from it and
+changes two fields.
+
+`/api/config/build` ends by READING THE FILE BACK rather than reporting the text it just built,
+which is not pedantry: `fill_profile_paths` resolves `{runs_base}` INSIDE the written file after
+writing, so the text built a moment earlier is not the text the job gets. The kit's rule is that
+nothing is used before it has been shown, and showing the pre-substitution version would break it.
+
+### Three defects that only using it could find
+
+All three were the same mistake in different clothes, and all three are now pinned by tests:
+
+1. **The second target row was lost** when a bc2 config was closed and reopened, because opening one
+   reset the form. That is precisely the thing the tab exists not to do. Fixed with `S.c.vals`, a
+   per-file memory of what was typed.
+2. **Recording the server's layered answer turned every default into a sticky override.** The page
+   wrote the whole answer back into its own store, so the next request arrived with the stale
+   default `max_trajectories: 40` sitting on top of the shared `250`, and the layering silently
+   inverted. `S.c.vals` now holds ONLY what a person typed on that file.
+3. **The same echo made the layering a no-op from the second request onwards.** Same cause, other
+   end: `configFormBody` sent `S.c.form.values` back. Pinned by
+   `test_a_value_typed_on_the_file_wins_over_the_shared_setting`, which fails if the precedence
+   flattens again.
+
+`S.c.unbrief` had the same shape of bug (it was global, so unbriefing a field on one file unbriefed
+it everywhere) and is now keyed `"<file>|<field>"`.
+
+### What the tab shares rather than copies
+
+The file picker had been written out three times by the time there were three panels, so it is one
+function now (`pickClick`, `doPickFile`, `buildClick`), and `#nform`, `#view-pipeline` and
+`#view-configs` are three lines each. `test_server.py` reads this off the call sites instead of
+quoting them: `test_no_two_forms_share_one_namespace` parses every `fieldHTML(...)` call and requires
+the map from value store to namespace to be one to one, and the accession fetch test names the three
+panels rather than counting two. A literal that has to be edited when a tab is added is a literal
+that gets forgotten, which is exactly how these three tests broke.
+
+One real defect fell out of making them derived: **the Configs tab wrote brief fields and left the
+old residues drawn.** The Pipeline tab's half of that (`briefToViewer`) had been written, the
+Configs tab's had not, and the test only ever checked the first handler it found in the file. A
+stale drawing of a residue list is a drawing of the WRONG residues. Both handlers call it now and
+the test checks every handler that writes a brief field.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure

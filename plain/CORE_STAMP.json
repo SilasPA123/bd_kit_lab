@@ -5,8 +5,9 @@
     "plain/adapters.py": "155117a0c35031b789b4e7944e4bf0ca3425852480369e9ee796d87e2ca63aee",
     "plain/advice.py": "508d3f8bfd8a76d1bd30c26c66dc86e1b689674796c598217ecfb2772d0202fc",
     "plain/api.py": "10339001ba01728bd27b0707a965f2231e9b351831564a4a2f2183769fded023",
-    "plain/brief.py": "7b2fe3603b77f21ffabadfa620bd2305aa90e666f9076aabbb2f84f615e20e5c",
+    "plain/brief.py": "ae4b0e5568ff6c3fe1ab48d623a5d4b21db3d31236d397752a88df69e9b2da84",
     "plain/chain.py": "85abcef50d94866c5bf826cc5dedb952a2382e47a0b2dc551492a2bdac7808af",
+    "plain/configs.py": "385387437acafb98365913ec995ecfea07aba636d719891ebf7c1c0376d5097d",
     "plain/core.py": "ed8eedc68d23bc734bb99eba311518105d22891c9d44d30e6673972145c889b0",
     "plain/demo.py": "d259b78d31036aea00909e2684ae398017d34fd72fe26f5e8c6a543f3a106e66",
     "plain/inputs.py": "b978ae41234ee5e3a5dd5c15fd76bc6bd614444e60eac7450f18340adc7e5efd",
@@ -21,8 +22,8 @@
     "plain/recommend.py": "80739803ed26faef61af70243d8b528d349798544aedab7e7dc38b67d7ad468b",
     "plain/registry.py": "880364c72dbada43a5be6538fdf8e12c32441feea3d9539b2194c6647c78edbc",
     "plain/render.py": "dbcfddaf2c1154725d0f9fb47590722ef721652c1e1ca03a697ee6015e5d5c38",
-    "plain/schema.py": "25c905a587da21b33e1610fc5ae97b8c93223a4453625cab97835068776b9c01",
-    "plain/structure.py": "9ad182d44340ac32323b70466621c1114de297f5bc1c310c85fc1bc44e3884b1",
+    "plain/schema.py": "992e33523f2c6d3e6fda0b4282e79029cbbedd3c91ec038ae5f577143d557ec1",
+    "plain/structure.py": "6b95edfd8c03618a3c40f32d05615a9990147182697e22a51b122258c705ec66",
     "plain/submit.py": "2b57b8517bb0379934c17c9beb5ca3d506db214372729ca17e109c719934290f",
     "plain/transport.py": "b1f0b1aa2f62d6d841bb14944690cda49d9c846ccf909404658dd89523621f5b",
     "plain/uploads.py": "6151e56aae662221e2c232bc93adfcd1e4b10a45f419c401189e24b143b0c4aa",
@@ -46,6 +47,6 @@
     "site_profile.json": "437dec6fd2987463eee30623925652ca9c9f75a990a03271e170708a94022a8b"
   },
   "scripts": "all",
-  "source_commit": "9199420",
+  "source_commit": "7faa8fa",
   "source_dir": "C:\\Users\\spa29\\Desktop\\Pipelines\\bd_core"
 }

@@ -33,8 +33,8 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
 
-from plain import (api, brief as brief_mod, chain as chain_mod, core,  # noqa: E402
-                   pipeline as pipeline_mod,
+from plain import (api, brief as brief_mod, chain as chain_mod, configs as configs_mod,  # noqa: E402
+                   core, pipeline as pipeline_mod,
                    demo as demo_mod, metrics, outputs as out_mod, pdbfetch, plan as planning,
                    presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
@@ -54,7 +54,10 @@ _STATUS = {"bad_run_id": 400, "cluster_unreachable": 502, "sacct_failed": 502, "
            "no_id": 400, "bad_id": 400, "not_found": 404, "not_a_structure": 400,
            "offline": 502, "bad_answer": 502, "empty": 502,
            "bad_job_id": 400, "not_cancellable": 409, "cancel_failed": 502, "no_outputs": 404,
-           "chain_broken": 409, "unknown_preset": 404}
+           "chain_broken": 409, "unknown_preset": 404,
+           # plain/configs.py. All three are the person's to fix, not the server's or the cluster's:
+           # a file this kit has no form for, a path that is not a config, a file that is not JSON.
+           "no_form": 400, "bad_suffix": 400, "not_a_config": 400}
 
 
 def _refusal(exc, tool):
@@ -323,6 +326,136 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         except ValueError as exc:
             return {"ok": False, "params": {}, "notes": [], "problems": [_no_staging(exc)]}
         return {"ok": not problems, "params": _staged(params), "notes": notes, "problems": problems}
+
+    # ------------------------------------------------- the configuration section
+    # A config file asked as a form instead of handed over as a path. Four routes, all gated on the
+    # staging directory the way /api/files and /api/target/fetch are, and for the same reason: the
+    # only thing they write is a file on THIS machine. The one remote operation is loading an
+    # existing config, which goes through `structure.fetch`, read-only, so that a config kept on the
+    # cluster can be the starting point without a second way of reaching it.
+    #
+    # The section is deliberately NOT a property of the selected tool. Two stores stand behind it,
+    # both tool-independent: the brief holds the FACTS (one value, N spellings, translated per tool)
+    # and `settings` holds the knobs, keyed by each field's own name, so changing generator does not
+    # throw away what was typed. See plain/configs.py for why a fact is never shared raw.
+
+    def _need_staging(what):
+        if up_base is None:
+            raise api.ApiError("no_staging", "this console was started without a staging directory",
+                               "restart it without --read-only to %s" % what)
+
+    @app.get("/api/config/catalogue")
+    def config_catalogue(tools: str = ""):
+        """Every config file, with the form it has or the reason it has none, plus the shared
+        settings. `tools` narrows it to the tools in play, comma separated."""
+        picked = tuple(t for t in (tools or "").split(",") if t.strip()) or None
+        return dict(configs_mod.catalogue(picked), staging=up_base is not None,
+                    saved=configs_mod.saved_list(up_base) if up_base else [])
+
+    @app.post("/api/config/form")
+    async def config_form(request: Request):
+        """The form for one config file, filled in: defaults, then the shared settings, then the
+        brief's facts, then anything already typed on the file itself.
+
+        `brief_filled` names the fields the brief answered, so the page can show them as ANSWERED
+        instead of asking the same question in a second spelling. It is read off the brief at the
+        time and never off the declaration, because whether a field is answered can depend on
+        WHICH one it is: a brief describes one target, so it fills row 0 of a multi-target campaign
+        and says nothing about a second row you add by hand.
+        """
+        body = await request.json()
+        tool, param = str(body.get("tool") or ""), str(body.get("param") or "")
+        if not configs_mod.builds(tool, param):
+            why = configs_mod.UNSUPPORTED.get((tool, param))
+            raise api.ApiError("no_form", why or "%s's %s has no form in this kit" % (tool, param),
+                               "give the file's path in the field instead")
+        values = configs_mod.values_for(tool, param, body.get("brief") or None,
+                                        body.get("settings") or {}, body.get("values") or {})
+        fields = configs_mod.fields(tool, param, values)
+        spec = configs_mod.spec(tool, param)
+        return {"tool": tool, "param": param, "mode": "declared" if spec else "derived",
+                "fields": fields or {}, "values": values,
+                "title": spec.title if spec else "%s %s" % (tool, param),
+                "note": spec.note if spec else "",
+                "fmt": configs_mod.fmt_of(tool, param),
+                "repeats": sorted(spec.repeats) if spec else [],
+                "brief_filled": sorted(configs_mod.from_brief(tool, param, body.get("brief") or {}))}
+
+    @app.post("/api/config/load")
+    async def config_load(request: Request):
+        """A config file you already have, opened as that same form.
+
+        A declared format is only claimed when it ROUND TRIPS: the file is parsed, built again and
+        compared by value. One that would lose a key falls through to the derived form, which keeps
+        every setting in the file as a field, so nothing is silently dropped.
+        """
+        body = await request.json()
+        tool, param = str(body.get("tool") or ""), str(body.get("param") or "")
+        if not configs_mod.builds(tool, param):
+            raise api.ApiError("no_form", "%s's %s has no form in this kit" % (tool, param))
+        text = body.get("text")
+        if text is None:
+            try:
+                text, _source = structure.fetch(str(body.get("path") or ""), prof, transport,
+                                                suffixes=configs_mod.LOAD_SUFFIXES)
+            except structure.StructureError as exc:
+                raise api.ApiError(exc.code, exc.message, exc.hint)
+        try:
+            return dict(configs_mod.load(tool, param, text), tool=tool, param=param,
+                        fmt=configs_mod.fmt_of(tool, param), text=text)
+        except ValueError as exc:
+            raise api.ApiError("not_a_config", str(exc),
+                               "this reads JSON and JSONL; a YAML config stays a file you supply")
+
+    @app.post("/api/config/build")
+    async def config_build(request: Request):
+        """Write the file and answer with its path and its text.
+
+        The text comes back whether or not the file was written, because the rule in this kit is
+        that nothing is used before it has been shown. Nothing here reaches the cluster: the built
+        file is staged exactly like a picked one, and `core.prepare_files` scp's it at submit time
+        from that path, so the submit path is unchanged.
+        """
+        _need_staging("build a config here")
+        body = await request.json()
+        tool, param = str(body.get("tool") or ""), str(body.get("param") or "")
+        if not configs_mod.builds(tool, param):
+            raise api.ApiError("no_form", "%s's %s has no form in this kit" % (tool, param))
+        fields = body.get("fields") or None
+        text, problems = configs_mod.build(tool, param, body.get("values") or {}, fields)
+        out = {"ok": not problems, "text": text, "problems": problems, "path": None}
+        if problems:
+            return out
+        name = str(body.get("name") or "").strip() or "%s_%s" % (tool, param)
+        staged = configs_mod.write(text, name, up_base, configs_mod.fmt_of(tool, param))
+        out["path"] = _staged({param: staged["path"]})[param]
+        out["name"] = staged["name"]
+        # Read back rather than report what was built: `fill_profile_paths` resolves `{runs_base}`
+        # INSIDE the written file, so the text built a moment ago is not the text the job will get.
+        # Showing the earlier one would break the kit's own rule that nothing is used before it has
+        # been shown, in the quietest way possible: by one substitution.
+        out["text"] = Path(out["path"]).read_text(encoding="utf-8")
+        if str(body.get("save", "")).lower() == "true":
+            out["saved"] = configs_mod.saved_save(up_base, name, tool, param,
+                                                  body.get("values") or {}, fields)
+            out["saved_list"] = configs_mod.saved_list(up_base)
+        return out
+
+    @app.get("/api/config/saved")
+    def config_saved(name: str = ""):
+        """The configs kept by name, or one of them back as a form.
+
+        Called saved CONFIGS and not presets on purpose: `plain/presets.py` already exists here and
+        means a whole pipeline. These are one file, built once and reused, which is how an arm
+        starts from the last one and changes two numbers.
+        """
+        _need_staging("save a config here")
+        if not name:
+            return {"saved": configs_mod.saved_list(up_base)}
+        try:
+            return configs_mod.saved_read(up_base, name)
+        except ValueError as exc:
+            raise api.ApiError("not_found", str(exc))
 
     @app.get("/api/chain/links")
     def chain_links():

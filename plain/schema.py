@@ -612,11 +612,23 @@ def defaults(tool):
 def catalogue():
     """Everything a form generator needs, for every tool, as JSON-serialisable data."""
     from plain.registry import REGISTRY
+    from plain import configs
     out = {}
     for tool, params in SCHEMA.items():
         reg = REGISTRY.get(tool, {})
+        # `builds` and `no_form` are COMPUTED here and never stored in SCHEMA. `plain/configs.py` is
+        # the one place that knows which config files have a form, and a second copy of that list
+        # beside the parameter would be the next thing to rot, which is the whole lesson of this
+        # repo. The dict is copied rather than tagged in place, because `params` IS the SCHEMA entry.
+        shown = {}
+        for name, p in params.items():
+            if configs.builds(tool, name):
+                p = dict(p, builds=True)
+            elif (tool, name) in configs.UNSUPPORTED:
+                p = dict(p, no_form=configs.UNSUPPORTED[(tool, name)])
+            shown[name] = p
         out[tool] = dict(category=reg.get("category"), gpu=reg.get("gpu", True),
                          summary=reg.get("summary", ""), outputs=reg.get("outputs", ""),
                          notes=reg.get("notes", ""), best_for=list(reg.get("best_for", [])),
-                         one_of=one_of_groups(tool), params=params)
+                         one_of=one_of_groups(tool), params=shown)
     return out

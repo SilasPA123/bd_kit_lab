@@ -27,15 +27,13 @@ toolbox this was split from), not from documentation.
 
 Stdlib only.
 """
-import json
 import re
-import time
 from pathlib import Path
 
 from .schema import P
 
 #: Tools a brief can fill in. Everything else is left alone, with a reason (see `UNSUPPORTED`).
-TOOLS = ("rfd1", "rfd3", "rfd4", "bindcraft")
+TOOLS = ("rfd1", "rfd3", "rfd4", "bindcraft", "bindcraft2")
 
 #: Why the other generators are not driven from a brief. Shown in the UI rather than hidden, because
 #: "this tool ignored your brief" has to be visible BEFORE a job runs for 16 hours.
@@ -48,7 +46,6 @@ UNSUPPORTED = {
     "rfdesign": "rfdesign takes a contig string in its own dialect, which this kit has only ever "
                 "run from the examples shipped with it.",
     "evopro": "evopro is given a whole working directory, which it reads several files out of.",
-    "bindcraft2": "the BC2 campaign format is not wired here; BC2 work is on hold anyway.",
 }
 
 FIELDS = {
@@ -190,8 +187,15 @@ def apply(brief, tool, staging=None):
     def note(param, value, why):
         notes.append({"param": param, "value": value, "why": why})
 
+    # Every parameter written here gets a note. Not for the prose: the note is what lets the form
+    # show a filled box as ANSWERED, naming the brief field it came from, instead of asking the
+    # same question a second time in a second spelling. Before this, 6 of the 17 parameters the
+    # four generators get were noted and 11 arrived silently, `pdb` on all four included, so the
+    # step form had no way to tell a brief-filled box from an empty one. A test derives this rule
+    # from `params` rather than listing the keys, so a new field cannot arrive unnoted.
     if tool == "rfd1":
         params["pdb"] = v["target"]
+        note("pdb", params["pdb"], _TARGET_WHY)
         params["contigs"] = "[%s/0 %d-%d]" % (target_tokens(v), lo, hi)
         note("contigs", params["contigs"], "rfd1 takes the target range and the binder length as one "
              "contig string, with /0 between the chains")
@@ -199,9 +203,11 @@ def apply(brief, tool, staging=None):
             params["hotspots"] = "[%s]" % ",".join("%s%d" % h for h in v["hotspots"])
             note("hotspots", params["hotspots"], "rfd1 spells hotspots inside brackets")
         params["num_designs"] = str(v["n"])
+        note("num_designs", params["num_designs"], "how many backbones you asked for")
 
     elif tool == "rfd3":
         params["pdb"] = v["target"]
+        note("pdb", params["pdb"], _TARGET_WHY)
         params["n_batches"] = str(v["n"])
         note("n_batches", params["n_batches"], "rfd3 writes one structure per batch, so this is how "
              "many designs you asked for")
@@ -211,18 +217,24 @@ def apply(brief, tool, staging=None):
 
     elif tool == "rfd4":
         params["mode"] = "generate"
+        note("mode", params["mode"], "a brief describes a binder to generate")
         params["target"] = v["target"]
+        note("target", params["target"], _TARGET_WHY)
         params["chain"] = v["chain"]
+        note("chain", params["chain"], "rfd4 takes the chain on its own")
         if v["span"]:
             params["residues"] = "%d-%d" % v["span"]
             note("residues", params["residues"], "rfd4 takes the chain and the range apart, and the "
                  "range carries no chain letter")
         params["binder_len"] = "%d-%d" % (lo, hi)
+        note("binder_len", params["binder_len"], "the binder length, as rfd4 spells a range")
         if v["hotspots"]:
             params["hotspots"] = ",".join("%s%d" % h for h in v["hotspots"])
             note("hotspots", params["hotspots"], "rfd4 spells hotspots without brackets")
         params["num_replicates"] = str(v["n"])
+        note("num_replicates", params["num_replicates"], "rfd4 calls one design a replicate")
         params["name"] = v["name"]
+        note("name", params["name"], "the design name, which rfd4 uses in its output paths")
 
     elif tool == "bindcraft":
         # BindCraft reads the target from INSIDE its settings file, which is uploaded as one opaque
@@ -239,47 +251,52 @@ def apply(brief, tool, staging=None):
         note("settings", params["settings"], "bindcraft reads one settings file: the target, the "
              "hotspots as bare numbers (no chain letter, which is how it spells them), the length "
              "range and how many designs to accept")
+
+    elif tool == "bindcraft2":
+        # BC2's campaign format was listed as "not wired here" until the shape was read off a
+        # campaign this lab actually ran on the cluster, rather than off documentation. BC2 takes
+        # SEVERAL targets; a brief describes one, so the campaign is written with exactly one, which
+        # is also the only case the adapter will repoint an uploaded structure into.
+        params["pdb"] = v["target"]
+        note("pdb", params["pdb"], "bindcraft2 reads its targets from inside the campaign JSON, so "
+             "the uploaded copy's path is written into targets[0].target_path inside the job, in "
+             "the script you review")
+        params["config"] = _write(staging, "bc2_%s.json" % v["name"], _bc2_campaign(v))
+        note("config", params["config"], "bindcraft2 is driven by a campaign JSON: one target, the "
+             "hotspots with their chain letter (BC2 spells them that way and bindcraft does not), "
+             "the length range and the acceptance gates")
     return params, notes, []
+
+
+#: Said the same way on every generator, because it IS the same fact and the same mechanism.
+_TARGET_WHY = ("the target structure. A local file or one fetched by accession is uploaded into the "
+               "run's own inputs/ and the path is rewritten to the uploaded copy; an absolute "
+               "cluster path is left exactly as it is")
 
 
 def _rfd3_contig(v):
     return "%s,/0,%d-%d" % (target_tokens(v), v["length"][0], v["length"][1])
 
 
+# The three config files a brief writes are DECLARED in `plain/configs.py`, field by field, and
+# built there. These are thin shims, and that is the point: the same builder serves the brief and
+# the console's config form, so the two cannot drift into writing two dialects of one format. The
+# import is inside the functions because `configs` imports this module for its parsers, and a
+# function-level import says which way the dependency really runs.
+
 def _rfd3_spec(v):
-    """The format of `tests/rfd3_smoke_spec.json`, which is the one this kit has run.
-
-    `input` is left as a placeholder on purpose: the rfd3 adapter rewrites it to the uploaded copy of
-    the pdb, because the path on the cluster cannot be known before the upload happens.
-    """
-    spec = {"input": "PLACEHOLDER_REWRITTEN_BY_ADAPTER",
-            "contig": _rfd3_contig(v),
-            "is_non_loopy": True,
-            "infer_ori_strategy": "hotspots" if v["hotspots"] else "com"}
-    if v["hotspots"]:
-        # CB is what the runs this format came from used. Glycine has no CB, and rfd3 falls back on
-        # its own; this does not try to be cleverer than the input that is known to work.
-        spec["select_hotspots"] = {"%s%d" % h: "CB" for h in v["hotspots"]}
-    return json.dumps({"spec_0": spec}, indent=2) + "\n"
+    from . import configs
+    return configs.text_from_facts("rfd3", "spec", v)
 
 
-def _bindcraft_settings(v, base_dir=None):
-    """The format of `tests/bindcraft_fresh.json`.
+def _bindcraft_settings(v):
+    from . import configs
+    return configs.text_from_facts("bindcraft", "settings", v)
 
-    `design_path` is a fresh directory with the time in its name, and that is not cosmetic: BindCraft
-    counts the designs already in that folder, and against a folder that already holds enough of them
-    it prints "Target number of designs reached!" and exits 0 having done nothing.
-    """
-    out = {"design_path": "%s/_bindcraft_%s_%s/" % ((base_dir or "{runs_base}").rstrip("/"),
-                                                    v["name"], time.strftime("%Y%m%d_%H%M%S")),
-           "binder_name": v["name"],
-           "starting_pdb": v["target"],
-           "chains": v["chain"],
-           "lengths": [v["length"][0], v["length"][1]],
-           "number_of_final_designs": v["n"]}
-    if v["hotspots"]:
-        out["target_hotspot_residues"] = ",".join(str(n) for _c, n in v["hotspots"])
-    return json.dumps(out, indent=4) + "\n"
+
+def _bc2_campaign(v):
+    from . import configs
+    return configs.text_from_facts("bindcraft2", "config", v)
 
 
 def _write(staging, name, text):

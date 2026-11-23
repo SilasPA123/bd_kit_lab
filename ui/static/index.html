@@ -289,6 +289,7 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
     <button role="tab" id="tab-runs" aria-selected="true">Runs</button>
     <button role="tab" id="tab-new" aria-selected="false">New run</button>
     <button role="tab" id="tab-pipeline" aria-selected="false">Pipeline</button>
+    <button role="tab" id="tab-configs" aria-selected="false">Configs</button>
     <button role="tab" id="tab-tools" aria-selected="false">Tools</button>
   </nav>
 
@@ -343,6 +344,29 @@ pre.out{margin:8px 12px 12px;padding:12px;background:var(--code);color:var(--cod
     </div>
   </section>
 
+  <section id="view-configs" hidden>
+    <p class="note">Several tools are driven by a FILE rather than by parameters, and that file is
+      settings all the way down: BindCraft exposes one typed parameter and four files, and its
+      advanced settings have 68 keys. Here they are questions, and the program writes the file.
+      Nothing on this page reaches the cluster: a built file is staged on this computer exactly like
+      one you picked, and it travels with the run at submit time as it always did.</p>
+    <p class="note">This section belongs to no tool, on purpose. <b>The binder</b> holds the facts,
+      written once and spelled differently for each tool by the program. <b>The settings</b> are
+      keyed by their own name and shared, so changing generator does not throw away what you typed.
+      A fact is never copied between tools raw: the same hotspot is <code>A384</code> for rfd3 and
+      <code>384</code> for BindCraft, and the wrong one of those does not fail, it runs and designs
+      against the whole surface.</p>
+    <div class="nsplit" id="csplit">
+      <div>
+        <div class="card sec" id="cbrief"><h3>The binder</h3><div class="loading">Loading the brief</div></div>
+        <div class="card sec" id="csettings"><h3>The settings</h3><div class="loading">Loading</div></div>
+        <div class="card sec" id="cfiles"><h3>Files</h3><div class="loading">Loading</div></div>
+        <div id="cform"></div>
+      </div>
+      <aside id="cprev" hidden></aside>
+    </div>
+  </section>
+
   <section id="view-tools" hidden>
     <p class="note" id="toolsnote">Access is tested for your account on the cluster. A tool is blocked when it exists but your account cannot read or execute part of it.</p>
     <div class="groups" id="groups"><div class="loading">Loading tools</div></div>
@@ -361,6 +385,20 @@ var S = {vmemo: {}, runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "l
          met: null, arm: false, cancelling: false, readOnly: true,
          struct: null, viewer: null, hot: [], vchain: "", molLoad: null,
          pick: "hot", range: null, vlen: "60-80",
+         /* The configuration section. TWO stores, and neither is keyed by tool, which is the whole
+            point: the facts live in `d.brief` (shared with the Pipeline tab, the same object) and
+            the knobs live in `c.settings`, keyed by each field's own name. Switching tool
+            re-points which file a setting is written into and changes nothing about the value.
+            `c.built` remembers the file each config was written to, so a buildable field anywhere
+            else on the page can offer it instead of asking for a path. */
+         c: {cat: null, settings: {}, sel: null, form: null, built: {}, text: "", problems: [],
+             busy: false, msg: "", name: "", loadPath: "", unbrief: {}, factTimer: null,
+             advBrief: false, advFile: false,
+             /* What was typed on each FILE, keyed by "<tool>.<param>". The shared settings survive
+                a change of tool because they are not keyed by tool at all; a file's own overrides
+                and its extra repeated rows need this, or closing bc2's campaign and re-opening it
+                would quietly drop the second target. Found by doing exactly that. */
+             vals: {}},
          d: {fields: null, tools: [], unsupported: {}, presets: null, links: null, staging: true,
              brief: {}, stages: [], notes: [], preset: null, missing: [], problems: [],
              adv: {}, plan: null, voided: false, sent: null, sending: false, planning: false,
@@ -791,10 +829,15 @@ function renderPick() {
       }).join("");
   }).join("");
 }
-function fieldHTML(name, sp, val, probs, ns) {
+function fieldHTML(name, sp, val, probs, ns, tool) {
   /* `ns` is the data attribute AND the id prefix: "p" for a tool's parameters, "b" for the brief,
-     "cs" for one stage of a chain. Without it a second form on the same page would write into the
-     first one's state, because the input handler dispatches on exactly these attributes. */
+     "cs" for one stage of a chain, "cfg" for one config file's own fields, "set" for the shared
+     settings. Without it a second form on the same page would write into the first one's state,
+     because the input handler dispatches on exactly these attributes.
+
+     `tool` is optional and only used for a parameter that names a CONFIG file: a file whose content
+     is settings can be built on the Configs tab instead of being supplied as a path, and the button
+     that goes there has to carry which tool's file it is. */
   ns = ns || "p";
   var id = ns + "-" + name, bad = probs[name] ? " bad" : "", v = val == null ? "" : val;
   var flags = (sp.required ? '<span class="req" title="required">*</span>' : "") +
@@ -834,8 +877,24 @@ function fieldHTML(name, sp, val, probs, ns) {
           esc(id) + '" placeholder="5DJT or P01375" spellcheck="false" autocomplete="off">' +
           '<button type="button" class="btn" data-fetch="' + esc(id) + '">Fetch</button></span>'
         : "") +
+      /* A file whose whole content is settings gets a third way in: build it from questions. Only
+         offered where the tool is known, because the Configs tab is opened on one exact file.
+         Once built, the path is offered directly, so the answer does not have to be copied by hand
+         between two tabs. */
+      (sp.builds && tool
+        ? '<button type="button" class="btn" data-build="' + esc(tool + "." + name) +
+          '" title="this file is settings: answer them on the Configs tab and the program writes it">' +
+          'Build it…</button>' +
+          (S.c.built[tool + "." + name]
+            ? '<button type="button" class="btn" data-usebuilt="' + esc(id) + '" data-builtkey="' +
+              esc(tool + "." + name) + '">Use the one you built</button>'
+            : "")
+        : "") +
       '<input type="file" data-pickfor="' + esc(id) + '" hidden>' +
       '<span class="hint pickmsg" data-pickmsg="' + esc(id) + '"></span></span>';
+    /* The other half of the same honesty: a config file this kit has no form for says so here,
+       rather than leaving the person to wonder why THIS file has no Build button. */
+    if (sp.no_form) ctl += '<span class="hint">No form for this one: ' + esc(sp.no_form) + '</span>';
   }
   var wide = (sp.type === "raw" || sp.type === "file" || sp.type === "dir") ? " wide" : "";
   return '<div class="field' + wide + '"><label for="' + id + '">' + esc(name) + flags + '</label>' + ctl +
@@ -877,12 +936,12 @@ function renderForm() {
       adviceHTML(acc.advice, acc.status, acc.problems, "newtool") + '</div>' : "") +
     '<div class="card sec"><h3>Parameters for ' + esc(S.newTool) + '</h3>' +
     (gnote ? '<p class="note">' + esc(gnote) + '</p>' : "") +
-    '<div class="fields">' + basic.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs); }).join("") + '</div>';
+    '<div class="fields">' + basic.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs, "p", S.newTool); }).join("") + '</div>';
   if (adv.length) {
     html += '<div class="advbar"><label class="check"><input type="checkbox" id="advtoggle"' + (S.adv ? " checked" : "") +
       '>Advanced parameters (' + adv.length + ')</label>' +
       (S.adv ? '<div class="fields" style="margin-top:10px">' +
-        adv.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs); }).join("") + '</div>' : "") + '</div>';
+        adv.map(function (k) { return fieldHTML(k, ps[k], S.values[k], probs, "p", S.newTool); }).join("") + '</div>' : "") + '</div>';
   }
   html += '</div><div class="card sec"><h3>The job</h3><div class="fields">' + runFieldsHTML() + '</div>' +
     '<div class="actions"><button class="btn" id="nprevbtn">Show the script</button>' +
@@ -1366,7 +1425,7 @@ function loadHealth() {
 }
 function setView(v) {
   S.view = v;
-  ["runs", "new", "pipeline", "tools"].forEach(function (k) {
+  ["runs", "new", "pipeline", "configs", "tools"].forEach(function (k) {
     $("view-" + k).hidden = v !== k;
     $("tab-" + k).setAttribute("aria-selected", v === k);
   });
@@ -1375,6 +1434,7 @@ function setView(v) {
     loadHealth().then(renderTools).catch(showError);
   }
   if (v === "pipeline") loadPipeline();
+  if (v === "configs") loadConfigs();
   if (v === "new") {
     // The two are asked for separately: arriving here from "Re-run" already has the schema, and a
     // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
@@ -1563,11 +1623,11 @@ function stageHTML(i) {
       esc(st.wired.note) + '.</p>' : "") +
     briefedHTML(i, n.brief) +
     '<div class="fields">' + n.basic.map(function (k) {
-      return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i); }).join("") + '</div>' +
+      return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i, st.tool); }).join("") + '</div>' +
     (n.adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" data-sadv="' + i + '"' +
       (S.d.adv[i] ? " checked" : "") + '>Advanced (' + n.adv.length + ')</label>' +
       (S.d.adv[i] ? '<div class="fields" style="margin-top:10px">' + n.adv.map(function (k) {
-        return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i); }).join("") + '</div>' : "") + '</div>' : "") +
+        return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i, st.tool); }).join("") + '</div>' : "") + '</div>' : "") +
     '</div>';
 }
 function addStageHTML() {
@@ -1961,11 +2021,423 @@ function doChainSubmit() {
     .then(function () { S.d.sending = false; renderChainPlan(); });
 }
 
+/* ---------- the configuration section ----------
+
+   One section, belonging to no tool, because a form owned by a tool's file parameter throws
+   everything away the moment the generator changes. Two stores stand behind it:
+
+     the facts     `S.d.brief`, shared with the Pipeline tab, the SAME object. One value, N
+                   spellings, translated per tool by the program.
+     the settings  `S.c.settings`, keyed by each field's OWN name and by nothing else. Switching
+                   tool re-points which file a setting is written into and changes nothing about
+                   the value.
+
+   A fact is never read out of the settings store, so the per-tool spelling cannot be copied raw:
+   the same hotspot is `A384` for rfd3 and `384` for BindCraft, and the wrong one of those runs
+   perfectly and designs against the whole surface. `plain/configs.py` holds that rule and a test
+   derives it from the table.
+
+   What is NOT here: an input that redraws. Every handler records into state and stops, as on the
+   other tabs, because a redraw on keystroke moves the caret. The answered-from-the-brief block is
+   the one exception, and it contains no input to lose focus from. */
+function cfgTool(key) { return String(key || "").split(".")[0]; }
+function cfgParam(key) { return String(key || "").split(".").slice(1).join("."); }
+function loadConfigs() {
+  if (!S.schema) call("/api/schema").then(function (x) { S.schema = x; renderConfigs(); }).catch(showError);
+  if (!S.d.fields) call("/api/brief").then(function (j) {
+    S.d.fields = j.fields; S.d.tools = j.tools; S.d.unsupported = j.unsupported; S.d.staging = j.staging;
+    renderConfigs();
+  }).catch(showError);
+  if (!S.c.cat) call("/api/config/catalogue").then(function (j) { S.c.cat = j; renderConfigs(); }).catch(showError);
+  renderConfigs();
+}
+function toolsInPlay() {
+  /* Which tools the person is actually working with right now, so a setting that has stopped
+     applying can SAY so instead of sitting there looking in force. */
+  var out = {};
+  (S.d.stages || []).forEach(function (st) { out[st.tool] = true; });
+  if (S.newTool) out[S.newTool] = true;
+  return out;
+}
+function cBriefHTML() {
+  if (!S.d.fields) return '<h3>The binder</h3><div class="loading">Loading the brief</div>';
+  var f = S.d.fields, probs = {}, basic = [], adv = [];
+  Object.keys(f).forEach(function (k) { (f[k].tier === "advanced" ? adv : basic).push(k); });
+  return '<h3>The binder</h3>' +
+    '<p class="note">The facts. Every generator needs them and every one spells them differently, ' +
+    'so they are written once here and translated. This is the same brief the Pipeline tab shows: ' +
+    'changing it in either place changes it in both.</p>' +
+    '<div class="fields">' + basic.map(function (k) {
+      return fieldHTML(k, f[k], S.d.brief[k], probs, "b"); }).join("") + '</div>' +
+    (adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" id="cadvtoggle"' +
+      (S.c.advBrief ? " checked" : "") + '>Advanced (' + adv.length + ')</label>' +
+      (S.c.advBrief ? '<div class="fields" style="margin-top:10px">' + adv.map(function (k) {
+        return fieldHTML(k, f[k], S.d.brief[k], probs, "b"); }).join("") + '</div>' : "") + '</div>' : "");
+}
+function cSettingsHTML() {
+  if (!S.c.cat) return '<h3>The settings</h3><div class="loading">Loading</div>';
+  var shared = S.c.cat.settings || {}, names = Object.keys(shared).sort(), play = toolsInPlay();
+  if (!names.length) {
+    return '<h3>The settings</h3><p class="note">Nothing here yet. Every field of every config ' +
+      'file this kit declares is written by the brief, so there is no knob that is not already a ' +
+      'fact. The knobs appear as soon as a file with its own settings is open below.</p>';
+  }
+  var on = [], off = [];
+  names.forEach(function (n) {
+    var used = (shared[n].where || []).some(function (w) { return play[w.tool]; });
+    (used || !Object.keys(play).length ? on : off).push(n);
+  });
+  function one(n) {
+    var e = shared[n], where = (e.where || []).map(function (w) { return w.tool + " " + w.param; });
+    var sp = Object.assign({}, e.field,
+      {help: e.field.help + " Written into " + where.join(", ") + "."});
+    return fieldHTML(n, sp, S.c.settings[n], {}, "set");
+  }
+  return '<h3>The settings</h3>' +
+    '<p class="note">Keyed by their own name, not by tool. Set one here and it is still set after ' +
+    'you change generator. A name means one thing everywhere, which is what makes that safe, and a ' +
+    'test fails if two tools ever give one name two meanings.</p>' +
+    '<div class="fields">' + on.map(one).join("") + '</div>' +
+    (off.length ? '<div class="advbar" style="margin-top:10px">' +
+      '<p class="note" style="margin:0 0 10px">Kept, and not used by anything you have picked. ' +
+      'These are not in force: they will be written the moment a file that reads them is built.</p>' +
+      '<div class="fields">' + off.map(one).join("") + '</div></div>' : "");
+}
+function cFilesHTML() {
+  if (!S.c.cat) return '<h3>Files</h3><div class="loading">Loading</div>';
+  var files = S.c.cat.files || {}, byTool = {};
+  Object.keys(files).sort().forEach(function (k) {
+    (byTool[files[k].tool] = byTool[files[k].tool] || []).push(k);
+  });
+  var modes = {declared: "a form", derived: "from a file you load", none: "no form"};
+  return '<h3>Files</h3>' +
+    '<p class="note">Every parameter in this kit that names a file of settings. ' +
+    '<b>a form</b> means the fields are declared here, from a file this lab has run. ' +
+    '<b>from a file you load</b> means there is no declared format, so the file you load becomes ' +
+    'the form, key by key, with nothing assumed. <b>no form</b> says why not.</p>' +
+    Object.keys(byTool).sort().map(function (tool) {
+      return '<div class="fields" style="margin-bottom:6px"><div class="field wide">' +
+        '<label>' + esc(tool) + '</label><div class="pick">' + byTool[tool].map(function (k) {
+          var f = files[k], built = S.c.built[k];
+          return '<button type="button" class="pcard" data-cfgopen="' + esc(k) + '"' +
+            (S.c.sel === k ? ' aria-pressed="true"' : "") + (f.mode === "none" ? " disabled" : "") +
+            ' title="' + esc(f.note) + '">' +
+            '<span class="nm">' + esc(f.param) + '<span class="flag">' + esc(modes[f.mode]) + '</span></span>' +
+            '<span class="sum">' + esc(built ? "built: " + built.name : f.note) + '</span></button>';
+        }).join("") + '</div></div></div>';
+    }).join("");
+}
+function cFactsHTML() {
+  /* The fields the brief already answered, shown as ANSWERED and naming where the answer came
+     from, instead of asking the same question in a second spelling. `Set it here` makes one of
+     them editable, deliberately, and that is tracked as its own fact: copying the brief's answer
+     in makes the two values equal, which is exactly the state that would hide the box again. */
+  var fm = S.c.form;
+  if (!fm) return "";
+  var filled = (fm.brief_filled || []).filter(function (k) { return !unbriefed(k); });
+  if (!filled.length) return "";
+  return '<p class="note" style="margin:0 0 10px">From <b>The binder</b> above, in ' +
+    esc(cfgTool(S.c.sel)) + "'s own spelling. Change a fact up there, not here.</p>" +
+    '<ul class="notelist">' + filled.map(function (k) {
+      var f = (fm.fields || {})[k] || {}, v = fm.values[k];
+      return '<li>Its <b>' + esc(k) + '</b> is <code>' + esc(v === "" ? "(empty)" : v) + '</code>' +
+        (f.brief ? ', from ' + esc(f.brief) : "") +
+        ' <button type="button" class="btn" data-unbrief="' + esc(k) + '">Set it here</button></li>';
+    }).join("") + '</ul>';
+}
+function cFormHTML() {
+  var fm = S.c.form;
+  if (!S.c.sel) {
+    return '<div class="card sec"><h3>Nothing open</h3><p class="note">Pick a file above. ' +
+      'Nothing is written until you ask for it, and the text is shown before it is used.</p></div>';
+  }
+  if (!fm) return '<div class="card sec"><div class="loading">Opening ' + esc(S.c.sel) + '</div></div>';
+  var filled = {};
+  (fm.brief_filled || []).forEach(function (k) { if (!unbriefed(k)) filled[k] = true; });
+  var probs = {};
+  (S.c.problems || []).forEach(function (p2) { if (p2.param) probs[p2.param] = p2.message; });
+  var keys = Object.keys(fm.fields || {}).filter(function (k) { return !filled[k]; });
+  var basic = [], adv = [], rows = {};
+  keys.forEach(function (k) {
+    var group = (fm.repeats || []).filter(function (g) { return k.indexOf(g + ".") === 0; })[0];
+    if (group) {
+      var row = k.slice(group.length + 1).split(".")[0];
+      (rows[group + "|" + row] = rows[group + "|" + row] || []).push(k);
+      return;
+    }
+    ((fm.fields[k].tier === "advanced") ? adv : basic).push(k);
+  });
+  function field(k) {
+    return fieldHTML(k, fm.fields[k], fm.values[k], probs, "cfg");
+  }
+  var repeatHTML = Object.keys(rows).sort().map(function (rk) {
+    var group = rk.split("|")[0], row = rk.split("|")[1];
+    return '<div class="card sec" style="margin:10px 0"><h3>' + esc(group + " " + (+row + 1)) +
+      (row === "0" ? '<span class="flag">from the brief</span>' : "") + '</h3>' +
+      '<div class="fields">' + rows[rk].map(field).join("") + '</div>' +
+      (row === "0" ? "" : '<div class="actions"><button type="button" class="btn" data-cfgdroprow="' +
+        esc(rk) + '">Remove this one</button></div>') + '</div>';
+  }).join("");
+  var saved = (S.c.cat && S.c.cat.saved) || [];
+  return '<div class="card sec"><h3>' + esc(fm.title) +
+    '<span class="flag">' + esc(fm.mode) + '</span><span class="flag">' + esc(fm.fmt) + '</span></h3>' +
+    (fm.note ? '<p class="note">' + esc(fm.note) + '</p>' : "") +
+    '<div id="cfacts">' + cFactsHTML() + '</div>' +
+    '<div class="fields">' + basic.map(field).join("") + '</div>' +
+    repeatHTML +
+    ((fm.repeats || []).length ? '<div class="actions">' + fm.repeats.map(function (g) {
+      return '<button type="button" class="btn" data-cfgaddrow="' + esc(g) + '">Add another ' +
+        esc(g.replace(/s$/, "")) + '</button>'; }).join("") + '</div>' : "") +
+    (adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" id="cadvfile"' +
+      (S.c.advFile ? " checked" : "") + '>Advanced (' + adv.length + ')</label>' +
+      (S.c.advFile ? '<div class="fields" style="margin-top:10px">' + adv.map(field).join("") +
+        '</div>' : "") + '</div>' : "") +
+    '<div class="actions">' +
+      '<label class="dim" for="cname">Name</label>' +
+      '<input type="text" id="cname" class="mono" value="' + esc(S.c.name) +
+      '" placeholder="' + esc(cfgTool(S.c.sel) + "_" + cfgParam(S.c.sel)) + '">' +
+      '<button class="btn" id="cbuild"' + (S.c.busy ? " disabled" : "") + '>Write the file</button>' +
+      '<button class="btn" id="csave"' + (S.c.busy ? " disabled" : "") + '>Write and keep it by name</button>' +
+    '</div>' +
+    '<div class="actions">' +
+      '<label class="dim" for="cload">Start from a file</label>' +
+      '<input type="text" id="cload" class="mono" style="min-width:min(420px,60vw)" value="' +
+      esc(S.c.loadPath) + '" placeholder="/hpc/group/.../advanced_ctrl.json, or a path on this computer">' +
+      '<button class="btn" id="cloadbtn"' + (S.c.busy ? " disabled" : "") + '>Load it</button>' +
+    '</div>' +
+    (saved.length ? '<div class="actions"><span class="dim">Kept by name</span>' +
+      saved.filter(function (e) { return e.tool + "." + e.param === S.c.sel; }).map(function (e) {
+        return '<button type="button" class="btn" data-cfgsaved="' + esc(e.name) + '">' +
+          esc(e.label) + '</button>'; }).join("") + '</div>' : "") +
+    (S.c.msg ? '<p class="note" style="margin:10px 0 0">' + S.c.msg + '</p>' : "") +
+    ((S.c.problems || []).length ? '<ul class="notelist" style="margin-top:10px">' +
+      S.c.problems.map(function (p2) {
+        return '<li style="color:var(--bad)">' + (p2.param ? '<b>' + esc(p2.param) + '</b> ' : "") +
+          esc(p2.message) + '</li>'; }).join("") + '</ul>' : "") +
+    (S.c.text ? '<h3 style="margin-top:14px">What was written</h3>' +
+      '<pre class="out" id="cfgtext" style="max-height:40vh">' + esc(S.c.text) + '</pre>' +
+      '<div class="actions"><button class="btn" data-copy="cfgtext">Copy</button></div>' : "") +
+    '</div>';
+}
+function renderConfigs() {
+  $("cbrief").innerHTML = cBriefHTML();
+  $("csettings").innerHTML = cSettingsHTML();
+  $("cfiles").innerHTML = cFilesHTML();
+  $("cform").innerHTML = cFormHTML();
+}
+function openConfig(key) {
+  S.c.sel = key; S.c.form = null; S.c.text = ""; S.c.problems = []; S.c.msg = "";
+  S.c.name = "";
+  renderConfigs();
+  refreshConfigForm(S.c.vals[key] || {});
+}
+function rememberConfigValue(name, val) {
+  (S.c.vals[S.c.sel] = S.c.vals[S.c.sel] || {})[name] = val;
+}
+function unbriefed(field) { return !!S.c.unbrief[S.c.sel + "|" + field]; }
+function configFormBody(values) {
+  /* `values` is ONLY what the person set on this file, never the server's own answer sent back.
+     An override is applied last, after the shared settings and after the brief, so echoing the
+     whole layered answer would turn every default into a sticky override and make the layering a
+     no-op from the second request onwards. Found by setting a shared setting, closing the file and
+     re-opening it: the setting was there in the store and the stale default won. */
+  return {tool: cfgTool(S.c.sel), param: cfgParam(S.c.sel), brief: S.d.brief,
+          settings: S.c.settings, values: values || (S.c.vals[S.c.sel] || {}),
+          fields: S.c.form && S.c.form.mode === "derived" ? S.c.form.fields : null};
+}
+function refreshConfigForm(values) {
+  /* Asks the server what the form looks like now. The server is the one that layers the defaults,
+     the shared settings and the brief's facts, in that order, so the page cannot get the
+     precedence subtly different from what `build` will do with the same inputs. */
+  if (!S.c.sel) return Promise.resolve();
+  var body = configFormBody(values);
+  if (S.c.form && S.c.form.mode === "derived") {
+    /* A derived form's fields came from a file the server no longer has, so it cannot re-layer
+       anything: here `S.c.form.values` IS the store, and this only folds in what was typed. */
+    S.c.form.values = Object.assign({}, S.c.form.values, S.c.vals[S.c.sel] || {}, values || {});
+    renderConfigFacts();
+    return Promise.resolve();
+  }
+  return call("/api/config/form", {method: "POST", body: body}).then(function (j) {
+    S.c.form = j;
+    renderConfigs();
+  }).catch(showError);
+}
+function renderConfigFacts() {
+  var box = $("cfacts");
+  if (box) box.innerHTML = cFactsHTML();
+}
+function refreshConfigFacts() {
+  /* A fact changed in the brief. Only the answered block is redrawn, and it holds no input, so
+     nothing can lose focus. The server is asked because translating a fact into one tool's
+     spelling is its job and not the page's. */
+  if (!S.c.sel || !S.c.form || S.c.form.mode === "derived") return;
+  call("/api/config/form", {method: "POST", body: configFormBody()}).then(function (j) {
+    S.c.form = j;
+    renderConfigFacts();
+  }).catch(function () { /* a bad brief is already shown as a problem on the Pipeline tab */ });
+}
+function buildConfig(save) {
+  if (!S.c.sel || S.c.busy) return;
+  S.c.busy = true; S.c.msg = "writing…"; S.c.problems = []; renderConfigs();
+  var tool = cfgTool(S.c.sel), param = cfgParam(S.c.sel);
+  /* The form is asked for again first, so what is written is the brief as it stands NOW rather
+     than as it stood when the card was last drawn. Both calls are local and reach nothing. */
+  var fresh = S.c.form && S.c.form.mode === "derived"
+    ? Promise.resolve(S.c.form)
+    : call("/api/config/form", {method: "POST", body: configFormBody()});
+  /* Deliberately NOT S.c.form.values: see configFormBody. The file that gets written is the brief
+     and the settings as they stand now, with only the overrides typed on this file on top. */
+  fresh.then(function (j) {
+    S.c.form = j;
+    return call("/api/config/build", {method: "POST", body: {
+      tool: tool, param: param, values: j.values,
+      fields: j.mode === "derived" ? j.fields : null,
+      name: S.c.name || null, save: save ? "true" : "false"}});
+  }).then(function (b) {
+    S.c.problems = b.problems || [];
+    S.c.text = b.text || "";
+    if (b.ok) {
+      S.c.built[S.c.sel] = {path: b.path, name: b.name};
+      S.c.msg = 'Written to <code>' + esc(b.path) + '</code>. It is staged on this computer, like a ' +
+        'file you picked, and it travels with the run when you submit. ' +
+        (save ? 'Kept as <b>' + esc(S.c.name || b.name) + '</b>.' : "");
+      if (b.saved_list && S.c.cat) S.c.cat.saved = b.saved_list;
+    } else {
+      S.c.msg = "Nothing was written: " + (b.problems || []).length + " problem" +
+        ((b.problems || []).length === 1 ? "" : "s") + " below.";
+    }
+  }).catch(function (err) {
+    S.c.msg = esc(err && err.message ? err.message : "could not write it");
+  }).then(function () {
+    S.c.busy = false;
+    renderConfigs();
+    /* A buildable field anywhere else can now offer the path instead of asking for one. */
+    if (S.view === "new") renderForm();
+  });
+}
+function loadConfigInto() {
+  if (!S.c.sel || S.c.busy) return;
+  var path = S.c.loadPath.trim();
+  if (!path) return;
+  S.c.busy = true; S.c.msg = "reading " + esc(path) + "…"; renderConfigs();
+  call("/api/config/load", {method: "POST", body: {
+    tool: cfgTool(S.c.sel), param: cfgParam(S.c.sel), path: path}}).then(function (j) {
+    S.c.form = {tool: j.tool, param: j.param, mode: j.mode, fields: j.fields, values: j.values,
+                title: j.title, note: j.note, fmt: j.fmt, repeats: [], brief_filled: []};
+    S.c.unbrief = {}; S.c.text = ""; S.c.problems = [];
+    S.c.msg = j.mode === "declared"
+      ? "Read as a form this kit declares, so every key in it round trips."
+      : "Read key by key, because this kit has no declared format for it. Nothing was assumed and " +
+        "nothing was dropped.";
+  }).catch(function (err) {
+    S.c.msg = esc(err && err.message ? err.message : "could not read it") +
+      (err && err.hint ? " (" + esc(err.hint) + ")" : "");
+  }).then(function () { S.c.busy = false; renderConfigs(); });
+}
+function useSavedConfig(name) {
+  call("/api/config/saved?name=" + encodeURIComponent(name)).then(function (j) {
+    S.c.name = j.name || "";
+    if (j.fields) {
+      S.c.form = Object.assign({}, S.c.form || {}, {mode: "derived", fields: j.fields,
+                                                    values: j.values, brief_filled: []});
+      renderConfigs();
+      return;
+    }
+    S.c.vals[S.c.sel] = Object.assign({}, j.values);
+    return refreshConfigForm(j.values);
+  }).catch(showError);
+}
+function onConfigChange(e) {
+  var el = e.target, ds = el.dataset || {};
+  var val = el.type === "checkbox" ? (el.checked ? "true" : "false") : el.value;
+  if (ds.b) {
+    /* The same object the Pipeline tab writes into, so the two tabs cannot hold two briefs. And
+       the same second half: a brief field written here must keep the structure drawing in step,
+       or a viewer loaded on the Pipeline tab goes on showing the residues that were picked before.
+       A stale drawing of a residue list is a drawing of the WRONG residues, which is worse than no
+       picture at all. */
+    S.d.brief[ds.b] = val;
+    briefToViewer(ds.b, el.value);
+    voidChain();
+    if (S.c.factTimer) clearTimeout(S.c.factTimer);
+    S.c.factTimer = setTimeout(refreshConfigFacts, 350);
+  } else if (ds.set) {
+    S.c.settings[ds.set] = val;
+    if (S.c.form) S.c.form.values[ds.set] = val;
+  } else if (ds.cfg) {
+    if (S.c.form) S.c.form.values[ds.cfg] = val;
+    rememberConfigValue(ds.cfg, val);
+  } else if (el.id === "cname") {
+    S.c.name = val;
+  } else if (el.id === "cload") {
+    S.c.loadPath = val;
+  } else if (el.id === "cadvtoggle") {
+    S.c.advBrief = el.checked; renderConfigs();
+  } else if (el.id === "cadvfile") {
+    S.c.advFile = el.checked; renderConfigs();
+  }
+}
+
 /* ---------- events ---------- */
 $("tab-runs").onclick = function () { setView("runs"); };
 $("tab-new").onclick = function () { setView("new"); };
 $("tab-pipeline").onclick = function () { setView("pipeline"); };
+$("tab-configs").onclick = function () { setView("configs"); };
 $("tab-tools").onclick = function () { setView("tools"); };
+
+$("view-configs").addEventListener("input", onConfigChange);
+$("view-configs").addEventListener("change", onConfigChange);
+$("view-configs").addEventListener("click", function (e) {
+  if (copyClick(e)) return;
+  /* The file picker and the accession Fetch work in here too, because a config file names a
+     structure (bindcraft's starting_pdb, bc2's targets[].target_path) and those are the fields the
+     picker and the fetch exist for. One implementation, scoped to this view. */
+  if (fetchClick(e, $("view-configs"))) return;
+  var t = e.target;
+  if (pickClick(e, $("view-configs"))) return;
+  var open = t.closest && t.closest("[data-cfgopen]");
+  if (open && !open.disabled) { openConfig(open.dataset.cfgopen); return; }
+  var un = t.closest && t.closest("[data-unbrief]");
+  if (un) { S.c.unbrief[S.c.sel + "|" + un.dataset.unbrief] = true; renderConfigs(); return; }
+  var add = t.closest && t.closest("[data-cfgaddrow]");
+  if (add) {
+    /* A row exists as soon as one of its keys does, so adding one is adding a key. The server
+       decides how many rows to draw from exactly that, which is also why removing a row can leave
+       a gap in the numbering without anything caring. */
+    var g = add.dataset.cfgaddrow, n = 0, vals = (S.c.form && S.c.form.values) || {};
+    Object.keys(vals).forEach(function (k) {
+      if (k.indexOf(g + ".") !== 0) return;
+      var i = parseInt(k.slice(g.length + 1).split(".")[0], 10);
+      if (!isNaN(i) && i + 1 > n) n = i + 1;
+    });
+    /* A row exists as soon as one of its keys does, which is why an empty name is enough. */
+    rememberConfigValue(g + "." + n + ".name", "");
+    refreshConfigForm();
+    return;
+  }
+  var drop = t.closest && t.closest("[data-cfgdroprow]");
+  if (drop) {
+    var parts = drop.dataset.cfgdroprow.split("|"), pre = parts[0] + "." + parts[1] + ".";
+    [S.c.form.values, S.c.form.fields || {}, S.c.vals[S.c.sel] || {}].forEach(function (bag) {
+      Object.keys(bag).forEach(function (k) { if (k.indexOf(pre) === 0) delete bag[k]; });
+    });
+    refreshConfigForm();
+    return;
+  }
+  var sv = t.closest && t.closest("[data-cfgsaved]");
+  if (sv) { useSavedConfig(sv.dataset.cfgsaved); return; }
+  if (t.id === "cbuild") { buildConfig(false); return; }
+  if (t.id === "csave") { buildConfig(true); return; }
+  if (t.id === "cloadbtn") { loadConfigInto(); return; }
+});
+$("view-configs").addEventListener("keydown", function (e) {
+  accKey(e, $("view-configs"));
+  if (e.key === "Enter" && e.target.id === "cload") { e.preventDefault(); loadConfigInto(); }
+});
+$("view-configs").addEventListener("change", function (e) {
+  doPickFile($("view-configs"), e.target);
+});
 $("npick").onclick = pickTool;
 function onFormChange(e) {
   var el = e.target;
@@ -2055,28 +2527,45 @@ function accKey(e, panel) {
   doFetchTarget(panel, e.target.dataset.acc);
 }
 
-/* The file picker. Two listeners on the same element as onFormChange, which ignores these nodes
-   because they carry no data-p/-r/-s. */
-$("nform").addEventListener("click", function (e) {
-  if (fetchClick(e, $("nform"))) return;
+/* The file picker, once, for every panel that has one. It was written out three times, which is
+   two times too many for code whose job is to put a staged path into a field: the field id travels
+   in data-pickfor, so the only thing that differs between panels is which one to look in. */
+function pickClick(e, panel) {
   var b = e.target.closest && e.target.closest("[data-pick]");
-  if (!b) return;
-  var inp = $("nform").querySelector('[data-pickfor="' + b.dataset.pick + '"]');   /* a field id */
+  if (!b) return false;
+  var inp = panel.querySelector('[data-pickfor="' + b.dataset.pick + '"]');   /* a field id */
   if (inp) inp.click();
-});
-$("nform").addEventListener("keydown", function (e) { accKey(e, $("nform")); });
-$("nform").addEventListener("change", function (e) {
-  var inp = e.target;
+  return true;
+}
+/* A config file's two extra buttons. "Build it…" opens the Configs tab on that exact file;
+   "Use the one you built" puts the path that was written there into this field, so the answer
+   never has to be carried between two tabs by hand. */
+function buildClick(e) {
+  var b = e.target.closest && e.target.closest("[data-build]");
+  if (b) { setView("configs"); openConfig(b.dataset.build); return true; }
+  var u = e.target.closest && e.target.closest("[data-usebuilt]");
+  if (u) {
+    var built = S.c.built[u.dataset.builtkey], field = $(u.dataset.usebuilt);
+    if (built && field) {
+      field.value = built.path;
+      /* Dispatched, not assigned: the same reason as the picker. */
+      field.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    return true;
+  }
+  return false;
+}
+function doPickFile(panel, inp) {
   if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
   var f = inp.files[0], name = inp.dataset.pickfor;
-  var msg = $("nform").querySelector('[data-pickmsg="' + name + '"]');
+  var msg = panel.querySelector('[data-pickmsg="' + name + '"]');
   inp.value = "";                     /* so picking the same file twice fires change again */
   if (msg) msg.textContent = "sending " + f.name + "…";
   call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {
     var field = $(name);              /* data-pickfor carries the field id itself */
     if (!field) return;
     field.value = j.path;
-    /* Dispatch rather than assigning S.values here: the input handler is what voids the plan,
+    /* Dispatch rather than assigning into S here: the input handler is what voids the plan,
        records the value and re-reads the structure viewer. One code path, not two. */
     field.dispatchEvent(new Event("input", {bubbles: true}));
     if (msg) msg.textContent = j.name + ", " + bytesText(j.bytes) + ", staged in uploads/";
@@ -2084,7 +2573,17 @@ $("nform").addEventListener("change", function (e) {
     if (msg) msg.textContent = "";
     showError(err);
   });
+}
+
+/* The file picker. Two listeners on the same element as onFormChange, which ignores these nodes
+   because they carry no data-p/-r/-s. */
+$("nform").addEventListener("click", function (e) {
+  if (fetchClick(e, $("nform"))) return;
+  if (buildClick(e)) return;
+  pickClick(e, $("nform"));
 });
+$("nform").addEventListener("keydown", function (e) { accKey(e, $("nform")); });
+$("nform").addEventListener("change", function (e) { doPickFile($("nform"), e.target); });
 $("nform").onclick = function (e) {
   if (e.target.id === "nprevbtn") doPreview();
   if (e.target.id === "nplanbtn") doPlan();
@@ -2257,29 +2756,11 @@ $("view-pipeline").addEventListener("click", function (e) {
    id travels in data-pickfor, so one handler per panel is all it takes. */
 $("view-pipeline").addEventListener("click", function (e) {
   if (fetchClick(e, $("view-pipeline"))) return;
-  var b = e.target.closest && e.target.closest("[data-pick]");
-  if (!b) return;
-  var inp = $("view-pipeline").querySelector('[data-pickfor="' + b.dataset.pick + '"]');
-  if (inp) inp.click();
+  if (buildClick(e)) return;
+  pickClick(e, $("view-pipeline"));
 });
 $("view-pipeline").addEventListener("keydown", function (e) { accKey(e, $("view-pipeline")); });
-$("view-pipeline").addEventListener("change", function (e) {
-  var inp = e.target;
-  if (!inp.dataset || !inp.dataset.pickfor || !inp.files || !inp.files[0]) return;
-  var f = inp.files[0], id = inp.dataset.pickfor;
-  var msg = $("view-pipeline").querySelector('[data-pickmsg="' + id + '"]');
-  inp.value = "";
-  if (msg) msg.textContent = "sending " + f.name + "…";
-  call("/api/files", {method: "POST", raw: f, filename: f.name}).then(function (j) {
-    var field = $(id);
-    if (!field) return;
-    field.value = j.path;
-    field.dispatchEvent(new Event("input", {bubbles: true}));
-    if (msg) msg.textContent = j.name + ", " + bytesText(j.bytes) + ", staged in uploads/";
-  }).catch(function (err) {
-    if (msg) msg.textContent = err.message || "could not stage that file";
-  });
-});
+$("view-pipeline").addEventListener("change", function (e) { doPickFile($("view-pipeline"), e.target); });
 
 $("refresh").onclick = function () { loadRuns(true); };
 $("q").oninput = function (e) { S.q = e.target.value; renderRuns(); };

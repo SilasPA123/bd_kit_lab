@@ -33,18 +33,25 @@ class StructureError(Exception):
         return {"code": self.code, "message": self.message, "hint": self.hint}
 
 
-def _check_suffix(path):
-    if os.path.splitext(path)[1].lower() not in SUFFIXES:
-        raise StructureError("bad_suffix", "not a structure file: %r" % os.path.basename(path),
-                             "expected one of " + ", ".join(SUFFIXES))
+def _check_suffix(path, suffixes=None):
+    allowed = suffixes or SUFFIXES
+    if os.path.splitext(path)[1].lower() not in allowed:
+        raise StructureError("bad_suffix", "not a file this reads: %r" % os.path.basename(path),
+                             "expected one of " + ", ".join(allowed))
 
 
-def fetch(path, prof=None, transport=None):
-    """Return (text, source). A local file wins; otherwise the path is read on the cluster."""
+def fetch(path, prof=None, transport=None, suffixes=None):
+    """Return (text, source). A local file wins; otherwise the path is read on the cluster.
+
+    `suffixes` overrides what this will open, and defaults to structures. It exists so a config
+    file can be loaded through THIS reader rather than a second one: one size limit, one set of
+    refusals, one read-only cluster path. The caller says what it is reading, which is also what
+    stops the viewer being handed a .json to draw.
+    """
     path = (path or "").strip()
     if not path:
         raise StructureError("no_path", "no path given")
-    _check_suffix(path)
+    _check_suffix(path, suffixes)
     if os.path.isfile(path):
         size = os.path.getsize(path)
         if size > MAX_BYTES:

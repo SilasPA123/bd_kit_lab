@@ -15,12 +15,12 @@ export SCRATCH=/cwork/spa29/scratch/plain/20000101_000000_rfd3
 mkdir -p "$SCRATCH" /R/plain_runs/20000101_000000_rfd3/out
 echo "== plain step: rfd3  $(date)"
 
-/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv/bin/python - <<'SPEC_EOF'
+/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv/bin/python - <<'SPEC_EOF' || exit 1
 import json
 s = json.load(open('/R/plain_runs/in/spec.json'))
 for k in s: s[k]['input'] = '/R/plain_runs/in/t.pdb'
-json.dump(s, open('/R/plain_runs/in/spec.json', 'w'), indent=2)
-print('spec input ->', '/R/plain_runs/in/t.pdb')
+json.dump(s, open('/R/plain_runs/20000101_000000_rfd3/out/spec_used.json', 'w'), indent=2)
+print('spec ->', '/R/plain_runs/20000101_000000_rfd3/out/spec_used.json', 'with input ->', '/R/plain_runs/in/t.pdb')
 SPEC_EOF
 /hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv/bin/python - <<'PATCH_EOF'
 import re, pathlib
@@ -34,7 +34,7 @@ if c:
 else:
     print('WARNING: rfd3 pipelines.py not found; hotspots may be ignored')
 PATCH_EOF
-/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv/bin/rfd3 design out_dir=/R/plain_runs/20000101_000000_rfd3/out ckpt_path=/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_ckpt/rfd3_latest.ckpt inputs=/R/plain_runs/in/spec.json n_batches=10 diffusion_batch_size=1 inference_sampler.step_scale=2.0 inference_sampler.gamma_0=0.4
+/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_venv/bin/rfd3 design out_dir=/R/plain_runs/20000101_000000_rfd3/out ckpt_path=/hpc/group/dhvi/AzoiteiLab/spa29/rfd3_ckpt/rfd3_latest.ckpt inputs=/R/plain_runs/20000101_000000_rfd3/out/spec_used.json n_batches=10 diffusion_batch_size=1 inference_sampler.step_scale=2.0 inference_sampler.gamma_0=0.4
 
 rc=$?; [ "$FAIL" -ne 0 ] && rc=1
 echo "== finished rc=$rc  $(date)"
