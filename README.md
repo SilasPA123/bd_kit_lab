@@ -1,4 +1,4 @@
-# pipeline_plain lab kit
+# bd_kit_lab, the lab kit
 
 A protein-design toolbox for the Duke DCC cluster, with a local console: a web page on your own
 machine for your runs, their outputs, and what each tool needs in order to work for you.
@@ -11,7 +11,7 @@ Everything below is only about getting the folder onto a computer.
 
 ## Getting the code from GitHub
 
-The kit lives at **https://github.com/SilasPA123/pipeline_plain_labkit**. It is private on purpose: it
+The kit lives at **https://github.com/SilasPA123/bd_kit_lab**. It is private on purpose: it
 describes where the lab's installs live on the cluster.
 
 You do **not** need the `gh` command. `gh` is GitHub's optional extra CLI; if you see
@@ -24,8 +24,8 @@ denied", so the usual conclusion ("I typed the URL wrong") is wrong. Before anyt
 
 1. Ask Silas to add your GitHub username as a collaborator. Send him the username, not your email.
 2. Accept the invitation. It arrives by email, and it is also waiting at
-   https://github.com/SilasPA123/pipeline_plain_labkit/invitations while you are signed in.
-3. Open https://github.com/SilasPA123/pipeline_plain_labkit in a browser. If you can read this page
+   https://github.com/SilasPA123/bd_kit_lab/invitations while you are signed in.
+3. Open https://github.com/SilasPA123/bd_kit_lab in a browser. If you can read this page
    there, your account has access. If you cannot, nothing below will work yet.
 
 Signed in to more than one GitHub account in that browser? The one that matters is the one the
@@ -63,12 +63,12 @@ Pick **one** of these. Put the folder somewhere permanent, for example `C:\Users
 or `~/bd_kit`. Not in Downloads, and avoid paths with spaces.
 
 **a. GitHub Desktop (Windows and macOS, no terminal).** Install https://desktop.github.com, sign in
-when it asks, then File, Clone repository, GitHub.com tab, pick `pipeline_plain_labkit`, choose where
+when it asks, then File, Clone repository, GitHub.com tab, pick `bd_kit_lab`, choose where
 it goes, Clone. This is the easiest route and it handles the sign-in for you.
 
 **b. git clone over HTTPS (any system).**
 
-    git clone https://github.com/SilasPA123/pipeline_plain_labkit.git
+    git clone https://github.com/SilasPA123/bd_kit_lab.git
 
 The first time, git asks who you are. On Windows and macOS a browser window opens, you sign in to
 GitHub, and that is the end of it: the answer is stored and you are never asked again. On Linux there
@@ -104,7 +104,7 @@ Two routes that do not depend on a browser popup. Either is fine; ssh is the stu
 Paste what that printed into https://github.com/settings/keys, New SSH key. Then:
 
     ssh -T git@github.com                        # should greet you by username
-    git clone git@github.com:SilasPA123/pipeline_plain_labkit.git
+    git clone git@github.com:SilasPA123/bd_kit_lab.git
 
 **A token instead of a password.** GitHub stopped accepting account passwords for git on 13 August
 2021, so a token takes that place. At https://github.com/settings/tokens choose
@@ -140,7 +140,7 @@ directory, which is a real tradeoff and your call.
 Nothing in the kit needs it, but it is pleasant. `winget install --id GitHub.cli` on Windows,
 `brew install gh` on macOS, https://github.com/cli/cli#installation elsewhere. Then `gh auth login`
 once per computer, `gh auth status` to see who you are, and
-`gh repo clone SilasPA123/pipeline_plain_labkit`.
+`gh repo clone SilasPA123/bd_kit_lab`.
 
 ## Once you have the folder
 

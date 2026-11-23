@@ -1,6 +1,6 @@
 # START HERE
 
-This folder is the **pipeline_plain lab kit**: a protein-design toolbox for the Duke DCC cluster. You operate it
+This folder is **bd_kit_lab**, the lab kit: a protein-design toolbox for the Duke DCC cluster. You operate it
 through a local console (a web page on your own machine) that shows your runs, their outputs and what each tool needs,
 or from the command line with `launch.py`.
 
@@ -18,19 +18,25 @@ a second path below that uses it.
 
 ## 1. Get the folder
 
-The kit lives at **https://github.com/SilasPA123/pipeline_plain_labkit** (private). Clone it, do not download a zip:
+The kit lives at **https://github.com/SilasPA123/bd_kit_lab** (private). Clone it, do not download a zip:
 cloning is what lets you get later versions with `git pull`.
 
-    git clone https://github.com/SilasPA123/pipeline_plain_labkit.git
+    git clone https://github.com/SilasPA123/bd_kit_lab.git
 
 On Windows and macOS that opens a browser window once, you sign in to GitHub, and it is done. GitHub Desktop does the
-same thing with buttons: File, Clone repository, pick `pipeline_plain_labkit`, choose where it goes. Put it somewhere
-permanent (for example `C:\Users\<you>\bd_kit` or `~/bd_kit`), not in Downloads,
+same thing with buttons: File, Clone repository, pick `bd_kit_lab`, choose where it goes. Put it somewhere
+permanent, and **keep the folder named `bd_kit_lab`**: the setup turns the folder's name
+into the name of your own directory on the cluster. For example `C:\Users\<you>\bd_kit_lab` or `~/bd_kit_lab`, not in Downloads,
 and avoid paths with spaces.
 
 If the clone or the sign-in fails, or you are on Linux with no browser helper, **[README.md](README.md) has every
 route**: installing git, ssh keys, a token, GitHub Desktop, and the error messages one by one. You do not need the
 `gh` command for any of it.
+
+**If you cloned this before 2026-11-22**, when the repo was called `pipeline_plain_labkit`: close the
+console, rename the folder to `bd_kit_lab`, and run `python setup.py` again. The old URL still works
+because GitHub redirects it, so nothing failed loudly, but the folder's name is what names your
+directory on the cluster, and the setup wrote the old one there.
 
 ## 2. Double-click the launcher
 
