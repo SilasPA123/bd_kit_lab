@@ -839,6 +839,11 @@ function fieldHTML(name, sp, val, probs, ns, tool) {
      is settings can be built on the Configs tab instead of being supplied as a path, and the button
      that goes there has to carry which tool's file it is. */
   ns = ns || "p";
+  /* `id` and `name` are ESCAPED at every attribute, without exception. Until the derived
+     config builder arrived, every field name came from this repo's own source and was trusted;
+     a derived name is a key out of a JSON file, which may come from a shared cluster directory
+     nobody here owns, and it lands in `id=` and `for=`. The page carries the session token, so
+     an injected handler could submit a job. `plain/configs.py` refuses such a key as well. */
   var id = ns + "-" + name, bad = probs[name] ? " bad" : "", v = val == null ? "" : val;
   var flags = (sp.required ? '<span class="req" title="required">*</span>' : "") +
     (sp.one_of ? '<span class="flag" title="give exactly one of this group">one of</span>' : "") +
@@ -846,22 +851,22 @@ function fieldHTML(name, sp, val, probs, ns, tool) {
     (sp.from_profile ? '<span class="flag" title="empty means the value in your profile">profile</span>' : "");
   var ctl;
   if (sp.type === "bool") {
-    ctl = '<span class="check"><input type="checkbox" id="' + id + '" data-' + ns + '="' + esc(name) + '"' +
+    ctl = '<span class="check"><input type="checkbox" id="' + esc(id) + '" data-' + ns + '="' + esc(name) + '"' +
       (String(v || sp.default || "false") === "true" ? " checked" : "") + '><span class="hint">' +
       (sp.default ? "default " + esc(sp.default) : "") + '</span></span>';
   } else if (sp.type === "choice") {
-    ctl = '<select id="' + id + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '">' +
+    ctl = '<select id="' + esc(id) + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '">' +
       (sp.required ? "" : '<option value=""></option>') +
       sp.choices.map(function (c) {
         return '<option' + (String(v || sp.default || "") === c ? " selected" : "") + '>' + esc(c) + '</option>';
       }).join("") + '</select>';
   } else if (sp.type === "int" || sp.type === "float") {
-    ctl = '<input type="number" id="' + id + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '" value="' + esc(v) +
+    ctl = '<input type="number" id="' + esc(id) + '" data-' + ns + '="' + esc(name) + '" class="' + bad + '" value="' + esc(v) +
       '" placeholder="' + esc(sp.default == null ? "" : sp.default) + '"' +
       (sp.min != null ? ' min="' + esc(sp.min) + '"' : "") + (sp.max != null ? ' max="' + esc(sp.max) + '"' : "") +
       (sp.step != null ? ' step="' + esc(sp.step) + '"' : (sp.type === "float" ? ' step="any"' : "")) + '>';
   } else {
-    ctl = '<input type="text" id="' + id + '" data-' + ns + '="' + esc(name) + '" class="mono' + bad + '" value="' + esc(v) +
+    ctl = '<input type="text" id="' + esc(id) + '" data-' + ns + '="' + esc(name) + '" class="mono' + bad + '" value="' + esc(v) +
       '" placeholder="' + esc(sp.placeholder || (sp.default == null ? "" : sp.default)) + '">';
   }
   if (sp.upload) {
@@ -897,7 +902,7 @@ function fieldHTML(name, sp, val, probs, ns, tool) {
     if (sp.no_form) ctl += '<span class="hint">No form for this one: ' + esc(sp.no_form) + '</span>';
   }
   var wide = (sp.type === "raw" || sp.type === "file" || sp.type === "dir") ? " wide" : "";
-  return '<div class="field' + wide + '"><label for="' + id + '">' + esc(name) + flags + '</label>' + ctl +
+  return '<div class="field' + wide + '"><label for="' + esc(id) + '">' + esc(name) + flags + '</label>' + ctl +
     '<span class="hint">' + esc(sp.help) + '</span>' +
     (probs[name] ? '<span class="hint" style="color:var(--bad)">' + esc(probs[name]) + '</span>' : "") + '</div>';
 }

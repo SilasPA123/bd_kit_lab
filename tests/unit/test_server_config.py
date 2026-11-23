@@ -167,6 +167,28 @@ class ConfigRoutes(unittest.TestCase):
         self.assertEqual(got["mode"], "derived")
         self.assertIn("spec_0", got["fields"])
 
+    def test_a_key_that_would_break_out_of_an_attribute_is_refused_by_the_ROUTE(self):
+        """The guard is in `plain/configs.py`, but what matters is that it reaches the person as
+        a 400 naming the key and not as a 500. A derived field name becomes an element id and a
+        `for=` in the page, and the page holds the session token that authorises submitting a
+        job, so a config file out of a shared directory is the one place file content reaches
+        markup. The page escapes it too (test_server.py pins that half)."""
+        text = json.dumps({'x" onmouseover="alert(1)': 1, "soft_iterations": 75}) + "\n"
+        r = self._client().post("/api/config/load", headers=self.H,
+                                json={"tool": "bindcraft", "param": "advanced", "text": text})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["code"], "not_a_config")
+        self.assertIn("onmouseover", r.json()["message"], "the refusal does not name the key")
+
+    def test_the_same_file_with_sane_keys_still_opens(self):
+        """The guard has to be narrow enough that the lab's own files pass it."""
+        text = json.dumps({"omit_AAs": "C", "soft_iterations": 75, "weights rg": 0.1}) + "\n"
+        got = self._client().post("/api/config/load", headers=self.H,
+                                  json={"tool": "bindcraft", "param": "advanced",
+                                        "text": text}).json()
+        self.assertEqual(got["mode"], "derived")
+        self.assertEqual(got["values"]["weights rg"], "0.1")
+
     def test_a_config_kept_on_the_cluster_is_READ_and_nothing_more(self):
         t = _OneFile(json.dumps({"omit_AAs": "C", "soft_iterations": 75}) + "\n")
         got = self._client(transport=t).post(

@@ -759,6 +759,29 @@ class PageTests(unittest.TestCase):
         self.assertGreaterEqual(len(out), 8)
         return out
 
+    def test_a_field_name_never_reaches_an_attribute_unescaped(self):
+        """A field name used to come only from this repo's source, so `id="' + id + '"` was
+        harmless. The derived config builder makes one key of a JSON file into a field name, and
+        that file can come from a shared cluster directory nobody here owns, so the name now
+        reaches `id=` and `for=` as untrusted content. The page carries the session token, which
+        authorises submitting a job, so an injected handler is not a cosmetic problem.
+
+        Derived rather than counting the five call sites that existed when this was written: a
+        sixth added later is exactly the one nobody would remember to escape. `plain/configs.py`
+        refuses such a key as well; this pins the half that lives here."""
+        body = self.PAGE.split("function fieldHTML(")[1].split("\nfunction ")[0]
+        opener = '="' + "'" + " + "
+        raw = []
+        for part in body.split(opener)[1:]:
+            expr = re.match(r"[A-Za-z_$][\w.$]*", part)
+            expr = expr.group(0) if expr else part[:24]
+            if expr in ("id", "name"):
+                raw.append(expr)
+        self.assertEqual(raw, [], "fieldHTML writes %s into an attribute without esc()" % raw)
+        # And the escaping has to be real: esc must cover the quote that closes an attribute.
+        self.assertIn('replace(/[&<>"\']/g', self.PAGE,
+                      "esc() does not escape the characters that break out of an attribute")
+
     def test_the_page_shows_the_servers_sentences_and_writes_none_of_its_own(self):
         """Two screens explaining the same failure differently send the person to ask which is right.
         Every word comes from plain/advice.py; the page only marks up `code` spans."""
