@@ -26,6 +26,10 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--netid", required=True, help="your Duke NetID (lower case)")
     ap.add_argument("--workdir", required=True, help="absolute cluster path you can write to")
+    ap.add_argument("--repo-dir", metavar="NAME",
+                    help="this pipeline's own directory name on the cluster (default: the name of "
+                         "the folder the profile is written into, which is the convention since "
+                         "2026-11-22: one name in the folder, the repo and the cluster dir)")
     ap.add_argument("--key", default="~/.ssh/id_ed25519",
                     help="private key used for ssh (default %(default)s)")
     ap.add_argument("--out", default=str(ROOT / "cluster_profile.json"))
@@ -35,7 +39,7 @@ def main():
     if out.exists() and not a.force:
         sys.exit("%s already exists; re-run with --force to overwrite it" % out)
     try:
-        prof = write_profile(a.netid, a.workdir, a.key, out)
+        prof = write_profile(a.netid, a.workdir, a.key, out, repo=a.repo_dir)
     except ProfileError as e:
         sys.exit(str(e))
     print("wrote %s" % out)
