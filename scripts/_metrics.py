@@ -127,11 +127,17 @@ def cif_metrics(path, designed_chains=("B",)):
                 vals.append(v)
         if vals:
             mean = sum(vals) / len(vals)
-            # ONE SCALE, and it is AF3's. Both predictors write `_ma_qa_metric.type pLDDT` and then
-            # disagree about the units: AF3 writes 69.71, 91.96, 97.29 and this kit's ESMFold2
-            # driver writes 0.5655, 0.5709, 0.6327. Nothing in the file says which, so `--min-plddt
+            # ONE SCALE, and it is AF3's. Both predictors write `_ma_qa_metric.type pLDDT` and
+            # used to disagree about the units: AF3 writes 69.71, 91.96, 97.29 and the ESMFold2
+            # driver wrote 0.5655, 0.5709, 0.6327. Nothing in the file says which, so `--min-plddt
             # 70` meant "keep the good ones" after AF3 and "keep nothing" after ESMFold2, with no
             # error and a confident short list. Checked on real files from both, 2026-11-20.
+            #
+            # Fixed at the source on 2026-11-23: `fold_esmfold2.py` now multiplies by 100 on the
+            # way out, so a FILE WRITTEN FROM NOW ON never needs this. The conversion stays for
+            # the CIFs already on disk, which are the whole 2026-11-20 run and everything the
+            # campaign pipelines wrote before adopting the merged driver. Removing it would make
+            # those files silently fail every gate instead.
             #
             # pLDDT is a percentage by convention (AF3, the AFDB, and the thresholds this lab
             # already uses), so the fractional form is the one converted. The test is every value

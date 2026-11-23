@@ -654,11 +654,40 @@ def _field_for(value):
              default=json.dumps(value))
 
 
+#: Characters a derived field name may not contain. Every DECLARED field name is written in this
+#: repo's own source and is therefore trusted; a DERIVED one is a key out of a file, which may
+#: have come from a shared cluster directory nobody here owns. That name becomes an element id and
+#: a `for=` in the page, so it is the one route by which file content reaches markup. The page
+#: escapes it (a test there pins that), and this refuses it as well, because one guard that can be
+#: removed by a well meaning edit is not a guard. Narrow on purpose: a real config key is a
+#: setting's name, so this rejects the characters that only matter to HTML and to a shell, and
+#: leaves letters, digits, spaces, dots, dashes and underscores alone.
+_BAD_IN_KEY = set('<>"\'&`\\')
+
+
+def _check_key(name):
+    """Refuse a derived key that cannot be a form field name, naming it."""
+    if not name or len(name) > 128:
+        raise ValueError("this file has a key that is empty or longer than 128 characters, "
+                         "which is a key no form can label")
+    bad = sorted(set(name) & _BAD_IN_KEY) + ([r"a control character"]
+                                             if any(ord(c) < 32 for c in name) else [])
+    if bad:
+        raise ValueError("the key %r contains %s, so this file cannot be shown as a form. "
+                         "Nothing is dropped: edit the file, or use it as it is by giving its "
+                         "path instead of building it here."
+                         % (name, ", ".join(bad)))
+
+
 def derive(text, fmt="json"):
     """Fields and values inferred from a file. Returns (fields, values).
 
     JSON: one field per top-level key. JSONL: the same, per line, prefixed `0.`, `1.` and so on,
     because a ProteinMPNN JSONL is one independent object per line.
+
+    A key that cannot be a form field name is REFUSED, not dropped: see `_check_key`. Dropping it
+    would lose a setting out of a file this module promises to round trip, and the person would
+    get a form that silently describes a different file from the one on disk.
     """
     fields_out, values_out = {}, {}
 
@@ -668,6 +697,7 @@ def derive(text, fmt="json"):
                              % type(doc).__name__)
         for key, value in doc.items():
             name = prefix + str(key)
+            _check_key(name)
             f = _field_for(value)
             fields_out[name] = f
             values_out[name] = str(f["default"])

@@ -149,8 +149,8 @@ the login node.
                          POSITION, checked against the chain's own length, so no per-generator knowledge is needed
                          and a generator that keeps its numbering is left alone. When nothing maps, the stage
                          refuses to judge and names both numberings instead of failing every design.
-                         A fifth, from the same chain: pLDDT has TWO UNITS in this kit and the CIF does
-                         not say which. AF3 writes 69.71, 91.96, 97.29 and the ESMFold2 driver writes
+                         A fifth, from the same chain: pLDDT HAD two units in this kit and the CIF does
+                         not say which. AF3 writes 69.71, 91.96, 97.29 and the ESMFold2 driver wrote
                          0.5655, 0.5709, 0.6327, both tagged `_ma_qa_metric.type pLDDT`, so the
                          `plain_funnel` preset's `min_plddt 70` right after its ESMFold2 screen would
                          have rejected every design and reported nothing wrong. `scripts/_metrics.py`
@@ -259,6 +259,10 @@ directory. Others (rfd1, rfd3, mpnn, af3, alphafast, esmfold2, bindcraft, colabd
 `health` is the only authority; do not assume.
 
 Things that bite (details in the registry notes):
+- `esmfold2`'s driver is ONE script now, shared from bd_core. It was nine files with six distinct
+  contents in two lineages; the runtime had already been unified, so what differed was the mmCIF repair
+  (chain ids, the omitted polymer blocks) and the pLDDT scale. See bd_core's CLAUDE.md for the measurement
+  and for which repos have adopted it so far.
 - `esmfold2` runs offline against a pinned model, and the pin is NOT in your profile: `scripts/fold_esmfold2.py` delegates to the lab's shared `esmfold2_module/`, whose `esmfold2.lock.json` owns the revision and the ESMC snapshot, and it ignores `--revision` and `--esmc-path`. The profile's `revision` and `esmc_path` are dead config. Changing the pin means editing the lock file in the lab copy and re-running its `preflight.py`, which is not a lab member's job. `allow_download=true` is the one switch that lifts the offline guard, and lifting it lets a download repoint the shared cache for everyone, so leave it alone.
 - `boltz` does not take the AF3 JSON that `make-inputs` produces; it has its own YAML/FASTA input.
 - `mosaic` and `colabdesign` are libraries: the adapter runs a Python script that you write, with `$OUT` exported.
@@ -266,10 +270,14 @@ Things that bite (details in the registry notes):
 - `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast. For a COMPLEX it does write ipTM,
   but low: 0.20 to 0.47 on four backbones that had passed the hotspot gate, because it folds from one sequence with no MSA.
   Screen on binder pLDDT and leave ipTM to AF3.
-- **pLDDT has two units here and the CIF does not say which.** AF3 writes 69.71, 91.96, 97.29; `fold_esmfold2.py` writes
-  0.5655, 0.5709, 0.6327; both tag it `_ma_qa_metric.type pLDDT`. `scripts/_metrics.py` converts the fractional form to
-  AF3's scale and prints that it did, so `min_plddt 70` means one thing. Anything that reads these CIFs WITHOUT going
-  through `_metrics.py` is still exposed, which includes pipeline_opt_v2 and pipeline_bdark.
+- **pLDDT had two units here, and it was fixed at the source on 2026-11-23.** AF3 writes 69.71, 91.96, 97.29;
+  `fold_esmfold2.py` USED TO write 0.5655, 0.5709, 0.6327, both tagged `_ma_qa_metric.type pLDDT`, so `min_plddt 70`
+  meant "keep the good ones" after one and "keep nothing" after the other. The root cause was not two tools: it was
+  TWO FORKS OF THIS KIT'S OWN SCRIPT, three copies multiplying by 100 and two not. The merged driver multiplies, says
+  so in its own banner every run, and `tests/unit/test_fold_esmfold2.py` in bd_core pins the round trip through
+  `_metrics.py`. The converter stays for CIFs ALREADY ON DISK (the whole 2026-11-20 run, and whatever a campaign
+  pipeline wrote before adopting the merged driver), and it still prints that it fired. So a NEW file is on one scale
+  whoever reads it, and an OLD file is still only safe through `_metrics.py`.
 - High alanine content in ProteinMPNN output was a known failure mode in the lab's earlier work: look at the Ala fraction.
 - AF3 and AlphaFast need `no_msa=true` only when the input JSONs already carry MSA fields (see `make-inputs --empty-msa-all`).
   AF3 is not an experiment, and a single confidence number (ipTM) must not be the only selection criterion.
@@ -577,6 +585,29 @@ All three were the same mistake in different clothes, and all three are now pinn
 
 `S.c.unbrief` had the same shape of bug (it was global, so unbriefing a field on one file unbriefed
 it everywhere) and is now keyed `"<file>|<field>"`.
+
+### The one thing the derived builder made untrusted
+
+A field name used to come only from this repo's source, so `id="' + id + '"` in `fieldHTML` was
+harmless. The derived builder makes one KEY OF A JSON FILE into a field name, and that file can come
+from a shared cluster directory, so the name now reaches `id=` and `for=` as untrusted content. The
+page holds the session token, which authorises `POST /api/runs`, so an injected handler would not be
+cosmetic. Flagged by the automated review as a new data flow to a pre-existing unescaped sink, which
+is exactly what it was.
+
+Fixed in both halves: `esc()` on every attribute write of `id` (`esc` covers `& < > " '`, so it
+closes the break-out), and `plain/configs.py` refuses such a key server side. Verified live, not
+only by test: a config whose key is `x" onmouseover="alert(1)` is refused with 400 naming the key,
+and calling `fieldHTML` with that name directly produces an element whose `onmouseover` attribute is
+`null`, that is, the text arrived as data. `test_a_field_name_never_reaches_an_attribute_unescaped`
+scans the function rather than counting the five sites that existed, since a sixth added later is
+the one nobody would remember.
+
+A note on what was NOT changed. The five `querySelector('[data-pickmsg="' + name + '"]')` style
+lookups are CSS selectors, not markup: a quote there throws or selects nothing, it does not execute.
+The key guard makes them unreachable from a config file. The other raw interpolations in the page
+were each checked: `KINDS` and `["partition","gres","time","mem"]` are literal arrays in the page,
+and the rest are booleans, integers or ids the page built itself.
 
 ### What the tab shares rather than copies
 

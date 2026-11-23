@@ -1,37 +1,223 @@
 #!/usr/bin/env python3
-"""
-Stage 4 (ESMFold2 mode) — single-sequence structure prediction.
+"""ESMFold2 (Biohub fork): single-sequence structure prediction, one shared driver.
 
-Reads AF3 input JSONs produced by generate_af3_inputs_opt.py, folds each
-design with ESMFold2 (Biohub fork), injects confidence metrics into the CIF
-so downstream filters (filter_af3_metrics_opt.py, check_hotspot_contacts_opt.py,
-filter_stability_opt.py) work without modification.
+Reads one directory per design, each holding AF3-format input JSONs, folds every chain set
+with ESMFold2, and writes an mmCIF an AF3-compatible reader can parse. There is no MSA and no
+template search: that is the point of this predictor here, and it is why its confidence is a
+screen and not a verdict.
 
-Output layout mirrors AF3/AlphaFast:
-  output_dir/RFD_N/.RFD_N_esmfold2.done     backbone-level resume marker
-  output_dir/RFD_N/.{stem}.done              per-prediction marker
-  output_dir/RFD_N/{stem}_model.cif          structure
+The CIF the Biohub fork writes needs three repairs before anything downstream can read it, and
+all three happen here so that no consumer has to know about them:
 
-Requires the ESMFold2 venv (Biohub esm + transformers forks). Call with
-  ${esmfold2_venv}/bin/python fold_esmfold2_opt.py ...
-NOT with the main pipeline venv (fair-esm conflict).
+  remap_cif_chains   `to_mmcif()` names the chains A, B, ... in INPUT ORDER, ignoring the ids
+                     given in StructurePredictionInput. Without this, a tool that asks for
+                     chain B reads whichever chain happened to be second.
+  inject_topology    `to_mmcif()` omits `_entry`, `_chem_comp`, `_entity_poly` and
+                     `_entity_poly_seq`. A strict sequence-aware mmCIF reader needs those to
+                     build the chain at all. Rebuilt from the file's own `_atom_site` rows,
+                     and idempotent, so a resume does not double them.
+  inject_metrics     the fork writes no confidence at all, so the `_ma_qa_metric*` blocks are
+                     appended: the definitions, the global pTM and ipTM, per-residue pLDDT.
 
-Usage:
-    python fold_esmfold2_opt.py \
-        --input-dir        /path/to/AF3_INPUT \
-        --output-dir       /path/to/AF3 \
-        --hf-cache-dir     /path/to/esmfold2_cache \
-        --designed-chains  A \
-        [--num-loops 3] [--num-sampling-steps 50] \
-        [--num-diffusion-samples 1] [--seed 0]
+pLDDT IS WRITTEN ON AF3'S 0 TO 100 SCALE. The model returns 0 to 1 and this multiplies by 100
+on the way out. That is not cosmetic. This script existed as two forks, one that multiplied and
+one that did not, both tagging the result `_ma_qa_metric.type pLDDT`, so a threshold of 70
+meant "keep the good ones" after one copy and "keep nothing" after the other, with no error and
+a confident short list. `scripts/_metrics.py` still converts a fractional file it is handed, for
+CIFs already on disk, and says so when it does; a file written here never needs it.
+
+Requires the ESMFold2 venv (Biohub `esm` and `transformers` forks), NOT the main pipeline venv,
+which has fair-esm and will import the wrong package. Call it as
+
+    ${esmfold2_venv}/bin/python fold_esmfold2.py
+        --input-dir    /path/to/AF3_INPUT
+        --output-dir   /path/to/out
+        --hf-cache-dir /path/to/esmfold2_cache
+        [--num-loops 3] [--num-sampling-steps 50] [--num-diffusion-samples 1] [--seed 0]
+        [--model-label ESMFold2] [--prediction-type single] [--write-runtime]
+
+Output layout mirrors AF3 and AlphaFast, so a filter written for one reads the other:
+
+    output_dir/<design>/.<design>_esmfold2.done   design-level resume marker
+    output_dir/<design>/.<stem>.done              per-prediction marker
+    output_dir/<design>/<stem>_model.cif          structure
+    output_dir/<design>/.runtime/<stem>.json      only with --write-runtime
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
+import string
 import sys
 from pathlib import Path
+
+
+# ── What the Biohub fork's to_mmcif() leaves out or gets wrong ──────────────────
+#
+# Ported verbatim on 2026-11-23 from the campaign pipelines, where all three had been
+# running for months while this copy went without them. They repair an upstream writer;
+# they are not a scientific choice, which is the argument for them living in one place.
+
+def write_runtime_record(runtime_dir: Path, name: str, design: str, model: str,
+                         ptype: str, start_iso: str, end_iso: str,
+                         runtime_s: int, exit_code: int,
+                         input_json: str, output_cif: str) -> None:
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    (runtime_dir / f"{name}.json").write_text(json.dumps({
+        "design_id": design, "sequence_id": name, "model": model,
+        "prediction_type": ptype, "start_iso": start_iso, "end_iso": end_iso,
+        "runtime_s": runtime_s, "exit_code": exit_code,
+        "input_json": input_json, "output_cif": output_cif,
+    }))
+
+
+def remap_cif_chains(cif_str: str, chains: list[tuple[str, str]]) -> str:
+    """Remap sequential CIF chain IDs (A, B, …) to the actual input chain IDs.
+
+    ESMFold2's to_mmcif() assigns A, B, … in input order regardless of the IDs
+    in StructurePredictionInput. This remaps ATOM/HETATM records so downstream
+    tools (rmsd.py, pdb_utils.py) see the chain IDs they expect.
+    """
+    sequential = list(string.ascii_uppercase[: len(chains)])
+    actual = [c[0] for c in chains]
+    mapping = {s: a for s, a in zip(sequential, actual) if s != a}
+    if not mapping:
+        return cif_str
+
+    col_map: dict[str, int] = {}
+    col_names: list[str] = []
+    in_atom_loop = False
+
+    out: list[str] = []
+    for line in cif_str.splitlines(keepends=True):
+        stripped = line.strip()
+
+        if stripped == "loop_":
+            col_names = []
+            col_map = {}
+            in_atom_loop = False
+            out.append(line)
+            continue
+
+        if stripped.startswith("_atom_site."):
+            col_map[stripped] = len(col_names)
+            col_names.append(stripped)
+            in_atom_loop = True
+            out.append(line)
+            continue
+
+        if in_atom_loop and stripped.startswith("_") and not stripped.startswith("_atom_site."):
+            in_atom_loop = False
+
+        if in_atom_loop and (stripped.startswith("ATOM") or stripped.startswith("HETATM")):
+            parts = stripped.split()
+            for col_key in ("_atom_site.label_asym_id", "_atom_site.auth_asym_id"):
+                col_idx = col_map.get(col_key)
+                if col_idx is not None and col_idx < len(parts) and parts[col_idx] in mapping:
+                    parts[col_idx] = mapping[parts[col_idx]]
+            out.append(" ".join(parts) + "\n")
+            continue
+
+        out.append(line)
+
+    return "".join(out)
+
+
+_ONE_TO_THREE = {
+    "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+    "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
+    "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+    "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+}
+
+
+def inject_topology(cif_str: str) -> str:
+    """Add the polymer-description mmCIF blocks that the Biohub fork's
+    to_mmcif() omits (_entry/_chem_comp/_entity_poly/_entity_poly_seq),
+    reconstructed from the file's own _atom_site rows. Idempotent."""
+    lines = cif_str.splitlines(keepends=True)
+    col: dict[str, int] = {}
+    names: list[str] = []
+    in_atom = False
+    ent_res: dict[str, list[tuple[int, str]]] = {}
+    ent_seen: dict[str, set[int]] = {}
+    asym_ent: dict[str, str] = {}
+    asym_order: list[str] = []
+    comps: list[str] = []
+    comps_seen: set[str] = set()
+
+    for raw in lines:
+        s = raw.strip()
+        if s == "loop_":
+            names = []
+            col = {}
+            in_atom = False
+            continue
+        if s.startswith("_atom_site."):
+            col[s] = len(names)
+            names.append(s)
+            in_atom = True
+            continue
+        if in_atom and s.startswith("_") and not s.startswith("_atom_site."):
+            in_atom = False
+        if in_atom and (s.startswith("ATOM") or s.startswith("HETATM")):
+            p = s.split()
+            try:
+                asym = p[col["_atom_site.label_asym_id"]]
+                ent  = p[col["_atom_site.label_entity_id"]]
+                seqn = int(p[col["_atom_site.label_seq_id"]])
+                comp = p[col["_atom_site.label_comp_id"]]
+            except (KeyError, IndexError, ValueError):
+                continue
+            if asym not in asym_ent:
+                asym_ent[asym] = ent
+                asym_order.append(asym)
+            seen = ent_seen.setdefault(ent, set())
+            if seqn not in seen:
+                seen.add(seqn)
+                ent_res.setdefault(ent, []).append((seqn, comp))
+            if comp not in comps_seen:
+                comps_seen.add(comp)
+                comps.append(comp)
+
+    if not ent_res:
+        return cif_str
+
+    three_to_one = {v: k for k, v in _ONE_TO_THREE.items()}
+    ent_ids = sorted(ent_res.keys(), key=lambda x: (len(x), x))
+
+    blocks: list[str] = []
+
+    if "_entry.id" not in cif_str:
+        blocks.append("_entry.id pred\n#\n")
+
+    if "_chem_comp.id" not in cif_str:
+        cc = ["loop_\n_chem_comp.id\n_chem_comp.type\n"]
+        cc += [f"{c} 'L-peptide linking'\n" for c in comps]
+        blocks.append("".join(cc) + "#\n")
+
+    if "_entity_poly.entity_id" not in cif_str:
+        ep = ["loop_\n_entity_poly.entity_id\n_entity_poly.type\n"
+              "_entity_poly.pdbx_seq_one_letter_code_can\n"]
+        for e in ent_ids:
+            one = "".join(three_to_one.get(c, "X") for _, c in sorted(ent_res[e]))
+            ep.append(f"{e} polypeptide(L) {one}\n")
+        blocks.append("".join(ep) + "#\n")
+
+    if "_entity_poly_seq." not in cif_str:
+        eps = ["loop_\n_entity_poly_seq.entity_id\n_entity_poly_seq.num\n_entity_poly_seq.mon_id\n"]
+        for e in ent_ids:
+            eps += [f"{e} {num} {comp}\n" for num, comp in sorted(ent_res[e])]
+        blocks.append("".join(eps) + "#\n")
+
+    if not blocks:
+        return cif_str
+
+    topo = "".join(blocks)
+    insert_at = next((i + 1 for i, raw in enumerate(lines) if raw.startswith("data_")), 0)
+    return "".join(lines[:insert_at]) + topo + "".join(lines[insert_at:])
 
 
 # ── CIF metric injection ───────────────────────────────────────────────────────
@@ -41,13 +227,14 @@ def inject_metrics(
     plddt_per_chain: dict[str, list[float]],
     ptm: float | None,
     iptm: float | None,
+    chains: list[tuple[str, str]] | None = None,
 ) -> str:
     """Append _ma_qa_metric* blocks so AF3-compatible downstream tools can parse scores.
 
     Writes:
-      _ma_qa_metric          — metric definitions (pLDDT, pTM, ipTM)
-      _ma_qa_metric_global   — global scores (pTM, ipTM)
-      _ma_qa_metric_local    — per-residue pLDDT indexed by chain + residue number
+      _ma_qa_metric          metric definitions (pLDDT, pTM, ipTM)
+      _ma_qa_metric_global   global scores (pTM, ipTM)
+      _ma_qa_metric_local    per-residue pLDDT indexed by chain + residue number
     """
     if "_ma_qa_metric_global" in cif_str:
         return cif_str  # already injected (resume path)
@@ -84,17 +271,25 @@ def inject_metrics(
             f"{glines}\n"
         )
 
+    # `label_comp_id` is part of AF3's own `_ma_qa_metric_local`, so a reader built for AF3
+    # finds the column set it expects. `_metrics.py` reads this loop BY COLUMN NAME, which
+    # is why adding a column is safe here and would not be under positional parsing.
+    seq_by_chain = {cid: seq for cid, seq in (chains or [])}
     local_rows: list[str] = []
     ordinal = 1
     for chain_id, values in plddt_per_chain.items():
+        seq = seq_by_chain.get(chain_id, "")
         for resnum, val in enumerate(values, 1):
-            local_rows.append(f"{ordinal} 1 {chain_id} {resnum} 1 {val:.4f}")
+            one = seq[resnum - 1].upper() if resnum - 1 < len(seq) else ""
+            comp_id = _ONE_TO_THREE.get(one, "UNK")
+            local_rows.append(f"{ordinal} 1 {chain_id} {comp_id} {resnum} 1 {val:.4f}")
             ordinal += 1
     if local_rows:
         block += (
             "#\nloop_\n"
             "_ma_qa_metric_local.ordinal_id\n_ma_qa_metric_local.model_id\n"
-            "_ma_qa_metric_local.label_asym_id\n_ma_qa_metric_local.label_seq_id\n"
+            "_ma_qa_metric_local.label_asym_id\n_ma_qa_metric_local.label_comp_id\n"
+            "_ma_qa_metric_local.label_seq_id\n"
             "_ma_qa_metric_local.metric_id\n_ma_qa_metric_local.metric_value\n"
             + "\n".join(local_rows) + "\n"
         )
@@ -183,7 +378,10 @@ def fold_one(
     outs = []
     for res in results:
         cif_str = res.complex.to_mmcif()
-        plddt_flat: list[float] = res.plddt.cpu().float().tolist()
+        cif_str = remap_cif_chains(cif_str, chains)
+        # x100 so this is AF3's scale, the one every threshold in the repos is written in. See
+        # the module docstring: the two forks of this file disagreed here and nothing said so.
+        plddt_flat: list[float] = [v * 100.0 for v in res.plddt.cpu().float().tolist()]
         plddt_per_chain: dict[str, list[float]] = {}
         offset = 0
         for chain_id, seq in chains:
@@ -209,16 +407,29 @@ def process_backbone(
     num_sampling_steps: int,
     num_diffusion_samples: int,
     seed: int,
+    model_label: str = "ESMFold2",
+    prediction_type: str = "single",
+    write_runtime: bool = False,
 ) -> tuple[int, int]:
     """Fold all JSONs in backbone_dir. Returns (done_count, fail_count)."""
     import time
+
+    def _record(name, start_iso, elapsed, exit_code, out_path, in_json):
+        """The benchmark sidecar, written only when asked for: a run that nobody is
+        benchmarking should not leave a .runtime/ directory behind."""
+        if not write_runtime:
+            return
+        write_runtime_record(
+            output_dir / ".runtime", name, backbone_dir.name, model_label, prediction_type,
+            start_iso, datetime.datetime.now().isoformat(timespec="seconds"),
+            int(round(elapsed)), exit_code, in_json, out_path)
 
     rfd_name = backbone_dir.name
     backbone_marker = output_dir / f".{rfd_name}_esmfold2.done"
 
     if backbone_marker.exists():
         n = len(list(backbone_dir.glob("*.json")))
-        print(f"  [SKIP] {rfd_name} — already complete")
+        print(f"  [SKIP] {rfd_name}: already complete")
         return n, 0
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -236,11 +447,12 @@ def process_backbone(
         chains = sequences_from_json(json_path)
         ligands = ligands_from_json(json_path)
         if not chains:
-            print(f"  [SKIP] {stem} — no sequences in JSON", file=sys.stderr)
+            print(f"  [SKIP] {stem}: no sequences in JSON", file=sys.stderr)
             fail_count += 1
             continue
 
         t0 = time.time()
+        start_iso = datetime.datetime.now().isoformat(timespec="seconds")
         print(f"  [{rfd_name}/{stem}] folding {len(chains)} chain(s) ...", end=" ", flush=True)
         try:
             outs = fold_one(
@@ -252,7 +464,10 @@ def process_backbone(
                 ligands=ligands,
             )
             for k, (c_str, c_pl, c_ptm, c_iptm) in enumerate(outs):
-                c_str = inject_metrics(c_str, c_pl, c_ptm, c_iptm)
+                # topology first, then the metrics: inject_topology rebuilds its blocks from the
+                # `_atom_site` rows, and inject_metrics appends after everything.
+                c_str = inject_topology(c_str)
+                c_str = inject_metrics(c_str, c_pl, c_ptm, c_iptm, chains)
                 (out_cif if k == 0 else output_dir / f"{stem}_sample{k}_model.cif").write_text(c_str)
             cif_str, plddt_per_chain, ptm, iptm = outs[0]
             per_done.touch()
@@ -264,10 +479,12 @@ def process_backbone(
             ptm_s  = f"{ptm:.3f}"  if ptm  is not None else "N/A"
             iptm_s = f"{iptm:.3f}" if iptm is not None else "N/A"
             print(f"OK in {elapsed:.0f}s  pLDDT={mean_plddt:.1f}  pTM={ptm_s}  ipTM={iptm_s}")
+            _record(stem, start_iso, elapsed, 0, str(out_cif), str(json_path))
             done_count += 1
         except Exception as exc:
             elapsed = time.time() - t0
-            print(f"FAIL in {elapsed:.0f}s — {exc}", file=sys.stderr)
+            print(f"FAIL in {elapsed:.0f}s: {exc}", file=sys.stderr)
+            _record(stem, start_iso, elapsed, 1, "", str(json_path))
             fail_count += 1
 
     if fail_count == 0:
@@ -278,23 +495,45 @@ def process_backbone(
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Stage 4 (ESMFold2): fold AF3 input JSONs")
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI as a value. Separate from main() so a test can ask what this script takes
+    without running it: `launch.build_parser()` in the kit exists for the same reason, and
+    a test that instead kept its own copy of the flag list would pin the copy."""
+    ap = argparse.ArgumentParser(description="ESMFold2 (Biohub fork): fold AF3-format input JSONs")
     ap.add_argument("--input-dir",             required=True,  type=Path)
     ap.add_argument("--output-dir",            required=True,  type=Path)
     ap.add_argument("--hf-cache-dir",          required=True,  metavar="DIR")
-    ap.add_argument("--designed-chains",       required=True,  metavar="LIST",
-                    help="Comma-separated designed chain IDs, e.g. 'A' or 'A,C'")
+    ap.add_argument("--designed-chains",       default="",     metavar="LIST",
+                    help="RECORDED, NOT USED HERE. Every chain in the input is folded; which "
+                         "chain a score is averaged over is decided downstream, by "
+                         "scripts/_metrics.py --designed-chains. Accepted so a caller that "
+                         "passes it does not fail")
     ap.add_argument("--num-loops",             type=int, default=3)
     ap.add_argument("--num-sampling-steps",    type=int, default=50)
     ap.add_argument("--num-diffusion-samples", type=int, default=1)
     ap.add_argument("--seed",                  type=int, default=0)
+    # Both of these are ACCEPTED AND IGNORED, and the help has to say so. The pin lives in the
+    # shared runtime's esmfold2.lock.json, which is the only place it can live and still be one
+    # pin for every pipeline; a flag that silently loses to a lock file is how a job runs on a
+    # revision nobody chose. They stay in the parser because the adapter still renders them and
+    # an old script should not start failing on an argument it has always passed.
     ap.add_argument("--revision",              default=None,
-                    help="pin a HF revision whose config matches the installed transformers")
+                    help="IGNORED. esmfold2_module/esmfold2.lock.json owns the revision")
     ap.add_argument("--esmc-path",             default=None,
-                    help="absolute path to an ESMC-6B snapshot dir; bypasses hub resolution")
+                    help="IGNORED. The lock file owns the ESMC snapshot path too")
+    ap.add_argument("--model-label",           default="ESMFold2", metavar="NAME",
+                    help="model name written to the runtime sidecars (--write-runtime)")
+    ap.add_argument("--prediction-type",       default="single",   metavar="KIND",
+                    help="what this run is, for the sidecars: single, monomer, complex, binder")
+    ap.add_argument("--write-runtime",         action="store_true",
+                    help="write per-prediction runtime and provenance JSON under <out>/.runtime/")
     ap.add_argument("--allow-download",        action="store_true",
                     help="permit contacting HuggingFace (default: offline, cache only)")
+    return ap
+
+
+def main() -> None:
+    ap = build_parser()
     args = ap.parse_args()
 
     backbone_dirs = sorted(
@@ -308,6 +547,12 @@ def main() -> None:
     print(f"  Backbones: {len(backbone_dirs)} | JSON inputs: {n_json}")
     print(f"  Loops: {args.num_loops} | Steps: {args.num_sampling_steps} | "
           f"Samples: {args.num_diffusion_samples} | Seed: {args.seed}")
+    # Said out loud every run, because this is the number a threshold is compared against and
+    # it used to differ between two copies of this file with nothing on screen to tell you.
+    print("  pLDDT written on AF3's 0-100 scale | chain ids remapped to the input's")
+    if args.revision or args.esmc_path:
+        print("  NOTE: --revision and --esmc-path are ignored; the shared runtime's "
+              "esmfold2.lock.json owns the pin.")
     print()
 
     model = load_model(args.hf_cache_dir, args.revision, offline=not args.allow_download,
@@ -323,6 +568,9 @@ def main() -> None:
             num_sampling_steps=args.num_sampling_steps,
             num_diffusion_samples=args.num_diffusion_samples,
             seed=args.seed,
+            model_label=args.model_label,
+            prediction_type=args.prediction_type,
+            write_runtime=args.write_runtime,
         )
         total_done += done
         total_fail += fail
@@ -330,7 +578,7 @@ def main() -> None:
     print(f"\n  {'─'*60}")
     print(f"  ESMFold2: {total_done} succeeded, {total_fail} failed")
     if total_fail > 0:
-        print(f"  WARNING: {total_fail} prediction(s) failed — check stderr above.")
+        print(f"  WARNING: {total_fail} prediction(s) failed, check stderr above.")
     if total_done == 0:
         print("ERROR: no structures produced.", file=sys.stderr)
         sys.exit(1)
