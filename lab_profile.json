@@ -4,7 +4,7 @@
     "user": "__NETID__",
     "host": "dcc-login.oit.duke.edu",
     "key_path": "~/.ssh/id_ed25519",
-    "remote_repo_dir": "__WORKDIR__/PipelinePlain"
+    "remote_repo_dir": "__WORKDIR__/bd_kit"
   },
   "runs": {
     "base_dir": "__WORKDIR__/plain_runs",

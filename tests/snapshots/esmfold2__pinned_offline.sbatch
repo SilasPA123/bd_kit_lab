@@ -10,7 +10,7 @@
 set -u
 FAIL=0
 module load CUDA/12.4 2>/dev/null || true
-export PLAIN_REPO=/hpc/group/dhvi/AzoiteiLab/spa29/PipelinePlain
+export PLAIN_REPO=/hpc/group/dhvi/AzoiteiLab/spa29/bd_kit_lab
 export SCRATCH=/cwork/spa29/scratch/plain/20000101_000000_esmfold2
 mkdir -p "$SCRATCH" /R/plain_runs/20000101_000000_esmfold2/out
 echo "== plain step: esmfold2  $(date)"

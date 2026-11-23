@@ -236,7 +236,7 @@ def cmd_make_inputs(a, prof):
 
 def cmd_push(a, prof):
     dest = prof["ssh"]["remote_repo_dir"]
-    print("Will create %s and copy scripts/ into it (write inside my own PipelinePlain dir only)." % dest)
+    print("Will create %s and copy scripts/ into it (write inside my own kit dir only)." % dest)
     core.ssh(prof, "mkdir -p %s" % dest)
     r = core.scp_up(prof, core.ROOT / "scripts", dest, recursive=True)
     if r.returncode == 0:

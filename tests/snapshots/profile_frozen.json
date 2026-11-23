@@ -3,7 +3,7 @@
     "user": "spa29",
     "host": "dcc-login.oit.duke.edu",
     "key_path": "~/.ssh/id_ed25519",
-    "remote_repo_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/PipelinePlain"
+    "remote_repo_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/bd_kit_lab"
   },
   "runs": {
     "base_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/plain_runs",

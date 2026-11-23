@@ -377,7 +377,7 @@ def step6_dirs(prof, netid, key, host):
 
 def step7_push():
     step(7, "Copy the job scripts to your directory ON THE CLUSTER")
-    say("`launch.py push` copies this kit's scripts/ folder into your own PipelinePlain directory.")
+    say("`launch.py push` copies this kit's scripts/ folder into your own bd_kit directory.")
     say("It writes only inside your own space, and overwrites its own earlier copy.")
     if not confirm("Push them?", True):
         say("  Skipped. Tools that need those scripts will fail until you run `python launch.py push`.")

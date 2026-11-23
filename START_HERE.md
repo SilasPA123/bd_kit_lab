@@ -25,7 +25,7 @@ cloning is what lets you get later versions with `git pull`.
 
 On Windows and macOS that opens a browser window once, you sign in to GitHub, and it is done. GitHub Desktop does the
 same thing with buttons: File, Clone repository, pick `pipeline_plain_labkit`, choose where it goes. Put it somewhere
-permanent (for example `C:\Users\<you>\PipelinePlain` or `~/PipelinePlain`), not in Downloads,
+permanent (for example `C:\Users\<you>\bd_kit` or `~/bd_kit`), not in Downloads,
 and avoid paths with spaces.
 
 If the clone or the sign-in fails, or you are on Linux with no browser helper, **[README.md](README.md) has every

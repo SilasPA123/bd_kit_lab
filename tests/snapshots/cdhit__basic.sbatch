@@ -8,7 +8,7 @@
 
 set -u
 FAIL=0
-export PLAIN_REPO=/hpc/group/dhvi/AzoiteiLab/spa29/PipelinePlain
+export PLAIN_REPO=/hpc/group/dhvi/AzoiteiLab/spa29/bd_kit_lab
 export SCRATCH=/cwork/spa29/scratch/plain/20000101_000000_cdhit
 mkdir -p "$SCRATCH" /R/plain_runs/20000101_000000_cdhit/out
 echo "== plain step: cdhit  $(date)"

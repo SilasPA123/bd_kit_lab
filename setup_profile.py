@@ -5,7 +5,7 @@
     python setup_profile.py --netid abc12 --workdir /hpc/home/abc12/plain --key ~/.ssh/id_ed25519
 
 --workdir is a directory YOU can write to on the cluster, with room for run outputs (a few GB at least).
-The toolbox creates plain_runs/, plain_bin/, msa_cache/ and PipelinePlain/ inside it. This script does not
+The toolbox creates plain_runs/, plain_bin/, msa_cache/ and bd_kit/ inside it. This script does not
 connect to the cluster; CLAUDE_SETUP_PROMPT.md checks the directory over ssh before and after.
 """
 import argparse

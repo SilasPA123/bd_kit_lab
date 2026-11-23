@@ -59,8 +59,8 @@ folder is on your machine, the launcher and the console work on a computer with 
 
 ### 3. Get the folder
 
-Pick **one** of these. Put the folder somewhere permanent, for example `C:\Users\<you>\PipelinePlain`
-or `~/PipelinePlain`. Not in Downloads, and avoid paths with spaces.
+Pick **one** of these. Put the folder somewhere permanent, for example `C:\Users\<you>\bd_kit`
+or `~/bd_kit`. Not in Downloads, and avoid paths with spaces.
 
 **a. GitHub Desktop (Windows and macOS, no terminal).** Install https://desktop.github.com, sign in
 when it asks, then File, Clone repository, GitHub.com tab, pick `pipeline_plain_labkit`, choose where

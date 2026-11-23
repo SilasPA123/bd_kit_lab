@@ -31,7 +31,7 @@ Then work through the phases below IN ORDER. Do not skip a phase and do not batc
 2. Check Python: `python --version` (3.9 or newer; `python3` on macOS/Linux). The toolbox itself is standard-library only.
    Check `ssh -V` and `scp` exist. If Python or OpenSSH is missing, tell the person how to install it and stop.
 3. Confirm this folder is where the person wants to keep the toolbox permanently. A good place is a normal local folder such as
-   `C:\Users\<you>\PipelinePlain` or `~/PipelinePlain`, not a temporary download folder, not a path with spaces. If they want it
+   `C:\Users\<you>\bd_kit` or `~/bd_kit`, not a temporary download folder, not a path with spaces. If they want it
    elsewhere, ask them to move the folder and restart Claude Code inside it. Do not move it yourself.
 4. Ask the person, in ONE message, for: (a) Duke NetID, (b) whether they already have an SSH key for the cluster,
    (c) whether they connect from campus or off campus (off campus may need the Duke VPN; if the connection in Phase 2 times
@@ -95,7 +95,7 @@ directory the person already uses if they have one.
 
 ## Phase 5: Create the directories, then find out what this person can actually use
 1. **CONFIRM**, then create the person's own directories in one ssh call:
-   `mkdir -p <workdir>/plain_runs <workdir>/plain_bin <workdir>/msa_cache <workdir>/PipelinePlain /cwork/<netid>/scratch/plain`
+   `mkdir -p <workdir>/plain_runs <workdir>/plain_bin <workdir>/msa_cache <workdir>/bd_kit /cwork/<netid>/scratch/plain`
 2. `python plain_api.py health`. This tests every path in the profile AS THIS USER (read, execute, write) and gives each tool a
    status: `ok`, `blocked` (exists but this user cannot read or execute it), `missing`, `unwired`.
    Also run `python plain_api.py runs --days 7` and `python plain_api.py queue`.
@@ -112,7 +112,7 @@ directory the person already uses if they have one.
 5. If `user_paths_ok` is false, stop: the working directory is not writable or does not exist. Fix that before going on.
 
 ## Phase 6: Put the cluster-side scripts in place and run one harmless job
-1. **CONFIRM**, then `python launch.py push` (copies `scripts/` into `<workdir>/PipelinePlain`; it writes only in their own space).
+1. **CONFIRM**, then `python launch.py push` (copies `scripts/` into `<workdir>/bd_kit`; it writes only in their own space).
 2. **CONFIRM**, then `python launch.py setup-bin` (dry listing) and, after they agree, `python launch.py setup-bin --yes`. This
    copies about 30 MB of CPU utilities (mmseqs, cd-hit, seqkit) into `<workdir>/plain_bin` and makes the copies executable.
 3. Smoke test on a CPU node (no GPU, tiny): dry run first and show it:

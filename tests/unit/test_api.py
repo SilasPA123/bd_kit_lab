@@ -16,7 +16,7 @@ from plain import api                                                    # noqa:
 from plain.transport import FakeTransport, ReadOnlyTransport             # noqa: E402
 
 PROF = {
-    "ssh": {"user": "tester", "host": "h", "remote_repo_dir": "/g/tester/PipelinePlain"},
+    "ssh": {"user": "tester", "host": "h", "remote_repo_dir": "/g/tester/bd_kit"},
     "runs": {"base_dir": "/g/tester/plain_runs", "scratch_dir": "/cwork/tester/s", "local_bin_dir": "/g/tester/bin"},
     "slurm": {"partition": "dhvi-gpu"},
     "tools": {
@@ -70,7 +70,7 @@ class HealthTests(unittest.TestCase):
             "NOEXEC|/g/spa/rfd4/.venv|",              # interpreter not executable by this user
             "OK|/g/spa/hf",
             "MISSING|/g/spa/boltz_venv",
-            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "NOWRITE|/g/tester/PipelinePlain",
+            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "NOWRITE|/g/tester/bd_kit",
         ])
         h = api.health(PROF, FakeTransport({"chk()": out}))
         self.assertEqual(h["tools"]["mpnn"]["status"], "ok")
@@ -82,7 +82,7 @@ class HealthTests(unittest.TestCase):
     def test_driver_status_follows_its_dependencies(self):
         prof = json.loads(json.dumps(PROF))
         prof["tools"]["af3"] = {"container_path": "/g/af3.sif"}
-        base = ["OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/PipelinePlain",
+        base = ["OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/bd_kit",
                 "OK|/g/spa/rfd4/.venv", "OK|/g/spa/hf", "OK|/g/spa/boltz_venv"]
         good = api.health(prof, FakeTransport({"chk()": "\n".join(base + ["OK|/lab/ProteinMPNN", "OK|/g/af3.sif"])}))
         self.assertEqual(good["tools"]["optimize_mpnn"]["status"], "ok")
@@ -113,7 +113,7 @@ class HealthTests(unittest.TestCase):
             "OK|/lab/ProteinMPNN", "NOACCESS|/g/spa/rfd4/.venv",
             "WHO|/g/spa/rfd4/.venv|/hpc/home/xyz12|xyz12",
             "OK|/g/spa/hf", "MISSING|/g/spa/boltz_venv", "WHO|/g/spa/boltz_venv|/g/spa|spa",
-            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/PipelinePlain",
+            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/bd_kit",
         ])
         h = api.health(PROF, FakeTransport({"chk()": out}))
         self.assertEqual(h["tools"]["rfd4"]["advice"]["ask"], {"user": "xyz12", "dir": "/hpc/home/xyz12"})
@@ -129,7 +129,7 @@ class HealthTests(unittest.TestCase):
             "OK|/lab/ProteinMPNN", "NOACCESS|/g/spa/rfd4/.venv",
             "WHO|/g/spa/rfd4/.venv|/hpc/home/x|<script>alert(1)</script>",
             "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
-            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/PipelinePlain",
+            "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin", "OK|/g/tester/bd_kit",
         ])
         h = api.health(PROF, FakeTransport({"chk()": out}))
         self.assertEqual(h["tools"]["rfd4"]["advice"]["ask"]["user"], "scriptalert1script")
@@ -158,7 +158,7 @@ class HealthTests(unittest.TestCase):
         prof["tools"]["pyrosetta"] = {"env_path": "", "_note": "ask the lab"}
         out = "\n".join(["OK|/lab/ProteinMPNN", "OK|/g/spa/rfd4/.venv", "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
                           "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin",
-                          "OK|/g/tester/PipelinePlain"])
+                          "OK|/g/tester/bd_kit"])
         h = api.health(prof, FakeTransport({"chk()": out}))
         self.assertEqual(h["tools"]["pyrosetta"]["status"], "missing")
         self.assertEqual([p["status"] for p in h["tools"]["pyrosetta"]["problems"]], ["UNSET"])
@@ -172,7 +172,7 @@ class HealthTests(unittest.TestCase):
         prof["tools"]["seqkit"] = {"install_path": "/lab/seqkit", "source_bin": "/lab/seqkit/seqkit"}
         base = ["OK|/lab/ProteinMPNN", "OK|/g/spa/rfd4/.venv", "OK|/g/spa/hf", "OK|/g/spa/boltz_venv",
                 "OK|/g/tester/plain_runs", "OK|/cwork/tester/s", "OK|/g/tester/bin",
-                "OK|/g/tester/PipelinePlain", "OK|/lab/seqkit", "OK|/lab/seqkit/seqkit"]
+                "OK|/g/tester/bd_kit", "OK|/lab/seqkit", "OK|/lab/seqkit/seqkit"]
         out = "\n".join(base + ["MISSING|/g/tester/bin/seqkit"])
         h = api.health(prof, FakeTransport({"chk()": out}))
         self.assertEqual(h["tools"]["seqkit"]["status"], "missing")
