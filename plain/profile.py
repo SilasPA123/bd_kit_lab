@@ -8,6 +8,7 @@ the interesting part and it must not drift: a netid and a workdir end up inside 
 inside the string ssh hands to a remote login shell, so a space or a shell metacharacter in either
 is refused here, once, for every pipeline.
 """
+import io
 import json
 import re
 from pathlib import Path
@@ -33,8 +34,15 @@ def check(netid, workdir):
                            "e.g. abc12)" % (netid,))
     work = (workdir or "").rstrip("/")
     if not PATH_OK.match(work):
+        # Name the Windows cause: Git Bash rewrites an argument that looks like a posix path, so
+        # /hpc/group/... arrives as C:/Program Files/Git/hpc/group/..., and the person did type the
+        # right thing. This is the first wall a new Windows setup hits.
+        hint = ""
+        if ":" in (workdir or "") or "\\" in (workdir or ""):
+            hint = (". If you typed an absolute cluster path in Git Bash, it rewrote it: run the "
+                    "command again with MSYS_NO_PATHCONV=1, or use PowerShell")
         raise ProfileError("--workdir must be an absolute path with only letters, digits and "
-                           ". _ / @ + - (got %r)" % (workdir,))
+                           ". _ / @ + - (got %r)%s" % (workdir, hint))
     return work
 
 
@@ -70,5 +78,8 @@ def write_profile(netid, workdir, key, out, template=None, repo=None):
         # A placeholder that survives would reach the cluster as a literal directory name, so this
         # is a hard stop rather than a warning: the template grew a field this writer does not fill.
         raise ProfileError("unfilled placeholders remain: %s" % sorted(set(left)))
-    Path(out).write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
+    # newline="\n": write_text on Windows emits CRLF, and a profile a repo tracks would then show
+    # as modified every time git touches it. Same reason the stamp is written this way.
+    with io.open(str(out), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(prof, indent=2) + "\n")
     return prof
