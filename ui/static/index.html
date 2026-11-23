@@ -365,6 +365,10 @@ var S = {vmemo: {}, runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "l
              brief: {}, stages: [], notes: [], preset: null, missing: [], problems: [],
              adv: {}, plan: null, voided: false, sent: null, sending: false, planning: false,
              confirmText: "",
+             /* "<step index>:<param>" for a parameter the brief answers that the person asked to
+                set on the step anyway. Not derived from the value: copying the brief's answer in
+                makes the two equal, which is exactly the state that hides the box. */
+             unbrief: {},
              /* The pipeline composer. `stages` above IS the pipeline; `cat` is what can fill each
                 role, `flow` is the server's reading of the current list (nodes, edges, what else
                 could do each step, what fits in each gap), `sel` is the step the person clicked,
@@ -1469,15 +1473,61 @@ function briefHTML() {
       return '<li>' + (n.param ? '<b>' + esc(n.param) + '</b> ' : "") +
         (n.tool ? '<b>' + esc(n.tool) + '</b> ' : "") + esc(n.why || n.message) + '</li>'; }).join("") + '</ul>' : "");
 }
+/* Parameters the BRIEF answers for this step, read off the composer's own notes.
+   `pipeline.build` writes the brief's hotspots, target_chain and target_range onto the backbone
+   gate, so they are typed once and reach both the generator and the filter that checks it. It does
+   that SERVER side, at build time, and the step's own value stays empty until then: so this tab drew
+   three empty boxes directly underneath a brief that already held the answers, and the honest thing
+   to do with an empty box is fill it in. Twice, in two spellings (`target_range` here is
+   `target_span` there), is how a gate ends up measuring something the generator was not aimed at.
+   A field listed here is shown as answered instead, with where the answer came from, and `Set it
+   here` copies the value into the step so it can be overridden deliberately rather than by
+   accident. */
+function briefedParams(i) {
+  var st = S.d.stages[i], out = {};
+  if (!st) return out;
+  /* The MAPPING, not the notes, because a value gets here two ways and only one leaves a note:
+     `build` notes what it filled, while a preset was already expanded through `build` before this
+     tab saw the steps, so by then the parameter is non-empty and nothing was noted. Keyed on the
+     value still matching the brief, so an override typed here differs and the box comes back by
+     itself. */
+  var map = (S.d.cat && S.d.cat.brief_to_param && S.d.cat.brief_to_param[st.tool]) || {};
+  var notes = {};
+  ((S.d.flow && S.d.flow.notes) || []).forEach(function (n) {
+    if (n.stage === i && n.param) notes[n.param] = n;
+  });
+  Object.keys(map).forEach(function (field) {
+    var param = map[field], want = S.d.brief[field];
+    if (want == null || want === "") return;
+    /* `Set it here` copies the brief's answer into the step, so the value then MATCHES and this
+       would hide the box again, one click from the person and back. The reveal is therefore its own
+       fact, not inferred from the value. */
+    if (S.d.unbrief[i + ":" + param]) return;
+    if (String(st.params[param] == null ? "" : st.params[param]) !== String(want)) return;
+    out[param] = {param: param, field: field, value: String(want),
+                  message: (notes[param] || {}).message || ""};
+  });
+  return out;
+}
 function stageParamNames(i) {
   var st = S.d.stages[i];
-  if (!S.schema || !S.schema.tools[st.tool]) return {basic: [], adv: [], ps: {}};
-  var ps = S.schema.tools[st.tool].params, basic = [], adv = [];
+  if (!S.schema || !S.schema.tools[st.tool]) return {basic: [], adv: [], ps: {}, brief: {}};
+  var ps = S.schema.tools[st.tool].params, basic = [], adv = [], brf = briefedParams(i);
   Object.keys(ps).forEach(function (k) {
     if (st.wired && st.wired.param === k) return;      /* filled by the stage before it */
+    if (brf[k]) return;                                /* answered by the brief, said below instead */
     (ps[k].tier === "advanced" ? adv : basic).push(k);
   });
-  return {basic: basic, adv: adv, ps: ps};
+  return {basic: basic, adv: adv, ps: ps, brief: brf};
+}
+function briefedHTML(i, brf) {
+  var names = Object.keys(brf);
+  if (!names.length) return "";
+  return '<p class="wired">' + names.map(function (k) {
+    return 'Its <b>' + esc(k) + '</b> is ' + (brf[k].value === "" ? "left empty" :
+      '<code>' + esc(brf[k].value) + '</code>') + ', from the brief\'s <b>' + esc(brf[k].field) +
+      '</b> <button class="btn" data-unbrief="' + i + ':' + esc(k) + '">Set it here</button>';
+  }).join("<br>") + '</p>';
 }
 function stageHTML(i) {
   var st = S.d.stages[i], n = stageParamNames(i), probs = {};
@@ -1511,6 +1561,7 @@ function stageHTML(i) {
     swap + '<button class="btn" data-dropstage="' + i + '">Remove</button></div>' +
     (st.wired ? '<p class="wired">Its <b>' + esc(st.wired.param) + '</b> is filled by the chain: ' +
       esc(st.wired.note) + '.</p>' : "") +
+    briefedHTML(i, n.brief) +
     '<div class="fields">' + n.basic.map(function (k) {
       return fieldHTML(k, n.ps[k], st.params[k], probs, "cs" + i); }).join("") + '</div>' +
     (n.adv.length ? '<div class="advbar"><label class="check"><input type="checkbox" data-sadv="' + i + '"' +
@@ -1600,6 +1651,7 @@ function reindexAfter(delta, at) {
 }
 function insertStep(pos, tool) {
   S.d.stepNotes = [];                 /* they explained the pipeline as it was a moment ago */
+  S.d.unbrief = {};                   /* and so did the reveals: they are keyed by step index */
   reindexAfter(1, pos);
   S.d.stages.splice(pos, 0, {tool: tool, params: {}, after: null});
   S.d.sel = pos;
@@ -1617,6 +1669,7 @@ function removeStep(i) {
     else if (st.after > i) st.after -= 1;
   });
   S.d.stages.splice(i, 1);
+  S.d.unbrief = {};                   /* keyed by step index, so a removal invalidates all of them */
   if (S.d.sel >= S.d.stages.length) S.d.sel = null;
   voidChain(); refreshFlow();
 }
@@ -2154,6 +2207,21 @@ $("view-pipeline").addEventListener("click", function (e) {
   if (ins && !ins.disabled) {
     S.d.preset = null;
     insertStep(parseInt(ins.dataset.ins, 10), ins.dataset.instool);
+    return;
+  }
+  var ub = t.closest && t.closest("[data-unbrief]");
+  if (ub) {
+    /* Copy the brief's answer into the step, which both brings the box back (the composer only
+       fills a parameter the step leaves empty) and makes the override visible as a value rather
+       than as a silence. Nothing is cleared: starting from what the brief said is the point. */
+    var parts = ub.dataset.unbrief.split(":"), at2 = parseInt(parts[0], 10), nm = parts[1];
+    var note = briefedParams(at2)[nm];
+    if (note && S.d.stages[at2]) {
+      S.d.stages[at2].params[nm] = note.value;
+      S.d.unbrief[at2 + ":" + nm] = true;
+      S.d.sel = at2;
+      voidChain(); refreshFlow();
+    }
     return;
   }
   var node = t.closest && t.closest("[data-node]");

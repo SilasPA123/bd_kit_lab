@@ -226,14 +226,15 @@ def apply(brief, tool, staging=None):
 
     elif tool == "bindcraft":
         # BindCraft reads the target from INSIDE its settings file, which is uploaded as one opaque
-        # file: nothing rewrites a path in it the way the rfd3 adapter rewrites its spec. So a local
-        # target would be written into the settings as a path that does not exist on the cluster,
-        # and BindCraft would fail minutes into a GPU job. Said here instead.
-        if not v["target"].startswith("/"):
-            return {}, [], [_problem(
-                "target", "bindcraft reads the target from inside its settings file, so the target "
-                "has to be a path on the cluster (starting with /). A local file works for rfd1, "
-                "rfd3 and rfd4, which upload it.")]
+        # file. That used to mean a local target was written into the settings as a path that does
+        # not exist on the cluster, so a local file was REFUSED here: the only generator a brief
+        # could not drive from a file on this machine, or from a fetched accession. The adapter now
+        # repoints `starting_pdb` at the uploaded copy, the way it already did for rfd3's spec, so
+        # the target travels as an ordinary file parameter and both kinds of path work.
+        params["pdb"] = v["target"]
+        note("pdb", params["pdb"], "bindcraft reads the target from inside its settings, so the "
+             "uploaded copy's path is written into starting_pdb inside the job, in the script you "
+             "review. An absolute cluster path is left exactly as it is")
         params["settings"] = _write(staging, "bindcraft_%s.json" % v["name"], _bindcraft_settings(v))
         note("settings", params["settings"], "bindcraft reads one settings file: the target, the "
              "hotspots as bare numbers (no chain letter, which is how it spells them), the length "

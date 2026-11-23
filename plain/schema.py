@@ -209,12 +209,22 @@ SCHEMA = {
                    required=True, upload=True),
         advanced=P("file", "Advanced settings JSON.", required=True, upload=True),
         filters=P("file", "Filters JSON. Left out, BindCraft uses its own default set.", upload=True),
+        pdb=P("file", "The target structure. Given here it is uploaded and the settings file's "
+                      "starting_pdb is repointed at the uploaded copy, in the script you review, so "
+                      "a local file or one fetched by accession works. Left out, whatever path the "
+                      "settings already name is used as it is.",
+              upload=True, role="structure"),
         script=P("choice", "bindcraft.py is single target; bindcraft_dual.py is the dual-target driver.",
                  default="bindcraft.py", choices=("bindcraft.py", "bindcraft_dual.py")),
     ),
     "bindcraft2": dict(
         config=P("file", "Campaign JSON, run through the `design` subcommand.", upload=True,
                  one_of="invocation"),
+        pdb=P("file", "The target structure, uploaded and written into the campaign's target_path, "
+                      "in the script you review. Only with a config, and only when that config "
+                      "names exactly one target: one file cannot say which of two it replaces, so "
+                      "the job refuses instead of repointing the first.",
+              upload=True, role="structure"),
         args=P("raw", "Full argument string for the CLI instead of a campaign JSON.",
                one_of="invocation", placeholder="--help"),
         extra=_EXTRA,

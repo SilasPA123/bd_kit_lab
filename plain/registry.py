@@ -96,6 +96,8 @@ REGISTRY = {
         best_for=["binder"],
         params=dict(settings="target settings JSON (required)", advanced="advanced settings JSON (required)",
                     filters="filters JSON; left out BindCraft uses its own default set",
+                    pdb="target structure; uploaded, and the settings file's starting_pdb is "
+                        "repointed at the uploaded copy inside the job",
                     script="bindcraft.py (default, single target) | bindcraft_dual.py (dual-target driver)"),
         outputs="<design_path>/Accepted, Trajectory, stats CSVs",
         notes="Runs in the shared conda env /opt/apps/rhel9/miniconda3-4/envs/BindCraft.",
@@ -105,6 +107,9 @@ REGISTRY = {
         summary="BindCraft 2 (own uv venv, own AF2 weights). Currently on hold for dual-target work.",
         best_for=["binder"],
         params=dict(config="campaign JSON (required unless args= is given)",
+                    pdb="target structure; uploaded, and written into the config's single "
+                        "targets[].target_path inside the job. Refused when the config names more "
+                        "than one target",
                     args="full CLI argument string instead of a campaign JSON",
                     extra="key=value overrides"),
         outputs="see campaign JSON",

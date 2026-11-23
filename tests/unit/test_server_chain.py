@@ -76,11 +76,34 @@ class BriefRouteTests(Base):
         self.assertEqual(j["params"], {})
         self.assertEqual([p["param"] for p in j["problems"]], ["hotspots"])
 
-    def test_bindcraft_refuses_a_local_target_before_the_gpu_is_booked(self):
+    def test_bindcraft_takes_a_local_target_and_says_how_it_reaches_the_cluster(self):
+        """This route used to REFUSE a local target, and that refusal was the whole reason bc1 and
+        bc2 were the two generators with no accession fetch beside a target: the fetch downloads to
+        this machine, and a local path written inside bindcraft's settings JSON named nothing the
+        cluster has. The adapter repoints `starting_pdb` at the uploaded copy now, so the target is
+        an ordinary file parameter, and the note is what says so before a GPU is booked."""
         local = str(ROOT / "tests" / "snapshots" / "profile_frozen.json")
         j = self.post("/api/brief/apply", {"tool": "bindcraft", "brief": dict(BRIEF, target=local)}).json()
-        self.assertFalse(j["ok"])
-        self.assertIn("inside its settings file", j["problems"][0]["message"])
+        self.assertTrue(j["ok"], j["problems"])
+        self.assertEqual(j["params"]["pdb"], local)
+        why = [n["why"] for n in j["notes"] if n["param"] == "pdb"]
+        self.assertTrue(why, "a path that moves between machines has to say where it lands")
+        self.assertIn("starting_pdb", why[0])
+
+    def test_the_target_is_offered_to_the_viewer_and_the_fetch_on_every_generator(self):
+        """One assertion for the thing that was missing, derived rather than listed: the accession
+        box and the structure picker are both offered on a parameter with `role="structure"`, so a
+        generator without one cannot be given a target by either, whatever the form looks like."""
+        j = self.c.get("/api/schema", headers=self.h).json()
+        for tool in ("rfd1", "rfd3", "rfd4", "bindcraft", "bindcraft2"):
+            ps = j["tools"][tool]["params"]
+            structural = [k for k, v in ps.items() if v.get("role") == "structure"]
+            self.assertEqual(len(structural), 1,
+                             "%s has %r with role=structure; the page takes the first, so exactly "
+                             "one is the contract" % (tool, structural))
+            self.assertTrue(ps[structural[0]]["upload"],
+                            "%s: a fetched or picked file is local, so the field has to upload"
+                            % tool)
 
 
 class LinkRouteTests(Base):

@@ -73,17 +73,25 @@ def rfd3(p, t, out, prof):
     venv = t["venv_path"]
     # A spec embeds an absolute path to its input PDB, which cannot be known before upload.
     # If `pdb` is given, point every entry at the uploaded copy.
+    #
+    # Into the run's own out/, never back over the spec it read (2026-11-23). A spec given as a
+    # local path is uploaded first, so rewriting that copy was harmless and that is the only way the
+    # brief ever produced one; a spec given as a CLUSTER path is not copied anywhere, and rewriting
+    # it edits the file where it lies, which may be a shared one. `|| exit 1` for the same reason as
+    # bindcraft below: there is no `set -e`, and the epilogue's `rc=$?` reads only the last command.
     repoint = ""
     if p.get("pdb"):
+        spec_used = "%s/spec_used.json" % str(out).rstrip("/")
         repoint = (
-            "%s/bin/python - <<'SPEC_EOF'\n"
+            "%s/bin/python - <<'SPEC_EOF' || exit 1\n"
             "import json\n"
             "s = json.load(open(%r))\n"
             "for k in s: s[k]['input'] = %r\n"
             "json.dump(s, open(%r, 'w'), indent=2)\n"
-            "print('spec input ->', %r)\n"
+            "print('spec ->', %r, 'with input ->', %r)\n"
             "SPEC_EOF\n"
-        ) % (q(venv), spec, p["pdb"], spec, p["pdb"])
+        ) % (q(venv), spec, p["pdb"], spec_used, spec_used, p["pdb"])
+        spec = spec_used
     step = p.get("step_scale", 3.0)
     gamma = p.get("gamma_0", 0.2)
     patch = (
@@ -122,13 +130,40 @@ def _conda(conda_sh, env):
 def bindcraft(p, t, out, prof):
     settings, adv = _req(p, "settings", "bindcraft"), _req(p, "advanced", "bindcraft")
     filters = (" --filters %s" % q(p["filters"])) if p.get("filters") else ""
+    # BindCraft reads the target from INSIDE the settings JSON, and an uploaded JSON is opaque:
+    # nothing rewrote a path in it, so a local file (how every target starts, and what a fetch by
+    # accession produces) named a path that does not exist on the cluster. `pdb` makes the target a
+    # real parameter, uploaded like any other file, and `starting_pdb` is repointed at the uploaded
+    # copy here, in the script you review. Same move as rfd3's spec `input` above.
+    #
+    # `|| exit 1` is not decoration: there is no `set -e`, and `rc=$?` in the epilogue reads only the
+    # LAST command, so without it a failed rewrite would be followed by a full GPU run against the
+    # path it failed to replace.
+    #
+    # It writes a NEW file into the run's own `out/` and runs that, never back over the input. A
+    # settings file given as a local path is uploaded, so rewriting it in place would be harmless,
+    # but one given as a cluster path usually lives in the shared install directory
+    # (.../bindcraft/example/), and rewriting THAT edits another person's file for everybody. The
+    # copy is also the honest record: the run directory holds the settings the job actually used.
+    repoint, settings_used = "", settings
+    if p.get("pdb"):
+        settings_used = "%s/settings_used.json" % str(out).rstrip("/")
+        repoint = (
+            "python - <<'BC_TARGET_EOF' || exit 1\n"
+            "import json\n"
+            "s = json.load(open(%r))\n"
+            "s['starting_pdb'] = %r\n"
+            "json.dump(s, open(%r, 'w'), indent=4)\n"
+            "print('settings ->', %r, 'with starting_pdb ->', %r)\n"
+            "BC_TARGET_EOF\n"
+        ) % (settings, p["pdb"], settings_used, settings_used, p["pdb"])
     # script: bindcraft.py (single target) or bindcraft_dual.py (the dual-target driver).
-    return _conda(t["conda_sh"], t["conda_env"]) + (
+    return _conda(t["conda_sh"], t["conda_env"]) + repoint + (
         "cd %s\npython -u %s --settings %s --advanced %s%s\n"
-    ) % (q(t["install_path"]), q(p.get("script", "bindcraft.py")), q(settings), q(adv), filters)
+    ) % (q(t["install_path"]), q(p.get("script", "bindcraft.py")), q(settings_used), q(adv), filters)
 
 
-bindcraft.FILE_PARAMS = ["settings", "advanced", "filters"]
+bindcraft.FILE_PARAMS = ["settings", "advanced", "filters", "pdb"]
 
 
 def bindcraft2(p, t, out, prof):
@@ -139,13 +174,38 @@ def bindcraft2(p, t, out, prof):
     """
     # `config` is the campaign JSON and must go through the `design` subcommand
     # (`bindcraft design campaign.json`); `args` stays free-form for anything else.
-    args = p.get("args") or ("design " + q(_req(p, "config", "bindcraft2")))
-    return (
+    config_used = p.get("config")
+    # The same opacity as bindcraft above, one level deeper: BC2's campaign JSON names its target
+    # under `targets[].target_path`, a LIST. One uploaded file cannot say which entry it replaces,
+    # so a config with two targets is REFUSED rather than having its first entry repointed: that
+    # would run perfectly, against a target the person did not choose, with their uploaded file
+    # ignored. Only `config` is rewritten; with a free-form `args` there is no JSON to rewrite.
+    repoint = ""
+    if p.get("pdb") and p.get("config"):
+        # Into the run's own out/, never back over the input: the same rule as bindcraft above, and
+        # here the input is as likely as not a campaign file the person keeps in their repo.
+        config_used = "%s/campaign_used.json" % str(out).rstrip("/")
+        repoint = (
+            "%s/.venv/bin/python - <<'BC2_TARGET_EOF' || exit 1\n"
+            "import json, sys\n"
+            "c = json.load(open(%r))\n"
+            "ts = c.get('targets') or []\n"
+            "if len(ts) != 1:\n"
+            "    sys.exit('this campaign names %%d targets, so one uploaded pdb cannot say which "
+            "target_path to replace: write absolute cluster paths into the config instead'"
+            " %% len(ts))\n"
+            "ts[0]['target_path'] = %r\n"
+            "json.dump(c, open(%r, 'w'), indent=2)\n"
+            "print('campaign ->', %r, 'with target_path ->', %r)\n"
+            "BC2_TARGET_EOF\n"
+        ) % (t["install_path"], p["config"], p["pdb"], config_used, config_used, p["pdb"])
+    args = p.get("args") or ("design " + q(config_used or _req(p, "config", "bindcraft2")))
+    return repoint + (
         "export BINDCRAFT_AF2_PARAMS=%s\ncd %s\n%s/.venv/bin/bindcraft %s %s\n"
     ) % (q(t["weights_path"]), q(t["install_path"]), q(t["install_path"]), args, p.get("extra", ""))
 
 
-bindcraft2.FILE_PARAMS = ["config"]
+bindcraft2.FILE_PARAMS = ["config", "pdb"]
 
 
 # ------------------------------------------------------------------ sequence

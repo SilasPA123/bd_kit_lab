@@ -175,8 +175,15 @@ def catalogue(health=None):
                 "gpu": bool(r.get("gpu", True)), "role": role_of(name),
                 "describes": name in _DESCRIBE}
 
+    # `brief_to_param` is BRIEF_TO_PARAM as data, because a form needs it to know that a step's
+    # parameter is the brief's answer rather than a question of its own. There are two ways a value
+    # gets there and only one of them leaves a note: `build` notes what IT filled, while a preset
+    # has already been expanded through `build` before the editor sees it, so by then the parameter
+    # is non-empty and nothing is noted. Both have to look the same on screen or the same question
+    # is asked twice, in two spellings (`target_range` in the brief, `target_span` on the gate).
     out = {"roles": [], "filters": [entry(f) for f in filters()],
-           "multi_input": list(MULTI_INPUT), "brief_fields": sorted(brief_mod.FIELDS)}
+           "multi_input": list(MULTI_INPUT), "brief_fields": sorted(brief_mod.FIELDS),
+           "brief_to_param": {t: dict(m) for t, m in BRIEF_TO_PARAM.items()}}
     for role in ROLES:
         title, why = ROLE_TITLES.get(role, (role, ""))
         names = by_role(role)
@@ -370,7 +377,12 @@ def build(pipeline, staging=None):
                 s["params"][param] = str(val)
                 why = BRIEF_WHY.get((s["tool"], param)) or (
                     "so this gate is about the same residues the generator was aimed at")
+                # `field` and `value` are here so a form can show the param as ANSWERED instead of
+                # drawing an empty box beside a brief that already holds the answer. Without them
+                # the only machine-readable part of this note was the parameter's name, and an
+                # editor was left parsing the sentence to find out which brief field to point at.
                 notes.append({"stage": s["index"], "tool": s["tool"], "param": param,
+                              "field": field, "value": str(val),
                               "message": "taken from the brief's %s: %s" % (field, why)})
 
     stages = [{"tool": s["tool"], "params": dict(s["params"]), "after": s.get("after"),
