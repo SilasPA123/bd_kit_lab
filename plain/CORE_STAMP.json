@@ -36,7 +36,7 @@
     "scripts/filter_backbones.py": "b9c4a19ded7e07017fe9979a99ceb9fc1398a1b4db59b3ceadd457ffea0c2e2c",
     "scripts/filter_seqs.py": "1f9bda940e641ed458cd6d7f14f97ce36d8ce9798cccc753e72c1b6bd62e36c2",
     "scripts/filter_structures.py": "35f64e0ed8fdb7d75cef969f477c2cca46ea4e06b7125ee45501decf7e73dfad",
-    "scripts/fold_esmfold2.py": "14e39929bcec538a339e8b9102afae17dd9727c65e7c67d096656b5540e58797",
+    "scripts/fold_esmfold2.py": "8613b0fe4a608956fbf31b394e3a969e612fcec42b36555815c874a7f33ef685",
     "scripts/make_af3_inputs.py": "2a94ace53b104a04fe83e0e59b2e3c70c09658470028d9588f8be4ab0ac9e919",
     "scripts/protonpotts_design.py": "90cc81f80e6c05f1ffbd868ea6faae0beb61b5999a222f06c05b4f81f7d5e7e4",
     "scripts/protonpotts_eval.py": "8bf94c75f6146ad67928cb55d154b4d464b85471bc6a5205e5d769fb6d3f6732",
@@ -47,6 +47,6 @@
     "site_profile.json": "437dec6fd2987463eee30623925652ca9c9f75a990a03271e170708a94022a8b"
   },
   "scripts": "all",
-  "source_commit": "204288c",
+  "source_commit": "257667b",
   "source_dir": "C:\\Users\\spa29\\Desktop\\Pipelines\\bd_core"
 }
