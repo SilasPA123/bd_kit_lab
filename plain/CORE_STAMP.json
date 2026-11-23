@@ -17,7 +17,7 @@
     "plain/pipeline.py": "235d382f71564d79e9a8d4fbd7fa9dfbd6b4a25427f26cafa56067f6459eeb67",
     "plain/plan.py": "925c614b8f21a59b0d95eb84195c25373a67980092b0151ba3f96b2534284be0",
     "plain/presets.py": "61ff19b9c775187acc5cd4788e773b073c80a855421bb2f5d0adf8127781a082",
-    "plain/profile.py": "d9c8badb3adc49b2d6820f0ff41bd1328d1deef6bb050e245d0b0153d8127198",
+    "plain/profile.py": "13caed7755cb98ae69e557f2a1bf10b5d2f515a66506b91a832d80cf00e87ae5",
     "plain/recommend.py": "80739803ed26faef61af70243d8b528d349798544aedab7e7dc38b67d7ad468b",
     "plain/registry.py": "54a385d891ca6309e3a427b067f3b2d408c338dcc40130dfb21875e56e107b51",
     "plain/render.py": "dbcfddaf2c1154725d0f9fb47590722ef721652c1e1ca03a697ee6015e5d5c38",
@@ -42,9 +42,10 @@
     "scripts/rfd3_to_pdb.py": "e157dff28e2d701ead7af52fdd478e6c5bd567d0fea8a3edb30599f5b25ca34b",
     "scripts/rfd4_make_spec.py": "fa6908e320ded1357bf8c9d30d07072ef2fdba7c35f17030c7ccdc314b386d4c",
     "scripts/rfd4_make_vhh_spec.py": "0e7b8bcba151aac765e6091deb2b7d161286bc4030e38462840cb524f0f6a596",
-    "setup_profile.py": "85b9593f2ddc52858185083789fa1ae886a439ba34b994951559e42d64b8504e",
-    "site_profile.json": "ee5f9924d840e71d230f1eb197387ad343697cf642d6fa0f230ca438c540e0d2"
+    "setup_profile.py": "cb3107cda4ca10e1a424408591f974f2af8b68189af53c4fa453dec602e5bdcf",
+    "site_profile.json": "437dec6fd2987463eee30623925652ca9c9f75a990a03271e170708a94022a8b"
   },
-  "source_commit": "5605e3f",
+  "scripts": "all",
+  "source_commit": "357e301",
   "source_dir": "C:\\Users\\spa29\\Desktop\\Pipelines\\bd_core"
 }

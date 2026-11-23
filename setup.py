@@ -377,7 +377,10 @@ def step6_dirs(prof, netid, key, host):
 
 def step7_push():
     step(7, "Copy the job scripts to your directory ON THE CLUSTER")
-    say("`launch.py push` copies this kit's scripts/ folder into your own bd_kit directory.")
+    # Read from the profile rather than naming a directory: the cluster directory is this kit's
+    # folder name, so a colleague who cloned into something else would be told the wrong path.
+    dest = json.loads(PROFILE.read_text(encoding="utf-8"))["ssh"]["remote_repo_dir"]
+    say("`launch.py push` copies this kit's scripts/ folder into %s on the cluster." % dest)
     say("It writes only inside your own space, and overwrites its own earlier copy.")
     if not confirm("Push them?", True):
         say("  Skipped. Tools that need those scripts will fail until you run `python launch.py push`.")

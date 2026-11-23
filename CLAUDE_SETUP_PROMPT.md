@@ -95,7 +95,10 @@ directory the person already uses if they have one.
 
 ## Phase 5: Create the directories, then find out what this person can actually use
 1. **CONFIRM**, then create the person's own directories in one ssh call:
-   `mkdir -p <workdir>/plain_runs <workdir>/plain_bin <workdir>/msa_cache <workdir>/bd_kit /cwork/<netid>/scratch/plain`
+   `mkdir -p <workdir>/plain_runs <workdir>/plain_bin <workdir>/msa_cache <repo_dir> /cwork/<netid>/scratch/plain`,
+   where `<repo_dir>` is whatever `ssh.remote_repo_dir` says in the profile you just wrote. Read it from the file
+   rather than typing a name: it is `<workdir>/<the folder this kit was cloned into>`, so two kits on one account
+   never share a directory, which is how one pipeline ended up running another's entrypoint for weeks.
 2. `python plain_api.py health`. This tests every path in the profile AS THIS USER (read, execute, write) and gives each tool a
    status: `ok`, `blocked` (exists but this user cannot read or execute it), `missing`, `unwired`.
    Also run `python plain_api.py runs --days 7` and `python plain_api.py queue`.
@@ -112,7 +115,7 @@ directory the person already uses if they have one.
 5. If `user_paths_ok` is false, stop: the working directory is not writable or does not exist. Fix that before going on.
 
 ## Phase 6: Put the cluster-side scripts in place and run one harmless job
-1. **CONFIRM**, then `python launch.py push` (copies `scripts/` into `<workdir>/bd_kit`; it writes only in their own space).
+1. **CONFIRM**, then `python launch.py push` (copies `scripts/` into `ssh.remote_repo_dir`; it writes only in their own space).
 2. **CONFIRM**, then `python launch.py setup-bin` (dry listing) and, after they agree, `python launch.py setup-bin --yes`. This
    copies about 30 MB of CPU utilities (mmseqs, cd-hit, seqkit) into `<workdir>/plain_bin` and makes the copies executable.
 3. Smoke test on a CPU node (no GPU, tiny): dry run first and show it:

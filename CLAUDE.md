@@ -12,8 +12,9 @@ copy of `bd_kit` (which was `pipeline_plain`), and `bd_` is the binder-design fa
 Until now this kit pushed its `scripts/` into the SAME cluster directory as the toolbox it was copied from. That was
 harmless only by luck: this copy is a strict superset today, the six scripts both push are byte-identical, and nothing
 checks that. The identical arrangement between two other pipelines had already gone wrong in silence, one of them
-running the other's entrypoint for weeks, so this one was separated before it could. A colleague setting up a fresh
-machine now gets `<workdir>/bd_kit`, and `setup.py` says so.
+running the other's entrypoint for weeks, so this one was separated before it could. A colleague setting up a fresh machine
+gets `<workdir>/<the folder they cloned into>`, because `write_profile` defaults the cluster directory to that
+folder's name (`--repo-dir` overrides it), so two kits on one account cannot share a directory by accident.
 
 Kit version: built 2026-11-11 from the lab's working toolbox. Tool status below is a snapshot; the live truth is
 `python plain_api.py health`.
