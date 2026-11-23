@@ -267,7 +267,13 @@ Things that bite (details in the registry notes):
 - `boltz` does not take the AF3 JSON that `make-inputs` produces; it has its own YAML/FASTA input.
 - `mosaic` and `colabdesign` are libraries: the adapter runs a Python script that you write, with `$OUT` exported.
 - `bindcraft`/`bindcraft2` change into the owner's install directory; give absolute paths in settings files.
-- `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast. For a COMPLEX it does write ipTM,
+- `esmfold2` single-chain ipTM comes back `None`; judge complexes with AF3/AlphaFast.
+  That sentence was TRUE of the campaign pipelines' copy of the driver and FALSE of this kit's
+  until 2026-11-23: the fork reports 0.0 for one chain, the coercion to `None` is what makes
+  `inject_metrics` omit the row, and only the campaign copies had it. So a monomer folded by
+  this kit wrote `ipTM 0.000`, which is not "no interface" but a number that sorts below every
+  real complex, while `plain/metrics.py` was deliberately keeping a monomer's ipTM null one
+  layer up. Fixed in the merged driver and pinned by a test in bd_core. For a COMPLEX it does write ipTM,
   but low: 0.20 to 0.47 on four backbones that had passed the hotspot gate, because it folds from one sequence with no MSA.
   Screen on binder pLDDT and leave ipTM to AF3.
 - **pLDDT had two units here, and it was fixed at the source on 2026-11-23.** AF3 writes 69.71, 91.96, 97.29;

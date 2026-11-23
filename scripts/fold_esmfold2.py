@@ -26,6 +26,18 @@ meant "keep the good ones" after one copy and "keep nothing" after the other, wi
 a confident short list. `scripts/_metrics.py` still converts a fractional file it is handed, for
 CIFs already on disk, and says so when it does; a file written here never needs it.
 
+One file per design, one chain means no interface. Two rules the consumers depend on:
+
+  ONE CIF PER DESIGN unless --keep-all-samples. With more than one diffusion sample the fork
+  returns one result per sample; they are ranked by ipTM and only the best is written. Every
+  consumer counts files to count designs, and three of them glob `*.cif` or `*_model.cif` with
+  no exclusion at all, so a second file beside the first becomes a second design: an extra row
+  in the metrics CSV, an extra hotspot measurement, an extra number in the funnel.
+  ipTM IS OMITTED FOR A SINGLE CHAIN. The fork reports 0.0, which is not "no interface" but a
+  number that sorts below every real complex, so a monomer fold would read as a bad binder
+  instead of as not applicable. `_metrics.py` keeps a monomer's ipTM null for that same reason;
+  this is the end that has to produce the null.
+
 Requires the ESMFold2 venv (Biohub `esm` and `transformers` forks), NOT the main pipeline venv,
 which has fair-esm and will import the wrong package. Call it as
 
@@ -35,6 +47,7 @@ which has fair-esm and will import the wrong package. Call it as
         --hf-cache-dir /path/to/esmfold2_cache
         [--num-loops 3] [--num-sampling-steps 50] [--num-diffusion-samples 1] [--seed 0]
         [--model-label ESMFold2] [--prediction-type single] [--write-runtime]
+        [--keep-all-samples]
 
 Output layout mirrors AF3 and AlphaFast, so a filter written for one reads the other:
 
@@ -390,6 +403,13 @@ def fold_one(
             offset += n
         ptm = float(res.ptm) if hasattr(res, "ptm") else None
         iptm = float(res.iptm) if hasattr(res, "iptm") else None
+        # A single chain has no interface, and the fork reports 0.0 rather than nothing for it.
+        # None is what makes inject_metrics OMIT the row, so a reader records NA instead of a
+        # zero that sorts below every real complex. _metrics.py keeps a monomer's iptm null for
+        # the same reason; this is the end that has to produce the null. The campaign copies all
+        # had this line and the kit lineage did not, so a monomer fold here wrote ipTM 0.000.
+        if len(chains) <= 1:
+            iptm = None
         outs.append((cif_str, plddt_per_chain, ptm, iptm))
     # best sample first (iptm, then ptm); the rest keep their order
     outs.sort(key=lambda o: ((o[3] if o[3] is not None else -1.0), (o[2] if o[2] is not None else -1.0)), reverse=True)
@@ -410,6 +430,7 @@ def process_backbone(
     model_label: str = "ESMFold2",
     prediction_type: str = "single",
     write_runtime: bool = False,
+    keep_all_samples: bool = False,
 ) -> tuple[int, int]:
     """Fold all JSONs in backbone_dir. Returns (done_count, fail_count)."""
     import time
@@ -449,6 +470,10 @@ def process_backbone(
         if not chains:
             print(f"  [SKIP] {stem}: no sequences in JSON", file=sys.stderr)
             fail_count += 1
+            # Recorded, like any other failure: a benchmark that drops this row reports a
+            # smaller denominator than the one it actually ran.
+            _record(stem, datetime.datetime.now().isoformat(timespec="seconds"),
+                    0.0, 1, "", str(json_path))
             continue
 
         t0 = time.time()
@@ -463,7 +488,14 @@ def process_backbone(
                 seed=seed,
                 ligands=ligands,
             )
+            # One file per design by default, the best sample, because that is what every
+            # consumer's glob counts as a design. Three of them match `*_model.cif` or even
+            # `*.cif` with no exclusion at all, so a second file beside the first silently
+            # becomes a second design: an extra row in the metrics CSV, an extra hotspot
+            # measurement, an extra entry in the funnel count. --keep-all-samples asks for them.
             for k, (c_str, c_pl, c_ptm, c_iptm) in enumerate(outs):
+                if k and not keep_all_samples:
+                    break
                 # topology first, then the metrics: inject_topology rebuilds its blocks from the
                 # `_atom_site` rows, and inject_metrics appends after everything.
                 c_str = inject_topology(c_str)
@@ -527,6 +559,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="what this run is, for the sidecars: single, monomer, complex, binder")
     ap.add_argument("--write-runtime",         action="store_true",
                     help="write per-prediction runtime and provenance JSON under <out>/.runtime/")
+    ap.add_argument("--keep-all-samples",      action="store_true",
+                    help="with --num-diffusion-samples > 1, also write the samples that were "
+                         "not the best as <design>_sample<k>_model.cif. OFF by default: a "
+                         "consumer counting *.cif reads each of them as another design")
     ap.add_argument("--allow-download",        action="store_true",
                     help="permit contacting HuggingFace (default: offline, cache only)")
     return ap
@@ -571,6 +607,7 @@ def main() -> None:
             model_label=args.model_label,
             prediction_type=args.prediction_type,
             write_runtime=args.write_runtime,
+            keep_all_samples=args.keep_all_samples,
         )
         total_done += done
         total_fail += fail
