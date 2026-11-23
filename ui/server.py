@@ -674,7 +674,7 @@ def main():
     import uvicorn
     # A demo must start on a machine that has never been set up: `cluster_profile.json` is written by
     # the setup, and refusing to start without one would shut the door on the person most likely to
-    # want a look first. demo.profile falls back to the shared lab_profile with its placeholders.
+    # want a look first. demo.profile falls back to the shared site_profile with its placeholders.
     prof = demo_mod.profile(a.profile) if a.demo else core.load_profile(a.profile)
     token = secrets.token_urlsafe(24)
     # Reading and writing use different objects on purpose: everything the page reads goes through a

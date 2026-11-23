@@ -18,6 +18,31 @@ machine now gets `<workdir>/bd_kit`, and `setup.py` says so.
 Kit version: built 2026-11-11 from the lab's working toolbox. Tool status below is a snapshot; the live truth is
 `python plain_api.py health`.
 
+## The engine comes from bd_core now (2026-11-23)
+`plain/` and 15 of the files in `scripts/` are **vendored** from the `bd_core` repo
+(`../bd_core`, GitHub `SilasPA123/bd_core`). They are not this repo's to change. Every path
+bd_core owns is listed in `plain/CORE_STAMP.json`; anything not in that list belongs to this kit.
+
+    python ../bd_core/sync_core.py --check --into .     # fails if a vendored file was edited here
+    python ../bd_core/sync_core.py --into . --yes       # pull the current bd_core
+
+To change an adapter, the registry or a shared script, change it in `bd_core`, run its tests there,
+then re-sync. Editing it here works, ships, and comes back as `EDITED` on the next check, which is
+exactly how 51 files ended up sharing a name across the pipelines with 27 of them drifting.
+
+Why this kit was the first consumer: it had the engine that was ahead (`by_role`, the four filter
+adapters, per-tool walltime, the chained-stage prelude), so `bd_core` was taken from here, and its
+526 tests with `skipped 0` are the proof that vendoring changed no rendered text.
+
+`lab_profile.json` is gone. The template is now `site_profile.json`, vendored, one copy for every
+pipeline, and `setup_profile.py` is only the command line: the filling and the netid/workdir
+validation live in `plain/profile.py`.
+
+One trap: this repo's working copy had CRLF endings despite its own `.gitattributes` saying
+`eol=lf`, so every vendored file looked modified and `--check` would have cried wolf on all of them.
+It was renormalised (`git rm --cached -r . && git reset --hard`). If `--check` ever reports every
+file at once, suspect line endings before suspecting content.
+
 ## What this is
 A toolbox, deliberately NOT a fixed pipeline. Each tool is a self-contained step. You pick tools per problem
 (`recommend`), render the job as text (dry run), show it to the person, and only after their go-ahead submit it.
@@ -39,7 +64,7 @@ the login node.
                          `unittest discover` prints `OK (skipped=50)` and those 50 ARE the console
 - `launch.py`            local CLI: tools, recommend, doctor, run, plan, make-inputs, setup-bin, push, status, logs, optimize
 - `plain_api.py`         READ-ONLY CLI over the API: me, health, runs, queue, log, script, outputs, fetch (download)
-- `lab_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
+- `site_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
 - `setup_profile.py`     writes `cluster_profile.json` (this person's profile, git-ignored) from the template
 - `plain/registry.py`    catalogue of every tool (`wired` = has an adapter), params and notes
 - `plain/schema.py`      the same parameters, typed: type, default, choices, bounds, basic/advanced, uploaded or not.
@@ -157,7 +182,7 @@ the login node.
                          `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
 - `plain/demo.py`        demo mode: `ui/server.py --demo` (or `plain-console.sh --demo`, `Plain Console.bat --demo`)
                          swaps the transport for one that answers every read from fixtures, so the whole console
-                         works with NO cluster and no setup (it falls back to `lab_profile.json` when there is no
+                         works with NO cluster and no setup (it falls back to `site_profile.json` when there is no
                          `cluster_profile.json`, so a fresh clone can open it). No writer is created, so submitting
                          and cancelling are impossible rather than merely refused. Real: the schema, validation,
                          `/api/preview` (the actual renderer), the plan, the structure viewer for a local file, the
@@ -200,7 +225,7 @@ On the cluster each run lives in `<runs.base_dir>/<run_id>/` with `inputs/`, `ou
    memory. Verify total length and domain boundaries before using one as a target. Residue numbers in hotspots and contigs
    refer to the ORIGINAL numbering of the input structure.
 10. **Secrets.** Never print, copy, upload or commit a private key, token or password. You may show a `.pub` key. Do not put
-    e-mail addresses or keys into `lab_profile.json` or any file that will be shared.
+    e-mail addresses or keys into `site_profile.json` or any file that will be shared.
 11. **Windows.** Use PowerShell, or set `MSYS_NO_PATHCONV=1` in Git Bash: otherwise Git Bash rewrites arguments that start
     with `/` (a cluster path becomes `C:/Program Files/Git/...`). File names given to `-p` must have no spaces or shell
     metacharacters (uploads refuse them). Scripts piped to the cluster must be sent as UTF-8 bytes with LF endings (the code

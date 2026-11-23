@@ -109,7 +109,7 @@ class NetIdTests(unittest.TestCase):
 
 class UnshippedPathTests(unittest.TestCase):
     def setUp(self):
-        self.prof = json.loads((ROOT / "lab_profile.json").read_text())
+        self.prof = json.loads((ROOT / "site_profile.json").read_text())
 
     def test_the_key_is_present_and_empty_not_deleted(self):
         """Present, so the tool block still documents what it needs; empty, so health can say so.
@@ -187,7 +187,7 @@ class Esmfold2PinTests(unittest.TestCase):
             self.assertIn("IGNORED", params[key], key)
 
     def test_the_profile_note_says_the_values_are_dead_config(self):
-        for name in ("lab_profile.json", "cluster_profile.json"):
+        for name in ("site_profile.json", "cluster_profile.json"):
             prof = json.loads((ROOT / name).read_text(encoding="utf-8"))
             note = prof["tools"]["esmfold2"]["_revision_note"]
             self.assertIn("Dead config", note, name)

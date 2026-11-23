@@ -457,7 +457,7 @@ short GPU job into an empty output directory.
 8. **Built, 2026-11-19.** Demo mode (`--demo`, `plain/demo.py`): the console against fixtures, with no cluster
    and no setup. It swaps exactly one object, the transport, so every read path runs its real code; it creates
    no writer, so submitting and cancelling are impossible rather than refused; and it falls back to
-   `lab_profile.json`, so a folder that has never been set up can still open it. The launchers let `--demo`
+   `site_profile.json`, so a folder that has never been set up can still open it. The launchers let `--demo`
    past their "this machine is not set up yet" gate for that reason.
 
    The design question here was not how to fake a cluster but how to make the fake impossible to mistake for

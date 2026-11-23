@@ -99,7 +99,7 @@ class HealthTests(unittest.TestCase):
         safe only while the check KIND follows the profile key rather than the tool, so the same path
         always gets the same verdict. A new tool whose `source_bin` is another tool's `install_path`
         would break that silently, and the last line printed would decide. This is the guard."""
-        for name in ("lab_profile.json", "tests/snapshots/profile_frozen.json"):
+        for name in ("site_profile.json", "tests/snapshots/profile_frozen.json"):
             kinds = {}
             for tool, key, kind, path in api.profile_paths(json.loads((ROOT / name).read_text())):
                 self.assertEqual(kinds.setdefault(path, kind), kind,
@@ -142,7 +142,7 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr.decode())
 
     def test_real_profile_script_is_valid_bash(self):
-        prof = json.loads((ROOT / "lab_profile.json").read_text())
+        prof = json.loads((ROOT / "site_profile.json").read_text())
         script = api.health_script(api.profile_paths(prof))
         ReadOnlyTransport(FakeTransport())._check(script, "script")
         if shutil.which("bash"):

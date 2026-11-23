@@ -87,7 +87,7 @@ directory the person already uses if they have one.
 
 ## Phase 4: Write the profile (local)
 1. `python setup_profile.py --netid <netid> --workdir <workdir>` (add `--key <path>` if the key is not `~/.ssh/id_ed25519`).
-   This creates `cluster_profile.json` locally from `lab_profile.json` and replaces every per-user path. If a non-default scratch
+   This creates `cluster_profile.json` locally from `site_profile.json` and replaces every per-user path. If a non-default scratch
    path was chosen, edit `runs.scratch_dir` in `cluster_profile.json` (show the diff first).
 2. Check that `ssh.user`, `ssh.remote_repo_dir`, `runs.*` and `tools.af3.msa_cache_dir` all point to THIS person's paths and that
    none contains another user's NetID. The `tools.*` paths legitimately point to shared installs owned by the lab; leave them.

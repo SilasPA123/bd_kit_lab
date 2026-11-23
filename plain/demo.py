@@ -109,7 +109,7 @@ _LOGS = {
 _BLOCKING = ("NOACCESS", "NOEXEC", "NOREAD", "NOWRITE")
 
 
-#: What the placeholders in `lab_profile.json` become when there is no real profile yet. Visibly not
+#: What the placeholders in `site_profile.json` become when there is no real profile yet. Visibly not
 #: a real NetID: the demo's paths are shown all over the page, and `spa29` on somebody else's screen
 #: would be a small lie about whose cluster account this is.
 DEMO_USER = "demo_user"
@@ -124,12 +124,12 @@ DEMO_USER = "demo_user"
 DEMO_OWNER = "demo_owner_not_a_real_account"
 
 
-def profile(path=None, cluster=None, lab=None):
+def profile(path=None, cluster=None, site=None):
     """The profile a demo runs on, so a fresh clone can open the console before any setup.
 
     Order: an explicit `--profile` wins; then this machine's own `cluster_profile.json`, so the demo
     shows the paths and partition somebody will really be using; and failing that the shared
-    `lab_profile.json` with its `__NETID__` and `__WORKDIR__` placeholders filled in. The last case
+    `site_profile.json` with its `__NETID__` and `__WORKDIR__` placeholders filled in. The last case
     is the one that matters: `cluster_profile.json` is written by setup, so until then the console
     could not start at all, which is exactly when a person most wants to look at it.
     """
@@ -139,8 +139,8 @@ def profile(path=None, cluster=None, lab=None):
     cluster = Path(cluster) if cluster else ROOT / "cluster_profile.json"
     if cluster.is_file():
         return json.loads(cluster.read_text())
-    lab = Path(lab) if lab else ROOT / "lab_profile.json"
-    text = lab.read_text().replace("__NETID__", DEMO_USER) \
+    site = Path(site) if site else ROOT / "site_profile.json"
+    text = site.read_text().replace("__NETID__", DEMO_USER) \
                           .replace("__WORKDIR__", "/hpc/group/dhvi/AzoiteiLab/" + DEMO_USER)
     return json.loads(text)
 

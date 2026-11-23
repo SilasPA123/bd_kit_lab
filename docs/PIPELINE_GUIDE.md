@@ -52,7 +52,7 @@ Three ideas to remember:
 | `CLAUDE_SETUP_PROMPT.md` | The one-time setup prompt (Claude follows it to install everything) |
 | `launch.py` | Main command line: pick tools, dry-run or submit jobs, push scripts |
 | `plain_api.py` | **Read-only** command line to see runs, logs, queue, outputs, and to download results |
-| `lab_profile.json` | Template with the shared tool locations on the cluster |
+| `site_profile.json` | Template with the shared tool locations on the cluster |
 | `setup_profile.py` | Creates your own `cluster_profile.json` (NetID, key, directories) from the template |
 | `plain/` | The code: tool catalogue (`registry.py`), one adapter per tool (`adapters.py`), job rendering (`core.py`), API (`api.py`) |
 | `scripts/` | Small scripts that run on the cluster inside a job |

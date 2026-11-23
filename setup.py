@@ -169,8 +169,8 @@ def step1_local_tools():
                  "Windows 10 and 11: Settings, Apps, Optional features, add 'OpenSSH Client'.\n"
                  "macOS and Linux: it is normally already installed." % (exe, why))
         say("  %-11s %s" % (exe, found))
-    if not (ROOT / "lab_profile.json").exists():
-        stop("lab_profile.json is missing, so this is not a complete copy of the kit")
+    if not (ROOT / "site_profile.json").exists():
+        stop("site_profile.json is missing, so this is not a complete copy of the kit")
 
 
 def step2_netid():
@@ -512,7 +512,7 @@ def main():
     say()
     say("This asks before anything that writes on the cluster, and tells you which side each step")
     say("happens on. You can stop at any point with Ctrl+C and run it again later.")
-    host = json.loads((ROOT / "lab_profile.json").read_text())["ssh"]["host"]
+    host = json.loads((ROOT / "site_profile.json").read_text())["ssh"]["host"]
     step1_local_tools()
     netid = step2_netid()
     key = step3_ssh(netid, host)

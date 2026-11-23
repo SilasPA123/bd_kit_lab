@@ -40,8 +40,8 @@ class SetupProfile(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0, args)
 
-    def test_lab_profile_has_no_secrets_or_mail(self):
-        d = json.loads((ROOT / "lab_profile.json").read_text())
+    def test_site_profile_has_no_secrets_or_mail(self):
+        d = json.loads((ROOT / "site_profile.json").read_text())
         d.pop("_readme")                                  # its own warning text names passwords
         text = json.dumps(d)
         for bad in ("@", "BEGIN", "password", "api_key"):
