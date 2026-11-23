@@ -593,7 +593,7 @@ for _t, _w in WALLTIME.items():
 #:   owner_kind  lab     built by a lab member in the group space: its owner can re-run the install
 #:               foreign another group's or Duke OIT's install: not ours to fix
 #:               module  an environment module, loaded with `module load`, not a directory we own
-#:   install     the job in the lab's toolbox copy (pipeline_plain/maintenance/) that builds it. Those
+#:   install     the job in the lab's toolbox copy (bd_kit/maintenance/) that builds it. Those
 #:               scripts are NOT in this kit on purpose: an install is a compute-node job, run by
 #:               whoever owns the install directory.
 #:   self_fix    a command THIS user can run themselves, right now, to fix it

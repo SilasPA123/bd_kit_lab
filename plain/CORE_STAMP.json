@@ -19,7 +19,7 @@
     "plain/presets.py": "61ff19b9c775187acc5cd4788e773b073c80a855421bb2f5d0adf8127781a082",
     "plain/profile.py": "d9c8badb3adc49b2d6820f0ff41bd1328d1deef6bb050e245d0b0153d8127198",
     "plain/recommend.py": "80739803ed26faef61af70243d8b528d349798544aedab7e7dc38b67d7ad468b",
-    "plain/registry.py": "ef25af013532e089228b1d6b1f6b2bc6b888c6f563d4bf08318a03a392f6d4b1",
+    "plain/registry.py": "54a385d891ca6309e3a427b067f3b2d408c338dcc40130dfb21875e56e107b51",
     "plain/render.py": "dbcfddaf2c1154725d0f9fb47590722ef721652c1e1ca03a697ee6015e5d5c38",
     "plain/schema.py": "21bb28e1b39ef05a858b41344d0b7fed11d064d7913cc2c33e4a980d6231ffd9",
     "plain/structure.py": "9ad182d44340ac32323b70466621c1114de297f5bc1c310c85fc1bc44e3884b1",
@@ -45,6 +45,6 @@
     "setup_profile.py": "85b9593f2ddc52858185083789fa1ae886a439ba34b994951559e42d64b8504e",
     "site_profile.json": "ee5f9924d840e71d230f1eb197387ad343697cf642d6fa0f230ca438c540e0d2"
   },
-  "source_commit": "336934b",
+  "source_commit": "5605e3f",
   "source_dir": "C:\\Users\\spa29\\Desktop\\Pipelines\\bd_core"
 }
