@@ -258,6 +258,44 @@ def rank(rows, key=None, fields=DEFAULT_FIELDS, labels=(), mode="min", passing=N
     return out
 
 
+def rank_within(rows, group_by, fields=DEFAULT_FIELDS, labels=(), mode="min"):
+    """{group: [its rows, best first, each numbered from 1]}. Groups in first-seen order.
+
+    The four scripts all carry this loop, and it is a DIFFERENT operation from `group_best` even
+    though it starts the same way: `group_best` keeps one row per group, this keeps them all and
+    numbers them inside the group. bd_funnel ranks per target so each target's shortlist reads 1..N
+    of its own; nobody wants to be told their best ITSN2 binder is number 24.
+
+    `group_by` is a callable or a column name. A row whose group is None or "" is dropped, for the
+    same reason as in `group_best`: an unlabelled row in a per-target tree has nowhere to be written.
+    """
+    key = group_by if callable(group_by) else (lambda r: r.get(group_by))
+    groups = {}
+    for row in rows:
+        g = key(row)
+        if g is None or g == "":
+            continue
+        groups.setdefault(g, []).append(row)
+    out = {}
+    for g, members in groups.items():
+        out[g] = rank(members, fields=fields, labels=labels, mode=mode)
+    return out
+
+
+def rank_prefix(rank_number, total, min_width=2):
+    """The zero-padded rank a ranked file name starts with: `rank_prefix(3, 120)` is `"003"`.
+
+    Wide enough for the whole group, so a plain directory listing is already in ranked order. Without
+    the padding `10_x.cif` sorts before `2_x.cif` and the folder lies about the ranking, which is the
+    entire point of putting the rank in the name.
+
+    `min_width` is the floor both conventions in this lab need: bd_funnel uses
+    `max(2, len(str(total)))` and bd_dualgate writes a fixed `%03d`, which is this with `min_width=3`.
+    """
+    width = max(int(min_width), len(str(int(total))))
+    return str(int(rank_number)).zfill(width)
+
+
 def columns(fields=DEFAULT_FIELDS, labels=()):
     """The per-target column names a ranked table is written with, in order.
 

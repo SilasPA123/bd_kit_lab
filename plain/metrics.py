@@ -29,6 +29,28 @@ def _num(v):
         return v
 
 
+def aa_pct(seq, letter):
+    """What percent of a designed sequence is one amino acid. None when there is no sequence.
+
+    One function because there were four, and three of them differ. Measured 2026-11-24:
+
+        bd_funnel's _ala_pct (two identical copies)   strips "/", does NOT upper-case, no rounding
+        bd_dualgate's alanine_pct                     does NOT strip "/", upper-cases, rounds to 2
+        this module's own inline his_pct              does NOT strip "/", upper-cases, rounds to 2
+
+    Each difference changes the number. `"/"` is the chain separator in a ProteinMPNN FASTA, and
+    leaving it in the denominator dilutes the percentage of every multi-chain design, so it is
+    stripped. Not upper-casing makes a lower-case sequence read as 0% alanine, which PASSES every
+    alanine cutoff there is, so the case is folded. And the value is NOT rounded, because rounding
+    before a comparison is how 30.004 becomes 30.0 and crosses a `<=` cutoff; a caller that wants
+    two decimals for display rounds at the point of display.
+    """
+    aa = str(seq or "").replace("/", "").upper()
+    if not aa:
+        return None
+    return 100.0 * aa.count(str(letter).upper()) / len(aa)
+
+
 def read_fasta(path):
     """[(header, sequence)] from a FASTA. Blank lines and comments are skipped, not guessed at."""
     out, head, seq = [], None, []
@@ -58,10 +80,11 @@ def mpnn_rows(path):
     rows = []
     for i, (head, seq) in enumerate(read_fasta(path)):
         kv = {k: v for k, v in HEADER_KV.findall(head)}
+        his = aa_pct(seq, "H")
         row = {"file": os.path.basename(path), "record": i, "name": head.split(",")[0].strip(),
                "input": "sample" not in kv, "sequence": seq, "length": len(seq),
-               "his": seq.upper().count("H"), "his_pct": round(100.0 * seq.upper().count("H") / len(seq), 2)
-               if seq else 0.0}
+               "his": seq.upper().count("H"),
+               "his_pct": 0.0 if his is None else round(his, 2)}
         for k in NUMERIC:
             if k in kv:
                 row[k] = _num(kv[k])
@@ -193,10 +216,30 @@ ALIASES = {
     "pdockq":        ("pdockq",),
     # The `_pct` stays in the canonical name. Dropping it would leave a column whose unit lives
     # only in the reader's head, which is the pLDDT scale mistake in miniature.
+    # `ala_pct` and `rmsd_a` are not predictor output: they are computed locally and written into the
+    # ranked table, and four shortlist scripts cut on them. The `_a` is Angstrom, kept in the name
+    # for the same reason `_pct` is: a column whose unit lives only in the reader's head is the
+    # pLDDT scale mistake waiting to happen again.
+    "ala_pct":       ("ala_pct",),
+    "rmsd_a":        ("rmsd_a",),
     "rama_favored_pct": ("rama_favored_pct",),
     "rama_outlier_pct": ("rama_outlier_pct",),
     "ranking_score": ("ranking_score",),
     "has_clash":     ("has_clash",),
+    # The annotation columns a RANKED table carries beside the metrics. Added 2026-11-24, when the
+    # shortlist layer went looking for the sequence and found it under three names: the funnel writes
+    # `binder_seq`, bd_dualgate writes `Sequence`, and `mpnn_rows` writes `sequence`. One quantity.
+    "sequence":      ("sequence", "binder_seq"),
+    "rank":          ("rank",),
+    "target":        ("target",),
+    "backbone":      ("backbone",),
+    "run_id":        ("run_id",),
+    "global_score":  ("global_score", "mpnn_score", "mpnn_global_score"),
+    "seq_recovery":  ("seq_recovery",),
+    "hotspot_dist":  ("hotspot_dist", "hotspot_contacts"),
+    "all_hotspots_pass": ("all_hotspots_pass",),
+    "monomer_rama_outlier_pct": ("monomer_rama_outlier_pct",),
+    "rmsd_source":   ("rmsd_source",),
     "status":        ("status", "combined_status"),
     "keep":          ("keep",),
     "why":           ("why", "fail_reason"),
@@ -206,7 +249,16 @@ ALIASES = {
 }
 
 #: The metrics a per-target column may carry, i.e. what can appear either side of a target label.
-PER_TARGET = ("status", "iptm", "ptm", "plddt", "ipsae", "ipsae_d0chn", "pdockq", "file", "why")
+#:
+#: The last four arrived on 2026-11-24, and their absence was a real defect, not an omission for
+#: later: bd_dualgate's ranked table writes EIGHT metrics per target and this tuple listed four of
+#: them, so `per_target` silently left `Rama_Outlier_Pct_Primary` out of `row["targets"]`. Step 2's
+#: ranking never noticed because it only ranks on ipTM and pLDDT; the shortlist layer, which cuts on
+#: Ramachandran across both targets, got an empty value and dropped every binder as "not measured".
+#: `test_per_target_covers_every_per_target_column_in_the_real_file` re-derives the set from the real
+#: header so this cannot go quietly stale again.
+PER_TARGET = ("status", "iptm", "ptm", "plddt", "ipsae", "ipsae_d0chn", "pdockq", "file", "why",
+              "ranking_score", "rama_favored_pct", "rama_outlier_pct", "hotspot_dist")
 
 #: Markers a tool writes to mean "this was not measured". "MISSING" is NOT one of them: it is a real
 #: status value in bd_dualgate's combined CSV and that word is the only record of why a row is empty.
