@@ -11,7 +11,9 @@ campaigns in this lab are built on interface histidines, and a table that makes 
 count them is a table that gets ignored.
 """
 import csv
+import io
 import json
+import math
 import os
 import re
 
@@ -137,3 +139,275 @@ def columns(rows):
     for r in rows:
         seen.update(r)
     return [c for c in order if c in seen or c in ("his", "his_pct", "length")]
+
+
+# ---------------------------------------------------------------------------
+# The metrics table, in whichever dialect wrote it
+#
+# Three writers in this lab produce the same table and name its columns three ways. Measured
+# 2026-11-24:
+#
+#   bd_core/scripts/filter_structures.py  report.tsv    TSV   file,   keep (bool) + why, iptm, plddt
+#   bd_core/scripts/combine_targets.py    combined.tsv  TSV   design, keep + why, weakest,
+#                                                             <metric>_<label>, file_<label>
+#   bd_funnel, bd_dualgate                af3_metrics*  CSV   structure / design_id,
+#                                                             status + fail_reason, ipTM, pLDDT,
+#                                                             and <label>_<metric>
+#
+# Nothing here renames a column in any pipeline. This is the READER, so that one rank can be
+# written once instead of four times, and so a per-target column can be read in either prefix
+# order while that choice is still open.
+#
+# Why a reader came before anything else: 11 of the 16 harvest scripts in bd_funnel derive their
+# header from "fieldnames=list(rows[0].keys())", so today the schema is whatever the first row
+# happened to have. A column renamed upstream does not break anything -- it propagates, and the
+# ranking is then of something else. That is the only silent failure in the whole set.
+# ---------------------------------------------------------------------------
+
+#: canonical name -> the DISTINCT spellings found in files this lab has actually written.
+#:
+#: Case is folded on lookup, so a spelling is listed once in lower case and `ipTM`, `pLDDT`,
+#: `Rama_Outlier_Pct` and `Ranking_Score` are all read by the entry that names them in lower case.
+#: Listing a case variant beside it would add nothing and invite reading the two as separate
+#: columns; `test_no_two_spellings_differ_only_in_case` keeps them out.
+#:
+#: Two spellings are aliased ONLY when they are the same quantity in the same units. Three
+#: deliberately are not:
+#:
+#: - "file" is NOT an alias of "design". A file name is not an identity, and turning one into the
+#:   other is exactly what design_id is for. They also co-occur: combine_targets.py writes "design"
+#:   beside "file_<label>".
+#: - "keep" is NOT an alias of "status". One is a bool, the other is PASS/FAIL text, and a column
+#:   holding both would have to be read twice anyway. verdict() reads either and answers once.
+#: - pLDDT's two SCALES are not reconciled here. scripts/_metrics.py owns normalising 0-1 against
+#:   0-100; this module only reads, and plddt_scale() reports which scale a table is on so a rank
+#:   can refuse a mixed one instead of averaging across both.
+ALIASES = {
+    "design":        ("design", "structure", "design_id"),
+    "file":          ("file",),
+    "iptm":          ("iptm",),
+    "ptm":           ("ptm",),
+    "plddt":         ("plddt",),
+    "ipsae":         ("ipsae",),
+    "ipsae_d0chn":   ("ipsae_d0chn",),
+    "pdockq":        ("pdockq",),
+    # The `_pct` stays in the canonical name. Dropping it would leave a column whose unit lives
+    # only in the reader's head, which is the pLDDT scale mistake in miniature.
+    "rama_favored_pct": ("rama_favored_pct",),
+    "rama_outlier_pct": ("rama_outlier_pct",),
+    "ranking_score": ("ranking_score",),
+    "has_clash":     ("has_clash",),
+    "status":        ("status", "combined_status"),
+    "keep":          ("keep",),
+    "why":           ("why", "fail_reason"),
+    "weakest":       ("weakest",),
+    "weakest_side":  ("weakest_side",),
+    "source":        ("source",),
+}
+
+#: The metrics a per-target column may carry, i.e. what can appear either side of a target label.
+PER_TARGET = ("status", "iptm", "ptm", "plddt", "ipsae", "ipsae_d0chn", "pdockq", "file", "why")
+
+#: Markers a tool writes to mean "this was not measured". "MISSING" is NOT one of them: it is a real
+#: status value in bd_dualgate's combined CSV and that word is the only record of why a row is empty.
+NO_VALUE = ("", "na", "n/a", "none", "null", "-")
+
+_SEED_SAMPLE = re.compile(r"_seed-\d+_sample-\d+$")
+_BASENAME = re.compile(r"^.*[\\/]")
+
+
+def _build_field_of():
+    """spelling -> canonical name, refusing a spelling that two fields claim.
+
+    This raises at import rather than resolving the clash, because a clash resolved by dict order
+    would send one field's numbers into another field's column and the table would still look
+    right. A constant that is wrong this way must not be allowed to load.
+    """
+    out = {}
+    for canon, spellings in ALIASES.items():
+        for s in spellings:
+            prior = out.get(s.lower())
+            if prior is not None and prior != canon:
+                raise ValueError("the column spelling %r is claimed by both %r and %r"
+                                 % (s, prior, canon))
+            out[s.lower()] = canon
+    return out
+
+
+FIELD_OF = _build_field_of()
+
+
+def _cell(v):
+    """One cell: a finite float, a string, or None for "not measured".
+
+    A non-finite float becomes None on purpose. NaN compares False against every threshold, so a
+    gate reading it rejects nothing, and inf clears every floor by being genuinely larger. Neither
+    may enter a table that a rank will sort.
+    """
+    if not isinstance(v, str):
+        return v
+    s = v.strip()
+    if s.lower() in NO_VALUE:
+        return None
+    try:
+        f = float(s)
+    except ValueError:
+        return s
+    return f if math.isfinite(f) else None
+
+
+def parse(text):
+    """Rows of a metrics table from its text, every known column under its canonical name.
+
+    CSV or TSV, decided by whether the HEADER holds a tab rather than by the file's extension: the
+    three writers disagree on both, and the header is the one that cannot lie. An unknown column is
+    kept under the name it had, never dropped and never guessed at, because Stage 5's jalpha_*
+    columns and whatever arrives next are real data this reader has no opinion about.
+    """
+    lines = text.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if not lines:
+        return []
+    delim = "\t" if "\t" in lines[0] else ","
+    rows = []
+    for rec in csv.DictReader(io.StringIO("\n".join(lines)), delimiter=delim):
+        row = {}
+        for key, val in rec.items():
+            if key is None or not str(key).strip():
+                continue
+            name = str(key).strip()
+            row[FIELD_OF.get(name.lower(), name)] = _cell(val)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def read(path):
+    """parse() over a file, with the table's own name on each row as _table.
+
+    The provenance key is underscored because "file" is a real column in bd_core's own report.tsv,
+    and a synthetic one of the same name would overwrite it.
+    """
+    with open(str(path), "r", encoding="utf-8", errors="replace", newline="") as fh:
+        rows = parse(fh.read())
+    name = os.path.basename(str(path))
+    for row in rows:
+        row["_table"] = name
+    return rows
+
+
+def split_target_column(name, labels):
+    """(canonical metric, label) for a per-target column, or (None, None).
+
+    Both orders are accepted: bd_core writes <metric>_<label> and bd_dualgate writes
+    <label>_<metric>. Reading only one would force that choice now, with no writer to make it for;
+    reading both leaves it to the step that first writes such a column.
+    """
+    low = str(name).strip().lower()
+    for lab in labels:
+        tag = str(lab).strip().lower()
+        if not tag:
+            continue
+        rests = []
+        if low.startswith(tag + "_"):
+            rests.append(low[len(tag) + 1:])
+        if low.endswith("_" + tag):
+            rests.append(low[:-(len(tag) + 1)])
+        for rest in rests:
+            metric = FIELD_OF.get(rest)
+            if metric in PER_TARGET:
+                return metric, str(lab)
+    return None, None
+
+
+def per_target(rows, labels):
+    """Rows with their per-target columns gathered under "targets": {label: {metric: value}}.
+
+    A row keeps every column that is not per-target, including ones this module does not know. Each
+    label always gets an entry, even an empty one, so a caller never has to tell "no column for that
+    target" from "that target was not asked for".
+    """
+    labels = [str(l) for l in labels if str(l).strip()]
+    out = []
+    for row in rows:
+        targets = dict((lab, {}) for lab in labels)
+        rest = {}
+        for key, val in row.items():
+            metric, lab = split_target_column(key, labels)
+            if metric:
+                targets[lab][metric] = val
+            else:
+                rest[key] = val
+        rest["targets"] = targets
+        out.append(rest)
+    return out
+
+
+def verdict(row):
+    """True, False or None for a row's own pass/fail, from "status" or from "keep".
+
+    None means NOT MEASURED, and it is never a pass. bd_dualgate writes primary_status=MISSING for a
+    design whose aggregate CIF the hotspot stage moved away, and that is neither a pass nor a design
+    that failed on its numbers: it has no numbers. A reader folding it into False would make "did
+    not bind the intended patch" and "was never scored" the same row.
+    """
+    status = row.get("status")
+    if isinstance(status, str):
+        low = status.strip().lower()
+        if low in ("pass", "passed", "ok", "true"):
+            return True
+        if low in ("fail", "failed", "false"):
+            return False
+        return None
+    keep = row.get("keep")
+    if isinstance(keep, bool):
+        return keep
+    if isinstance(keep, str):
+        low = keep.strip().lower()
+        if low in ("true", "yes", "1"):
+            return True
+        if low in ("false", "no", "0"):
+            return False
+    if keep in (0.0, 1.0):
+        return bool(keep)
+    return None
+
+
+def design_id(name):
+    """The canonical design identity for a structure path, file name or table cell.
+
+    The operations, in this order, match the three copies already in the pipelines
+    (launch_opt.py:2792 and :3832, logically identical 1040 lines apart, plus
+    bd_dualgate/scripts/update_best_binders.py): take the base name, drop one extension, drop a
+    trailing _model, drop a trailing _seed-N_sample-M, upper-case.
+
+    Both separators are stripped explicitly rather than by os.path.basename, because the column
+    holds a path written on the cluster and is read on Windows.
+    """
+    if name is None:
+        return ""
+    stem = _BASENAME.sub("", str(name).strip())
+    stem = os.path.splitext(stem)[0]
+    if stem.endswith("_model"):
+        stem = stem[:-6]
+    stem = _SEED_SAMPLE.sub("", stem)
+    return stem.upper()
+
+
+def plddt_scale(rows, field="plddt"):
+    """"percent", "fraction", "mixed" or "" for a table's pLDDT column. Reports, never converts.
+
+    Three forks of one script multiplied pLDDT by 100 and two did not, all tagging the result
+    _ma_qa_metric.type pLDDT (see bd_core/CLAUDE.md). Converting here would hide which table is
+    which; a rank that averages 0.85 against 85.0 is the failure worth refusing, and it can only
+    refuse what it can name.
+    """
+    seen = set()
+    for row in rows:
+        v = row.get(field)
+        if isinstance(v, float):
+            seen.add("fraction" if v <= 1.0 else "percent")
+    if len(seen) == 1:
+        return seen.pop()
+    return "mixed" if seen else ""
