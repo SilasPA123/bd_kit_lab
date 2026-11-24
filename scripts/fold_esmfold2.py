@@ -47,9 +47,12 @@ which has fair-esm and will import the wrong package. Call it as
         --hf-cache-dir /path/to/esmfold2_cache
         [--num-loops 3] [--num-sampling-steps 50] [--num-diffusion-samples 1] [--seed 0]
         [--model-label ESMFold2] [--prediction-type single] [--write-runtime]
-        [--keep-all-samples]
+        [--keep-all-samples] [--flat]
 
-Output layout mirrors AF3 and AlphaFast, so a filter written for one reads the other:
+Two input layouts, chosen by --flat and never guessed. The default mirrors AF3 and AlphaFast
+(a directory per design, in and out), so a filter written for one reads the other. --flat is one
+directory of JSONs with the CIFs written beside each other, which is bd_redesign's shape: there
+is one input structure there and no backbone to group by.
 
     output_dir/<design>/.<design>_esmfold2.done   design-level resume marker
     output_dir/<design>/.<stem>.done              per-prediction marker
@@ -65,6 +68,14 @@ import os
 import string
 import sys
 from pathlib import Path
+
+# The other half of the OOM mitigation that _free_cuda() is one half of: a caching allocator
+# that can grow a segment instead of reserving a new one fragments far less across folds of
+# very different sizes, which is this predictor's whole workload. It has to be set BEFORE torch
+# builds its allocator, so it is here at import time rather than left to a caller's export, and
+# setdefault means a shell that already exported it still wins. Ported from bd_redesign, where
+# a ~1500-residue homo-trimer needed both halves.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
 # ── What the Biohub fork's to_mmcif() leaves out or gets wrong ──────────────────
@@ -320,7 +331,17 @@ def sequences_from_json(json_path: Path) -> list[tuple[str, str]]:
     for entry in data.get("sequences", []):
         prot = entry.get("protein")
         if prot and "id" in prot and "sequence" in prot:
-            result.append((prot["id"], prot["sequence"]))
+            # AF3's own convention for identical chains is ONE entry whose `id` is a list, which
+            # is how a generator avoids duplicating a multi-MB cached MSA per chain and avoids
+            # AF3's "missing unpaired MSA" error on the later ones. Expanded back to one entry
+            # per real chain here, because fold_one needs a chain per sequence and ProteinInput
+            # would otherwise be handed a list where a chain id belongs. A plain string falls
+            # through unchanged. Ported from bd_redesign, whose generate_inputs.py groups.
+            ids = prot["id"]
+            if isinstance(ids, list):
+                result.extend((cid, prot["sequence"]) for cid in ids)
+            else:
+                result.append((ids, prot["sequence"]))
     return result
 
 
@@ -337,6 +358,27 @@ def ligands_from_json(json_path: Path) -> list[dict]:
         elif lig.get("ccdCodes"):
             out.append({"id": lig["id"], "ccd": list(lig["ccdCodes"])})
     return out
+
+
+def _free_cuda() -> None:
+    """Release GPU memory between folds.
+
+    ESMFold2 is the one predictor here that folds every design inside ONE persistent process:
+    AF3 and AlphaFast start a fresh container per design, so they cannot cascade. Without this,
+    an OOM on a large multi-chain assembly leaves memory reserved and every design after it
+    fails immediately, turning one bad fold into a lost run. Ported from bd_redesign, where a
+    homo-trimer of ~1500 residues found it. Never raises: a driver that died trying to free
+    memory would be worse than the leak.
+    """
+    try:
+        import gc
+
+        import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 # ── ESMFold2 inference ────────────────────────────────────────────────────────
@@ -431,17 +473,30 @@ def process_backbone(
     prediction_type: str = "single",
     write_runtime: bool = False,
     keep_all_samples: bool = False,
+    flat: bool = False,
 ) -> tuple[int, int]:
-    """Fold all JSONs in backbone_dir. Returns (done_count, fail_count)."""
+    """Fold all JSONs in backbone_dir. Returns (done_count, fail_count).
+
+    flat=True is the one-directory layout (bd_redesign): the JSONs are the whole input and the
+    CIFs go straight into output_dir, so there is no design group to mark as complete and the
+    group-level resume marker is skipped. The per-design `.<stem>.done` markers are what resume
+    reads in that layout, and they are written either way.
+    """
     import time
 
     def _record(name, start_iso, elapsed, exit_code, out_path, in_json):
         """The benchmark sidecar, written only when asked for: a run that nobody is
-        benchmarking should not leave a .runtime/ directory behind."""
+        benchmarking should not leave a .runtime/ directory behind.
+
+        `design_id` is the backbone the sequence was designed on, which is the directory in the
+        nested layout. In the flat layout that directory is the whole input set (`AF3_INPUT`),
+        which is not a design, so the design and the sequence are the same name there.
+        """
         if not write_runtime:
             return
+        design = name if flat else backbone_dir.name
         write_runtime_record(
-            output_dir / ".runtime", name, backbone_dir.name, model_label, prediction_type,
+            output_dir / ".runtime", name, design, model_label, prediction_type,
             start_iso, datetime.datetime.now().isoformat(timespec="seconds"),
             int(round(elapsed)), exit_code, in_json, out_path)
 
@@ -518,8 +573,12 @@ def process_backbone(
             print(f"FAIL in {elapsed:.0f}s: {exc}", file=sys.stderr)
             _record(stem, start_iso, elapsed, 1, "", str(json_path))
             fail_count += 1
+        finally:
+            # After every design, success or not: the failure that matters is an OOM, and that
+            # is exactly the case where the memory is still held when the next design starts.
+            _free_cuda()
 
-    if fail_count == 0:
+    if fail_count == 0 and not flat:
         backbone_marker.touch()
 
     return done_count, fail_count
@@ -559,6 +618,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="what this run is, for the sidecars: single, monomer, complex, binder")
     ap.add_argument("--write-runtime",         action="store_true",
                     help="write per-prediction runtime and provenance JSON under <out>/.runtime/")
+    ap.add_argument("--flat",                  action="store_true",
+                    help="--input-dir holds the JSONs directly and the CIFs are written beside "
+                         "each other in --output-dir, with no directory per design. Not sniffed: "
+                         "a directory can hold both, and guessing wrong folds the wrong set")
     ap.add_argument("--keep-all-samples",      action="store_true",
                     help="with --num-diffusion-samples > 1, also write the samples that were "
                          "not the best as <design>_sample<k>_model.cif. OFF by default: a "
@@ -572,15 +635,28 @@ def main() -> None:
     ap = build_parser()
     args = ap.parse_args()
 
-    backbone_dirs = sorted(
-        d for d in args.input_dir.iterdir() if d.is_dir()
-    )
-    if not backbone_dirs:
-        print(f"ERROR: no backbone directories in {args.input_dir}", file=sys.stderr)
-        sys.exit(1)
+    # Two input layouts, and which one it is is said by the caller rather than guessed. A
+    # directory holding both subdirectories and loose JSONs is a real possibility (an aborted
+    # run, a stray file), and a driver that sniffed its way to the wrong answer would fold the
+    # wrong set and write its CIFs in the wrong place, both without an error.
+    if args.flat:
+        backbone_dirs = [args.input_dir]
+        n_json = len(list(args.input_dir.glob("*.json")))
+        if not n_json:
+            print(f"ERROR: no JSON inputs in {args.input_dir}", file=sys.stderr)
+            sys.exit(1)
+        print(f"  Flat input | JSON inputs: {n_json}")
+    else:
+        backbone_dirs = sorted(
+            d for d in args.input_dir.iterdir() if d.is_dir()
+        )
+        if not backbone_dirs:
+            print(f"ERROR: no backbone directories in {args.input_dir}. For one directory of "
+                  f"JSONs with the CIFs written beside them, pass --flat.", file=sys.stderr)
+            sys.exit(1)
 
-    n_json = sum(len(list(d.glob("*.json"))) for d in backbone_dirs)
-    print(f"  Backbones: {len(backbone_dirs)} | JSON inputs: {n_json}")
+        n_json = sum(len(list(d.glob("*.json"))) for d in backbone_dirs)
+        print(f"  Backbones: {len(backbone_dirs)} | JSON inputs: {n_json}")
     print(f"  Loops: {args.num_loops} | Steps: {args.num_sampling_steps} | "
           f"Samples: {args.num_diffusion_samples} | Seed: {args.seed}")
     # Said out loud every run, because this is the number a threshold is compared against and
@@ -597,7 +673,7 @@ def main() -> None:
 
     total_done = total_fail = 0
     for backbone_dir in backbone_dirs:
-        out_bb = args.output_dir / backbone_dir.name
+        out_bb = args.output_dir if args.flat else args.output_dir / backbone_dir.name
         done, fail = process_backbone(
             model, backbone_dir, out_bb,
             num_loops=args.num_loops,
@@ -608,6 +684,7 @@ def main() -> None:
             prediction_type=args.prediction_type,
             write_runtime=args.write_runtime,
             keep_all_samples=args.keep_all_samples,
+            flat=args.flat,
         )
         total_done += done
         total_fail += fail
