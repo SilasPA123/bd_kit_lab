@@ -10,6 +10,9 @@
         --target-fasta target.fa --target-chains A
     python launch.py push                         # copy scripts/ to the cluster (needed for esmfold2)
     python launch.py status | logs
+    python launch.py runs                         # every job of yours lately (read-only)
+    python launch.py download <run_id>            # list a run's outputs; --path/--kind/--all to fetch
+    python launch.py cancel <job_id> --yes        # scancel one of your jobs
     python launch.py run mpnn -p pdb=x.pdb -p chains=A --backend modal            # DRY RUN on Modal
     python launch.py modal-status | modal-get [--dest DIR]                        # Modal run state / outputs
 
@@ -22,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plain import core, inputs, recommend  # noqa: E402
+from plain import core, inputs, recommend, verbs  # noqa: E402
 from plain import modal_backend  # noqa: E402  (stdlib only; `modal` itself is imported lazily)
 from plain.registry import LOCAL_BIN, REGISTRY  # noqa: E402
 
@@ -303,6 +306,7 @@ def build_parser():
     p.set_defaults(fn=cmd_make_inputs)
     p = sub.add_parser("setup-bin", help="copy shared CPU binaries into your own plain_bin/ and chmod them")
     p.add_argument("--yes", action="store_true"); p.set_defaults(fn=cmd_setup_bin)
+    verbs.add_to(sub)          # runs | download | cancel, from bd_core, one line
     sub.add_parser("push").set_defaults(fn=cmd_push)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("modal-status").set_defaults(fn=cmd_modal_status)
