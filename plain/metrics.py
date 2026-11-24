@@ -379,13 +379,26 @@ def per_target(rows, labels):
     A row keeps every column that is not per-target, including ones this module does not know. Each
     label always gets an entry, even an empty one, so a caller never has to tell "no column for that
     target" from "that target was not asked for".
+
+    IDEMPOTENT, and that is not a nicety. This MOVES the flat `ipTM_Primary` columns into `targets`,
+    so a second pass sees none of them and used to build a fresh empty `targets` that overwrote the
+    full one. `harvest.rank` calls this itself whenever it is given labels, and a caller that
+    gathered the targets first in order to filter on them is a normal thing to do, so the second
+    call was reachable from any composition of the two. Found on 2026-11-24 by the local executor,
+    which is the third consumer: every per-target value silently became "not measured", and a
+    shortlist cutting on Ramachandran across both targets then kept nothing.
     """
     labels = [str(l) for l in labels if str(l).strip()]
     out = []
     for row in rows:
-        targets = dict((lab, {}) for lab in labels)
+        before = row.get("targets")
+        before = before if isinstance(before, dict) else {}
+        targets = dict((lab, dict(before[lab]) if isinstance(before.get(lab), dict) else {})
+                       for lab in labels)
         rest = {}
         for key, val in row.items():
+            if key == "targets":
+                continue
             metric, lab = split_target_column(key, labels)
             if metric:
                 targets[lab][metric] = val
