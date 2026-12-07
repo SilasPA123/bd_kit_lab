@@ -53,7 +53,7 @@ def census_script(partitions, user):
     for p in partitions:
         lines.append('sinfo -h -p %s -O "Gres:60,GresUsed:60,StateLong:24" 2>/dev/null '
                      '| awk \'{print "NODE|%s|"$1"|"$2"|"$3}\' || true' % (p, p))
-        lines.append('squeue -h -t PD -p %s -o "PEND|%%P|%%b|%%u" 2>/dev/null || true' % p)
+        lines.append('squeue -h -t PD -p %s -o "PEND|%%P|%%b|%%u|%%i" 2>/dev/null || true' % p)
     lines.append('squeue -h -u %s -t R,PD -o "MINE|%%P|%%b|%%T" 2>/dev/null || true' % user)
     return "\n".join(lines) + "\n"
 
@@ -61,11 +61,16 @@ def census_script(partitions, user):
 def parse(text):
     """Tagged lines into {nodes, pending, mine}, each a list of dicts."""
     out = {"nodes": [], "pending": [], "mine": []}
+    seen = set()        # one squeue per partition lists a multi-partition job once in EACH, so dedupe by job id
     for line in (text or "").splitlines():
         f = line.split("|")
         if f[0] == "NODE" and len(f) >= 5:
             out["nodes"].append({"partition": f[1], "gres": f[2], "used": f[3], "state": f[4]})
         elif f[0] == "PEND" and len(f) >= 4:
+            if len(f) >= 5:
+                if f[4] in seen:
+                    continue
+                seen.add(f[4])
             out["pending"].append({"partition": f[1].rstrip("*"), "gres": f[2], "user": f[3]})
         elif f[0] == "MINE" and len(f) >= 4:
             out["mine"].append({"partition": f[1], "gres": f[2], "state": f[3]})
