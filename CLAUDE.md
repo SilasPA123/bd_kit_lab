@@ -33,7 +33,8 @@ exactly how 51 files ended up sharing a name across the pipelines with 27 of the
 
 Why this kit was the first consumer: it had the engine that was ahead (`by_role`, the four filter
 adapters, per-tool walltime, the chained-stage prelude), so `bd_core` was taken from here, and its
-526 tests with `skipped 0` are the proof that vendoring changed no rendered text.
+526 tests with `skipped 0` are the proof that vendoring changed no rendered text
+(526 was the count on 2026-11-23, the day it was taken; the suite is 554 today).
 
 `lab_profile.json` is gone. The template is now `site_profile.json`, vendored, one copy for every
 pipeline, and `setup_profile.py` is only the command line: the filling and the netid/workdir
@@ -61,9 +62,15 @@ the login node.
                          health report, `push`, and one optional tiny job. Every cluster write is described and asked
                          about first. Stdlib only, and it shares `setup_profile.write_profile` with the documented CLI
                          so the two cannot drift
-- `tests/run_tests.py`   the suite, plus what did NOT run. `--strict` fails on a skip: without FastAPI the plain
-                         `unittest discover` prints `OK (skipped=50)` and those 50 ARE the console
-- `launch.py`            local CLI: tools, recommend, doctor, run, plan, make-inputs, setup-bin, push, status, logs, optimize
+- `tests/run_tests.py`   the suite, plus what did NOT run. `--strict` fails on a skip. Measured 2026-12-08 with
+                         the SYSTEM python: `Ran 554 tests ... OK (skipped=115)`, which is 21% of the suite
+                         vanishing at exit code 0. Two reasons, not one: 77 `fastapi not installed` (the
+                         console) and 38 `the console's venv is not in use` (`test_demo.py`). This line
+                         said 50 until then, which understated it by more than half
+- `launch.py`            local CLI, all 16: tools, recommend, doctor, run, plan, make-inputs, setup-bin, runs,
+                         download, cancel, push, status, modal-status, modal-get, logs, optimize. `runs`,
+                         `download` and `cancel` are bd_core's shared verbs and were missing from this line
+                         until 2026-12-08, along with the two modal ones. No `census` here, unlike `bd_kit`
 - `plain_api.py`         READ-ONLY CLI over the API: me, health, runs, queue, log, script, outputs, fetch (download)
 - `site_profile.json`     shared template: tool install paths (shared, read/execute only) + placeholders per user
 - `setup_profile.py`     writes `cluster_profile.json` (this person's profile, git-ignored) from the template
