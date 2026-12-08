@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, Request                                    # noqa: E402
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
 
 from plain import (api, brief as brief_mod, chain as chain_mod, configs as configs_mod,  # noqa: E402
                    core, pipeline as pipeline_mod,
@@ -108,6 +108,10 @@ class TtlCache(object):
             self._data.clear()
 
 
+#: The session cookie. One name, so the page, the route and the tests cannot disagree about it.
+COOKIE = "plain_session"
+
+
 def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
                outputs_dir=None, uploads_dir=None, demo=False, onsite_mode=False):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
@@ -173,7 +177,32 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
                                          "check that `ssh` works from this machine").to_dict(), status_code=502)
 
     @app.get("/", response_class=HTMLResponse)
-    def index():
+    def index(request: Request, t: str = ""):
+        """The page, to whoever already has the token. NOT to whoever can reach the port.
+
+        That distinction is nothing on a single-user laptop and everything on a shared login node,
+        where every other logged-in user can reach 127.0.0.1 and this page used to hand them a
+        token that authorises `POST /api/runs`. They would then submit under this NetID, into this
+        person's run directory, and the audit log would say it was them.
+
+        So the token arrives once, in the URL the server itself printed, and is exchanged for an
+        HttpOnly cookie; the redirect then takes it out of the address bar, out of the history and
+        out of any `Referer`. This is Jupyter's flow, which exists for this exact situation.
+        """
+        have = request.cookies.get(COOKIE, "")
+        if t and secrets.compare_digest(t, token):
+            # 303 and not 200: the reload, the bookmark and the shared screenshot then carry no
+            # token. Set before the redirect, so the one request that has it also plants the cookie.
+            res = RedirectResponse("/", status_code=303)
+            res.set_cookie(COOKIE, token, httponly=True, samesite="strict", path="/")
+            return res
+        if not (have and secrets.compare_digest(have, token)):
+            return JSONResponse(
+                api.ApiError("no_session", "this page needs the session link this server printed",
+                             "copy the URL from the terminal that started the console; it carries a "
+                             "one-time token. A console on a shared machine cannot hand the token "
+                             "to anything that merely reaches the port.").to_dict(),
+                status_code=401, headers={"Cache-Control": "no-store"})
         html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
@@ -874,6 +903,9 @@ def main():
     app = create_app(prof, reader, token, writer=writer, fetcher=fetcher,
                      uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo, onsite_mode=a.onsite)
     url = "http://127.0.0.1:%d/" % a.port
+    # The one place the token is ever shown. The browser is opened on this, and a person on another
+    # machine pastes it after setting up their tunnel; `/` alone now answers 401 by design.
+    session_url = url + "?t=" + token
     if a.demo:
         print("plain UI in DEMO MODE: %s\n%s" % (demo_mod.NOTE, url))
     else:
@@ -881,8 +913,10 @@ def main():
                                               prof["ssh"]["user"], prof["ssh"]["host"],
                                               " (ONSITE: commands run here, not over ssh)"
                                               if a.onsite else "", url))
+    print("open this exact link (it carries the session token, which `/` no longer hands out):\n%s"
+          % session_url)
     if not a.no_browser:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.0, lambda: webbrowser.open(session_url)).start()
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
 
 

@@ -138,7 +138,7 @@ Double-click the same launcher again:
 | Linux | `plain-console.sh` |
 
 The first run builds a small virtual environment inside this folder (about a minute, needs the internet). After that it
-opens `http://127.0.0.1:8765` in your browser: your runs with their logs, the outputs and parsed results, a Tools screen
+opens the console in your browser (a `http://127.0.0.1:8765/?t=...` link, see the note just below): your runs with their logs, the outputs and parsed results, a Tools screen
 that tells you why a tool will not run and what to do about it, and a New run form that shows the exact job script,
 checks it against the cluster and can submit it. The Pipeline tab is where a whole funnel is built: describe the binder
 once (target, chain, range, hotspots, length) and each tool is given that description in its own spelling, then pick
@@ -196,3 +196,19 @@ records of what you did on the old copy and are not needed by the new one.
 The kit contains no data from anyone's projects, no keys and no personal settings. Two tool paths are deliberately empty
 because they belong to other people's installs; the setup explains what to ask for. Your own profile
 (`cluster_profile.json`) is created locally and is not meant to be shared.
+
+### If the console page says it needs the session link
+
+The address alone, `http://127.0.0.1:8765`, answers **401 this page needs the session link**. That is
+deliberate. The link the console prints carries a one-time token, and that token is what lets the
+page do anything; anything that can merely reach the port must not be handed it. The launcher opens
+the right link for you, so you only meet this if you closed the tab and typed the address by hand.
+
+**What to do:** go back to the window the console is running in and copy the link it printed, the one
+with `?t=` in it. The first visit remembers it, so after that plain reloads work until you restart
+the console. Each start of the console prints a new link; the old one stops working.
+
+**Why it is not just belt and braces:** on your own laptop it changes little. The console can also be
+run ON the cluster, where the machine is shared with everyone else logged into the login node, and
+there a page that handed out its token would let someone else submit jobs under your NetID. One rule
+for both, so there is nothing to remember.

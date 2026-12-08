@@ -24,9 +24,15 @@ being the cluster itself, which is the one place where no ssh is needed at all.
 
 ## What `--onsite` changes, and what it deliberately does not
 
-It swaps exactly three objects, which is the whole surface by which this kit touches the cluster
-(measured 2026-12-08: every `core.ssh`, `core.scp_up` and `core.scp_down` call outside `core.py` is
-inside `SshTransport.run`, `SshWriter`'s five methods, and `SshFetcher.get`).
+It swaps exactly three objects, which is the whole surface by which the ENGINE touches the cluster
+(measured 2026-12-08: inside `plain/`, every `core.ssh`, `core.scp_up` and `core.scp_down` call
+outside `core.py` is in `SshTransport.run`, `SshWriter`'s five methods, and `SshFetcher.get`). Every
+route of the console reads through the transport it was handed, so swapping that covers all of them.
+
+**`launch.py` is not covered.** It calls `core.ssh` and `core.scp_up` directly in 9 places, so the
+command line still goes over ssh even when it is run on the cluster, ssh'ing to the login node it is
+already sitting on. That works, given a key, and is wasteful rather than broken. If the point of
+onsite mode for you is to avoid needing a key at all, use the console and not `launch.py`.
 
 | | over ssh | onsite |
 |---|---|---|
@@ -102,9 +108,33 @@ and from the laptop, in its own terminal:
 ssh -L 8765:localhost:8765 <netid>@dcc-login.oit.duke.edu
 ```
 
-Open `http://127.0.0.1:8765/` in the browser. Nothing about the loopback guard needs relaxing: the
-browser connects to the laptop's own loopback, the tunnel exits on the cluster's loopback, and the
-`Host` header is a loopback name at both ends.
+The console prints a link with a one-time token in it. **Open that exact link**, not a bare
+`http://127.0.0.1:8765/`, which answers 401 on purpose (see "Why the link has a token" below). The
+first visit exchanges the token for a cookie and the address bar is clean after it.
+
+Nothing about the loopback guard needs relaxing: the browser connects to the laptop's own loopback,
+the tunnel exits on the cluster's loopback, and the `Host` header is a loopback name at both ends.
+
+### Why the link has a token, and why loopback is not a boundary here
+
+This is the one place where moving the server onto the cluster genuinely changes the security
+picture, and it was missed in the first version of this work.
+
+On a laptop, `127.0.0.1` is effectively one person, so a page that embedded the session token and
+served it to any request was an accepted exposure. **A login node is a multi-user machine.** Every
+other person logged into `dcc-login` can reach `127.0.0.1:8765`, and the port is trivially found
+with `ss -tlnp`. If that page handed out the token, they could call `POST /api/runs` and submit jobs
+under YOUR NetID, into YOUR run directory, against YOUR allocation, and the audit log would record
+it as yours.
+
+So `GET /` now requires the token (in the link once, then in an `HttpOnly`, `SameSite=Strict`
+cookie) in every mode, not only onsite, so there is no security property that depends on a flag.
+This is Jupyter's flow, which exists because Jupyter has this exact problem on this exact kind of
+machine.
+
+What this does NOT defend against, stated plainly: anyone who can read your home directory or
+`/proc` as you, or who is root, is not in scope for any of this. The threat here is an ordinary
+other user on the same login node, and that one is now closed.
 
 ### One thing to decide, not to assume
 

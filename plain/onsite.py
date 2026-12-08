@@ -1,11 +1,18 @@
 """The three seams again, for a kit running ON the cluster instead of talking to it. Stdlib only.
 
-Everything the engine does to the cluster goes through exactly three objects, and that was measured
-rather than assumed (2026-12-08): every `core.ssh`, `core.scp_up` and `core.scp_down` call outside
-`core.py` itself is inside `SshTransport.run`, `SshWriter`'s five methods and `SshFetcher.get`.
-`chain.py` and `outputs.py` import `core` only for `new_run_id`, `remote_input_path` and `ROOT`,
-which are pure. So three local implementations are the whole of it, and nothing else in `plain/`
-has to know which mode it is in.
+Everything the ENGINE does to the cluster goes through exactly three objects, and that was measured
+rather than assumed (2026-12-08): inside `plain/`, every `core.ssh`, `core.scp_up` and
+`core.scp_down` call outside `core.py` itself is in `SshTransport.run`, `SshWriter`'s five methods
+and `SshFetcher.get`. `chain.py` and `outputs.py` import `core` only for `new_run_id`,
+`remote_input_path` and `ROOT`, which are pure. So three local implementations are the whole of the
+engine, and no other module in `plain/` has to know which mode it is in.
+
+**The scope of that is `plain/`, and the boundary is worth stating because it is easy to overclaim.**
+A consumer's own front door may call `core.ssh` straight, and `bd_kit_lab`'s does: `launch.py` has 9
+such calls and `optimization/backends/plain.py` one. So a CONSOLE served from the cluster is fully
+covered, because every route reads through the transport it was handed, while the CLI still goes over
+ssh even when run on the cluster. Routing those 9 through a Writer is a separate change, and it
+touches the submit path, so it is not folded in here.
 
 Why anyone would want this: a browser cannot speak ssh (a web page has no raw TCP), so "run the
 console without installing anything locally" means running the console where the cluster already is,

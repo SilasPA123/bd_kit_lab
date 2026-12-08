@@ -240,3 +240,37 @@ class NotChangedTests(unittest.TestCase):
         src = inspect.getsource(srv.main)
         onsite_branch = src.split("elif a.onsite:")[1].split("else:")[0]
         self.assertIn("None if a.read_only else", onsite_branch)
+
+
+class KnownGapTests(unittest.TestCase):
+    """What onsite mode does NOT cover, recorded so it is read rather than rediscovered.
+
+    The engine's three seams are the whole of `plain/`, and bd_core pins that. A CONSUMER's front
+    door is outside it, and this kit's calls ssh directly, so the console is covered and the command
+    line is not. Writing the count down makes the limit a fact in the suite instead of a surprise.
+    """
+
+    CALLS = ("core.ssh(", "core.scp_up(", "core.scp_down(")
+
+    def _count(self, rel):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        return sum(text.count(c) for c in self.CALLS)
+
+    def test_the_cli_still_goes_over_ssh_and_that_is_known(self):
+        """`launch.py` ssh's to the login node even when it is run ON the login node. That works,
+        given a key, and is wasteful rather than broken. If this number moves, the claim in
+        CLAUDE.md and in docs/ONSITE_CONSOLE.md moved with it and both need rewriting.
+        """
+        self.assertEqual(self._count("launch.py"), 9)
+        self.assertEqual(self._count("optimization/backends/plain.py"), 1)
+
+    def test_the_console_has_none_of_its_own(self):
+        """The property that makes the console coverable at all: every route reads through the
+        transport it was handed, so swapping that one object covers all of them at once."""
+        self.assertEqual(self._count("ui/server.py"), 0)
+
+    def test_the_documents_say_so_rather_than_implying_the_cli_works(self):
+        for rel in ("CLAUDE.md", "docs/ONSITE_CONSOLE.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("launch.py", text)
+            self.assertIn("not covered" if "docs" in rel else "CLI is not", text)

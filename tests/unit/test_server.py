@@ -31,12 +31,59 @@ class ServerTests(unittest.TestCase):
         self.c = TestClient(app, base_url="http://127.0.0.1:8765")
         self.h = {"X-Plain-Token": TOKEN}
 
-    def test_index_embeds_token_and_never_caches(self):
-        r = self.c.get("/")
+    def test_the_page_is_not_served_to_whoever_merely_reaches_the_port(self):
+        """Found by review of the onsite commit, and it was a real hole.
+
+        This used to serve the page, token embedded, to any unauthenticated GET. On a laptop that
+        was an accepted exposure because 127.0.0.1 is one person. On a shared login node it is not:
+        every other logged-in user can reach the port, and the token authorises POST /api/runs, so
+        they could submit under this NetID into this person's run directory.
+        """
+        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
+                           base_url="http://127.0.0.1:8765")
+        r = fresh.get("/")
+        self.assertEqual(r.status_code, 401)
+        self.assertNotIn(TOKEN, r.text)                     # above all: the token does not leak
+        self.assertEqual(r.json()["code"], "no_session")
+        self.assertEqual(r.headers["cache-control"], "no-store")
+
+    def test_a_wrong_token_in_the_link_is_not_a_session(self):
+        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
+                           base_url="http://127.0.0.1:8765")
+        r = fresh.get("/?t=not-the-token")
+        self.assertEqual(r.status_code, 401)
+        self.assertNotIn(TOKEN, r.text)
+
+    def test_the_printed_link_works_once_and_then_the_url_is_clean(self):
+        """The token arrives in the URL, is exchanged for an HttpOnly cookie, and the redirect takes
+        it out of the address bar, the history and any Referer. Jupyter's flow, same situation."""
+        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
+                           base_url="http://127.0.0.1:8765")
+        r = fresh.get("/?t=" + TOKEN)                       # TestClient follows the 303 and keeps the cookie
         self.assertEqual(r.status_code, 200)
-        self.assertIn(TOKEN, r.text)
+        self.assertIn(TOKEN, r.text)                        # the page still needs it for the api header
         self.assertNotIn("__TOKEN__", r.text)
         self.assertEqual(r.headers["cache-control"], "no-store")
+        self.assertNotIn("t=", str(r.url))                  # the landed URL carries no token
+        self.assertEqual(fresh.cookies.get(server.COOKIE), TOKEN)
+        # and a plain reload now works, which is the whole point of the cookie
+        self.assertEqual(fresh.get("/").status_code, 200)
+
+    def test_the_cookie_is_httponly_and_samesite_strict(self):
+        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
+                           base_url="http://127.0.0.1:8765")
+        r = fresh.get("/?t=" + TOKEN, follow_redirects=False)
+        setc = r.headers["set-cookie"].lower()
+        self.assertIn("httponly", setc)                     # no script can read it
+        self.assertIn("samesite=strict", setc)              # no cross-site request carries it
+
+    def test_the_only_place_the_token_is_printed_is_the_session_link(self):
+        """A token printed loosely into a shared terminal, log or scrollback is the same leak by
+        another route. `main` prints exactly one thing containing it."""
+        import inspect
+        src = inspect.getsource(server.main)
+        self.assertIn('session_url = url + "?t=" + token', src)
+        self.assertNotIn('webbrowser.open(url)', src)       # the plain url would land on the 401
 
     def test_api_requires_token(self):
         self.assertEqual(self.c.get("/api/runs").status_code, 401)

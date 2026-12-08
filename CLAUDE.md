@@ -978,6 +978,16 @@ can ever do.
 side is `plain/onsite.py`, vendored from bd_core; read bd_core's CLAUDE.md for the three-seam
 measurement, the no-Slurm guard and the four details behind it.
 
+**The CONSOLE is covered and the CLI is not,** which is worth knowing before anyone expects
+`launch.py census` to work on the cluster without a key. Every route reads through the transport it
+was handed, so swapping that transport covers all of them at once. `launch.py` does not: it calls
+`core.ssh` and `core.scp_up` DIRECTLY in 9 places (and `optimization/backends/plain.py` in one), so
+run on the cluster it still ssh's to the login node it is already sitting on. That works today, as
+long as the key is set up, and it is merely wasteful rather than broken. Routing those 9 through a
+Writer would be the fix and it touches the submit path, so it is a change of its own.
+`test_the_cli_still_goes_over_ssh_and_that_is_known` records the count so this is found by reading
+the suite rather than by being surprised by it.
+
 Left alone on purpose, and `NotChangedTests` fails if any of it is relaxed:
 
 - `uvicorn.run(..., host="127.0.0.1")`, the `bad_host` middleware, and `compare_digest` on the
@@ -1036,3 +1046,37 @@ both halves are still asserted, in their new places.
   may add one under `~/ondemand/dev/` has NOT been checked for Duke. The document says that is
   unverified rather than implying it works. That route would also need the non-loopback bind, which
   is the one change that genuinely weakens a guard and should be its own decision.
+
+### `GET /` no longer hands out the token, in any mode (2026-12-08)
+
+Found by the automated review of the onsite commit, and it was right. The route served
+`index.html` with the token substituted in, to **any** unauthenticated request that reached the port.
+
+On a laptop that was an accepted exposure, and the reasoning behind "the console binds 127.0.0.1 and
+demands a token" was built on it: loopback meant one person. **Onsite mode breaks that premise,** and
+the first version of this work carried the old conclusion across without re-deriving it, which is the
+same mistake as the VPN advice earlier the same day. A login node is multi-user. Anyone else logged
+into `dcc-login` can reach `127.0.0.1:8765`, find it with `ss -tlnp`, take the token, and then
+`POST /api/runs`: a job submitted under this NetID, into this run directory, against this allocation,
+recorded in `audit.log` as this person's.
+
+Jupyter's flow, because it is the same problem on the same kind of machine:
+
+- `GET /?t=<token>` with the right token sets `plain_session`, `HttpOnly`, `SameSite=Strict`, then
+  **303 to `/`**, so the token leaves the address bar, the history and any `Referer` immediately.
+- `GET /` with that cookie serves the page. Without it, 401 `no_session`, and **the body contains no
+  token**, which is the assertion that matters most in the test.
+- `main` prints exactly one string containing the token, the session link, and opens the browser on
+  that. A test fails if `webbrowser.open(url)` comes back, because the bare URL now lands on the 401.
+
+**In every mode, not only onsite**, so there is no security property that depends on a flag. The
+`/api` token header, the `bad_host` middleware and the `bad_origin` check are all unchanged; this
+closes the route by which an unauthenticated caller could obtain the thing those checks ask for.
+
+Out of scope, said plainly rather than left implied: anyone who can read this person's home
+directory or `/proc` as them, and anyone who is root, is not defended against by this and never was.
+The threat closed is an ordinary other user on a shared login node.
+
+Six tests in `test_server.py`. The one it replaced asserted the old behaviour
+(`test_index_embeds_token_and_never_caches`), which is why a review caught this and the suite did
+not: the suite was pinning it.
