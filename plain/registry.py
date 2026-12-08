@@ -310,7 +310,7 @@ REGISTRY = {
               "compared ~110 level-3/4 miniproteins for ONE target against Adaptyv: ~82% agreed on 3, ~15% were really 4, ~3% were 2; "
               "levels 1 and 2 and other targets untested. Antibodies unsupported. Treat as a screen. Single chain only: "
               "score the BINDER sequence, never a complex. Own venv (transformers 5.18, torch 2.9.1), never install into a shared one. "
-              "Needs foldseek and mmseqs on PATH plus ~4 reference DBs; see maintenance/create_novelty_env.sbatch (not yet run).",
+              "Needs foldseek and mmseqs on PATH plus ~4 reference DBs; installed 2026-10-09 by maintenance/create_novelty_env.sbatch (job 59276222), DBs re-fetched 2026-10-22; about 30 jobs have run since.",
     ),
     "protonpotts": dict(
         category="score", wired=True, gpu=True,

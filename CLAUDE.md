@@ -248,7 +248,9 @@ Wired adapters:
 - backbone/design: `rfd1`, `rfd3`, `rfd4`, `rfd4_search`, `bindcraft`, `bindcraft2`, `mosaic`, `colabdesign`, `boltzgen`, `rfdesign`
 - sequence: `mpnn` (CPU; `soluble=true` for soluble weights)
 - structure prediction: `af3`, `alphafast` (AF3 weights, faster with cached MSA), `esmfold2` (MSA-free screen), `boltz`, `colabfold`, `rfaa`
-- scoring/analysis: `pyrosetta`, `rfd4_evaluate`, `protonpotts` (scoring only, preprint), `novelty` (approximation, not installed)
+- scoring/analysis: `pyrosetta`, `rfd4_evaluate`, `protonpotts` (scoring only, preprint), `novelty` (an approximation of Adaptyv's
+  published description, not their checker; installed on the lab's cluster since 2026-10-09 and used by about 30 jobs, but its scores have
+  never been checked here, so screen with it and do not rank on it. This line said "not installed" until 2026-12-08)
 - optimize: `evopro`, `raygun`, and the `optimize_mpnn` driver (`launch.py optimize`, no live round has been run yet)
 - CPU utilities: `mmseqs2`, `cdhit`, `seqkit` (run `launch.py setup-bin` once to copy them into your own `plain_bin/`)
 Registered but not wired: `abstab`, `foldx`. `launch.py tools -v` prints every parameter.

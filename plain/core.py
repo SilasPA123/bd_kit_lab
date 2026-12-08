@@ -28,15 +28,49 @@ def _ssh_base(prof):
     return s, (["-i", key] if key else []) + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
 
 
+# A command passed as ssh's OWN ARGUMENT is silently truncated past roughly 8 KB. Measured against
+# dcc-login on 2026-12-08, not estimated: a 19 198-byte command of 300 chained `echo`s ran 128 of
+# them and stopped mid-word, with returncode 0 and an empty stderr. Nothing in the result says it
+# happened. `bd_kit`'s `launch.py doctor` built a 10 775-byte chain of `[ -e <path> ]` tests, ran 62
+# of its 82 checks, and printed "0 path(s) missing", which is the worst shape a check can fail in:
+# it did not report the 20 paths it never looked at.
+#
+# Past this threshold the command therefore travels as a script on `bash -s`'s stdin, which has no
+# such limit. That is already this library's way of sending a script (`census.py`, `submit.rerun_spec`,
+# and `"bash -s"` is in the read-only transport's allowlist), so it is not a new path to audit.
+#
+# 4096 rather than 8000: the measured cut is a cliff with no error on either side of it, and the only
+# cost of switching early is the stdin rule below. Short commands, which is nearly all of them, keep
+# the argument form byte for byte.
+SSH_ARG_LIMIT = 4096
+
+
 def ssh(prof, remote_cmd, stdin=None):
     """Run a command over ssh.
 
     stdin is sent as UTF-8 BYTES on purpose: in text mode Python on Windows rewrites every "\\n"
     to "\\r\\n", and sbatch rejects a batch script with DOS line breaks.
+
+    A command over SSH_ARG_LIMIT bytes is piped to `bash -s` instead of being passed as ssh's
+    argument, because the argument form is cut without an error (see above). The shell is the same
+    non-login, non-interactive one the argument form already got, so a command needing `module`
+    still has to say `bash -l` itself. It does consume the remote command's stdin, so a long command
+    that ALSO wants `stdin` is refused: silently dropping one of the two is the failure this is here
+    to remove.
     """
     s, opts = _ssh_base(prof)
-    r = subprocess.run(["ssh"] + opts + ["%s@%s" % (s["user"], s["host"]), remote_cmd],
-                       input=stdin.encode("utf-8") if stdin is not None else None,
+    host = "%s@%s" % (s["user"], s["host"])
+    payload, size = stdin, len(remote_cmd.encode("utf-8"))
+    if size > SSH_ARG_LIMIT:
+        if stdin is not None:
+            raise ValueError(
+                "ssh: a %d-byte command cannot also take stdin. Past %d bytes the command itself "
+                "travels on stdin, because ssh truncates a longer argument with no error. Write the "
+                "stdin payload to a remote file first, or split the command." % (size, SSH_ARG_LIMIT))
+        argv, payload = ["ssh"] + opts + [host, "bash -s"], remote_cmd
+    else:
+        argv = ["ssh"] + opts + [host, remote_cmd]
+    r = subprocess.run(argv, input=payload.encode("utf-8") if payload is not None else None,
                        capture_output=True)
     r.stdout = r.stdout.decode("utf-8", "replace")
     r.stderr = r.stderr.decode("utf-8", "replace")

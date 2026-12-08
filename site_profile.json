@@ -148,7 +148,7 @@
       "source_bin": "/hpc/group/dhvi/WieheLab/MMH/setup/software/seqkit"
     },
     "novelty": {
-      "_note": "NOT INSTALLED. `health` reports it missing until the owner installs it.",
+      "_note": "INSTALLED 2026-10-09 by maintenance/create_novelty_env.sbatch (env job 59276222, COMPLETED), reference DBs re-fetched 2026-10-22 (novelty_db/VERSIONS.txt records both); about 30 plain_novelty jobs have run since (bd_kit/pmhc/LOG.md). Verified live 2026-12-08: all five paths exist, the repo is at the pinned commit 106f056, and the venv, foldseek, mmseqs and the Foldseek reference DBs are in place, about 34 GB. Still unverified here is the SCORE: upstream's six-sequence reproduction left no output on disk, and this is an approximation of Adaptyv's published description, not their checker.",
       "install_path": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_scorer",
       "venv_path": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_venv",
       "db_dir": "/hpc/group/dhvi/AzoiteiLab/spa29/novelty_db",

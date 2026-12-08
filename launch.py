@@ -91,12 +91,27 @@ def cmd_doctor(a, prof):
     r = core.ssh(prof, script)
     if r.returncode != 0 and not r.stdout:
         sys.exit("ssh failed: " + r.stderr.strip())
-    bad = 0
+    bad, answered = 0, []
     for line in r.stdout.splitlines():
-        st, tool, key = line.split("|")
-        bad += st != "OK"
-        print("%-8s %-12s %s" % (st, tool, key))
-    print("\n%d path(s) missing" % bad)
+        f = line.split("|")
+        if len(f) != 3 or f[0] not in ("OK", "MISSING"):
+            continue                    # whatever the login shell printed of its own, or a cut line
+        answered.append((f[1], f[2]))
+        bad += f[0] != "OK"
+        print("%-8s %-12s %s" % (f[0], f[1], f[2]))
+    # Count the ANSWERS, do not just total the failures. On 2026-12-08 this printed
+    # "0 path(s) missing" having heard back about 62 of the 82 checks it built: ssh silently
+    # truncated the 10 775-byte command, returncode 0 and stderr empty (core.ssh now pipes a long
+    # one to `bash -s`, so it cannot happen here again, but a check that only counts the bad
+    # answers cannot tell "nothing failed" from "nothing ran", whatever the cause).
+    if len(answered) != len(checks):
+        never = sorted(set((t, k) for t, k, _ in checks) - set(answered))
+        print("\n%d of %d checks answered. These were never looked at:" % (len(answered), len(checks)))
+        for t, k in never:
+            print("%-8s %-12s %s" % ("?", t, k))
+        sys.exit("doctor could not check %d path(s), so the result above is NOT a clean bill of health"
+                 % len(never))
+    print("\n%d of %d path(s) missing" % (bad, len(checks)))
 
 
 def _params(a):
