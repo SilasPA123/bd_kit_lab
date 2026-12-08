@@ -248,6 +248,15 @@ class MacOSTests(unittest.TestCase):
         self.assertIn("Open Anyway", doc)
         self.assertIn("bash plain-console.sh", doc)       # the route Gatekeeper does not police
         self.assertIn("chmod +x plain-console.command", doc)
+        self.assertIn("xattr -dr com.apple.quarantine", doc)
+        # The one thing no installer can do, said as plainly as the Duo approval is said.
+        self.assertIn("unavoidable", doc)
+
+    def test_the_windows_launcher_is_named_as_useless_on_a_mac(self):
+        """He tried the .bat on the Mac first. Three launchers sit side by side in Finder and the
+        folder itself says nothing about which is which; the table is further down the document."""
+        doc = (ROOT / "START_HERE.md").read_text(encoding="utf-8")
+        self.assertIn("does nothing on a Mac", doc)
 
     def test_the_mac_placeholder_python3_is_named_as_such(self):
         """macOS answers `command -v python3` whether or not a Python is behind it: /usr/bin/python3

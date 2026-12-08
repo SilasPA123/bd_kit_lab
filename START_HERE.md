@@ -67,7 +67,24 @@ Two ways past it, both fine:
   confirming. This is the route to use if the double-click does anything odd, like opening the file in a
   text editor (which means the file lost its executable bit: `chmod +x plain-console.command` fixes it).
 
+If you would rather do it once for the whole folder than per file, this clears the download flag from
+everything in it and makes both launchers executable. Read it before you run it: it is removing a macOS
+protection from this folder, which is reasonable for a folder you chose to download and not something to
+do to a folder you did not.
+
+    cd ~/Downloads/bd_kit_lab-main/bd_kit_lab-main        # wherever you put it
+    xattr -dr com.apple.quarantine .
+    chmod +x plain-console.command plain-console.sh
+    bash plain-console.sh
+
 A clone does not carry the quarantine flag, so none of this applies to one.
+
+**One manual step on a Mac is unavoidable, by Apple's design.** A downloaded script cannot grant itself
+permission to run, so no installer can remove that first right-click, Open. It is the macOS equivalent of
+the Duo approval in step 3: one human action, once per machine.
+
+**`Plain Console.bat` is the Windows one and does nothing on a Mac.** Double-clicking it opens it in a
+text editor or nothing at all. The file for macOS is `plain-console.command`.
 
 The first run checks that this computer has Python 3.9 or newer, and offers to install it if it does not. Then it
 builds a small virtual environment inside this folder (about a minute, needs the internet), sees that the machine
