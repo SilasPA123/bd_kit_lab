@@ -762,7 +762,25 @@ was aimed at `setup.py`'s missing `mkdir`, which already existed, and this advic
 that was never needed. Both were plausible and neither was measured. The things that actually broke
 (`BatchMode` with no `known_hosts`, a window that eats its own `pause`) only turned up in output.
 
-Suite after all of this: 579 tests, `skipped 0`.
+### Two identical-looking transcripts were two different copies
+The third report from the second machine was the same text as the second one, and the giveaway was
+in it: `ssh-keyscan -T 10` and "If you are off campus, connect the Duke VPN", both already removed.
+It was a zip downloaded before the fixes. Nothing in the folder could say so, because **a zip has no
+git in it**, and the log header said "not a git checkout", which is true and useless.
+
+`KIT_VERSION` holds `$Format:%H %cs$` and `.gitattributes` marks it `export-subst`, so `git archive`
+(and with it GitHub's Download ZIP) replaces it with the real commit and date, while a clone keeps
+the placeholder and uses `git log`. Verified against the real artifact, not the attribute: the
+zipball fetched after the push carries `cf1538b9... 2026-12-08`, and that same zip has neither `-T 10`
+nor the VPN sentence. Step 1 prints it as `kit <commit> <date> (clone|zip)`, on SCREEN, because the
+log header is the file nobody opens until something breaks.
+
+`-T 10` was itself a defect, and his own two outputs are the proof: `Host key verification failed`
+means ssh reached the login node, so the port was open, while a probe that gave up in 10 seconds
+reported no answer at all. Both the keyscan and the socket probe now use `WAIT = 20`, the same as
+every `ConnectTimeout=20` in the kit. A probe must never be stricter than the thing it is probing for.
+
+Suite after all of this: 581 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
