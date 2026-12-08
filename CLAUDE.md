@@ -780,7 +780,31 @@ means ssh reached the login node, so the port was open, while a probe that gave 
 reported no answer at all. Both the keyscan and the socket probe now use `WAIT = 20`, the same as
 every `ConnectTimeout=20` in the kit. A probe must never be stricter than the thing it is probing for.
 
-Suite after all of this: 581 tests, `skipped 0`.
+### macOS (2026-12-08, reported with no message yet)
+"O instalador nao funcionou em dispoitivos apple". Three things about that path were checkable from
+here and are now handled; which one it was is still unknown, so this is not called a diagnosis.
+
+- **Gatekeeper refuses the first double-click of `plain-console.command`, every time.** Anything
+  downloaded carries a quarantine flag, so macOS says "cannot be opened because it is from an
+  unidentified developer" / "Apple could not verify...". Nothing in the kit or the documents
+  mentioned it, and a person who is not told concludes the installer is broken. `START_HERE.md` now
+  gives both ways past it: right-click, Open (or Privacy & Security, Open Anyway), or `bash
+  plain-console.sh` in Terminal, which is not a Gatekeeper event at all. A clone carries no
+  quarantine flag, so none of it applies to one.
+- **`plain-console.command` no longer `exec`s the `.sh` directly**, it runs `bash ./plain-console.sh`.
+  The executable bit is a property of the file system: GitHub's zip does carry 100755 for both
+  (checked in the artifact), but a USB copy, another unarchiver or a synced share can drop it, and
+  then `exec` is "Permission denied" while `bash` runs the same file perfectly. The wrapper still
+  needs its own bit, since Finder is what launches it, and `chmod +x` is in the document for that.
+- **macOS answers `command -v python3` whether or not a Python is behind it.** `/usr/bin/python3` is a
+  stub that fails until Apple's command line tools are installed, so "No Python 3.9 or newer was
+  found" is bewildering on a machine where `python3` is on PATH. The launcher now names that case on
+  Darwin and offers `xcode-select --install` or python.org.
+
+`MacOSTests`, 4 tests, one of them reading the git index so the executable bit that puts the launchers
+in the zip cannot be lost quietly.
+
+Suite after all of this: 585 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure

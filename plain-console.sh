@@ -27,6 +27,19 @@ if [ -z "$PY" ]; then
   elif command -v dnf >/dev/null 2>&1; then INSTALL="sudo dnf install -y python3"
   elif command -v pacman >/dev/null 2>&1; then INSTALL="sudo pacman -S --noconfirm python"
   fi
+  # macOS has /usr/bin/python3 whether or not there is a Python behind it: it is a stub that asks
+  # for the Xcode command line tools and fails until they are installed. So "no Python was found" is
+  # bewildering on a Mac, where `which python3` answers. Say which case it is.
+  if [ "$(uname -s)" = "Darwin" ] && command -v python3 >/dev/null 2>&1; then
+    echo "macOS does have /usr/bin/python3, but it is a placeholder that only works once Apple's"
+    echo "command line tools are installed, which is why it did not answer above. Either:"
+    echo
+    echo "    xcode-select --install          # Apple's own, a few minutes, no admin rights"
+    echo
+    echo "or install Python from https://www.python.org/downloads/ (the .pkg, 3.12 or newer)."
+    echo "Then run this file again."
+    echo
+  fi
   [ -n "$INSTALL" ] || fail "Install Python 3.9 or newer (https://www.python.org/downloads/, or your package manager) and run this file again."
   echo "This computer can install it with:"
   echo

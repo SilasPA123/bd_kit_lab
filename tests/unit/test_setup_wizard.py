@@ -217,6 +217,47 @@ class TranscriptTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "setup.log").read_bytes(), ("primeira" + chr(10) + "segunda" + chr(10)).encode())
 
 
+class MacOSTests(unittest.TestCase):
+    """"O instalador nao funcionou em dispositivos apple" (2026-12-08), with no message yet, so this
+    pins the three things about the macOS path that are checkable from here.
+    """
+
+    def test_the_double_click_wrapper_does_not_need_the_other_file_to_be_executable(self):
+        """An executable bit is a property of the file system and does not always survive the trip:
+        GitHub's zip carries 100755 (checked), but a copy to a USB stick, another unarchiver, or a
+        synced share can drop it, and then `exec` is "Permission denied" while `bash` runs it."""
+        cmd = (ROOT / "plain-console.command").read_text(encoding="utf-8")
+        self.assertIn("exec bash ./plain-console.sh", cmd)
+        self.assertNotIn('exec "$(dirname "$0")/plain-console.sh"', cmd)
+
+    def test_both_unix_launchers_are_executable_in_git(self):
+        """This is what puts the bit in the zip, so Finder can launch the wrapper at all."""
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-s",
+                              "plain-console.command", "plain-console.sh"],
+                             capture_output=True, text=True)
+        rows = [r for r in out.stdout.splitlines() if r.strip()]
+        self.assertEqual(len(rows), 2, out.stdout)
+        for row in rows:
+            self.assertTrue(row.startswith("100755"), row)
+
+    def test_gatekeeper_is_explained_with_both_ways_past_it(self):
+        """The first double-click of a downloaded .command is refused by macOS, every time, and that
+        is not a fault in the kit. A person who is not told this concludes the installer is broken."""
+        doc = (ROOT / "START_HERE.md").read_text(encoding="utf-8")
+        self.assertIn("unidentified developer", doc)
+        self.assertIn("Open Anyway", doc)
+        self.assertIn("bash plain-console.sh", doc)       # the route Gatekeeper does not police
+        self.assertIn("chmod +x plain-console.command", doc)
+
+    def test_the_mac_placeholder_python3_is_named_as_such(self):
+        """macOS answers `command -v python3` whether or not a Python is behind it: /usr/bin/python3
+        is a stub that fails until Apple's command line tools are installed. "No Python 3.9 or newer
+        was found" is bewildering on a machine where python3 is on PATH."""
+        sh = (ROOT / "plain-console.sh").read_text(encoding="utf-8")
+        self.assertIn('"$(uname -s)" = "Darwin"', sh)
+        self.assertIn("xcode-select --install", sh)
+
+
 class ZipFolderTests(unittest.TestCase):
     """A kit downloaded as a zip is in a folder called bd_kit_lab-main, and the CLUSTER DIRECTORY
     is named after the folder (`plain/profile.py:63`), so the suffix would travel to the cluster

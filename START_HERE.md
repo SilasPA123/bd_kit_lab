@@ -54,6 +54,21 @@ directory on the cluster, and the setup wrote the old one there.
 | macOS | `plain-console.command` |
 | Linux | `plain-console.sh` |
 
+**On macOS, the first double-click is usually refused, and that is not a fault in the kit.** Anything
+downloaded from the internet carries a quarantine flag, so Gatekeeper stops it with *"cannot be opened
+because it is from an unidentified developer"* or *"Apple could not verify that it is free of malware"*.
+Two ways past it, both fine:
+
+- **right-click** (or Control-click) `plain-console.command`, choose **Open**, and confirm once. macOS
+  remembers that file from then on. If the dialog only offers Cancel, open System Settings, Privacy &
+  Security, scroll to the bottom and click **Open Anyway**, then double-click again.
+- or open **Terminal**, `cd` to this folder, and run `bash plain-console.sh`. Launching a script through
+  an interpreter yourself is not a Gatekeeper event at all, so nothing is refused and nothing needs
+  confirming. This is the route to use if the double-click does anything odd, like opening the file in a
+  text editor (which means the file lost its executable bit: `chmod +x plain-console.command` fixes it).
+
+A clone does not carry the quarantine flag, so none of this applies to one.
+
 The first run checks that this computer has Python 3.9 or newer, and offers to install it if it does not. Then it
 builds a small virtual environment inside this folder (about a minute, needs the internet), sees that the machine
 is not set up for the cluster yet, and offers to do that too. Say yes. The setup is ten steps and takes about five minutes:
