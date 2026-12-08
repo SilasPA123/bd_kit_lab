@@ -50,8 +50,23 @@ HOST_KEYS = {
 
 
 # ----------------------------------------------------------------- talking to the person
+#: Everything this wizard says also goes in here. A console window that closes takes its scrollback
+#: with it, and on Windows `pause` does not wait when stdin is at end of file, so the one run that
+#: failed is the one nobody can read. Reported 2026-12-08: "quando eu dou enter ele so fecha".
+LOG = ROOT / "setup.log"
+
+
+def record(line):
+    try:
+        with open(str(LOG), "a", encoding="utf-8", errors="replace", newline="\n") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass          # a log that cannot be written must never be the reason the setup fails
+
+
 def say(msg=""):
     print(msg, flush=True)
+    record(msg)
 
 
 def step(n, title):
@@ -65,6 +80,9 @@ def stop(msg):
     say()
     say("Stopped: %s" % msg)
     say("Nothing was left half-done on the cluster. Fix this and run `python setup.py` again.")
+    say()
+    say("All of this, and what each command answered, is in %s" % LOG)
+    say("If you cannot tell what went wrong, send that file to whoever maintains the kit.")
     sys.exit(1)
 
 
@@ -74,7 +92,9 @@ def ask(question, default=""):
         try:
             answer = input(question + suffix).strip()
         except EOFError:
+            record(question + suffix + "   <no terminal to read from>")
             stop("no answer given (the script needs a terminal it can read from)")
+        record("%s%s%s" % (question, suffix, answer or ("[%s]" % default)))
         if answer or default:
             return answer or default
 
@@ -85,17 +105,37 @@ def confirm(question, default=True):
     try:
         answer = input("%s %s " % (question, hint)).strip().lower()
     except EOFError:
+        record("%s %s   <no terminal to read from>" % (question, hint))
         stop("no answer given")
+    record("%s %s %s" % (question, hint, answer or ("[%s]" % ("y" if default else "n"))))
     if not answer:
         return default
     return answer.startswith("y")
 
 
 # ----------------------------------------------------------------- running things
+def outcome(what, r):
+    """What a command answered, in the log only. Not printed: most of it is noise on screen and
+    every bit of it is what a failure needs. No private key is ever an argument or an output here."""
+    record("    [%s] rc=%s" % (what, getattr(r, "returncode", "?")))
+    for name in ("stdout", "stderr"):
+        text = (getattr(r, name, "") or "").strip()
+        if text:
+            for line in text.splitlines()[-15:]:
+                record("    [%s] %s" % (name, line))
+    return r
+
+
 def local(cmd, capture=True, timeout=None):
     """Run a LOCAL command, printing it first so nothing happens that was not shown."""
     say("  $ %s" % " ".join(cmd))
-    return subprocess.run(cmd, capture_output=capture, text=True, timeout=timeout)
+    try:
+        return outcome("local", subprocess.run(cmd, capture_output=capture, text=True,
+                                               timeout=timeout))
+    except FileNotFoundError:
+        record("    [local] %s is not on PATH" % cmd[0])
+        stop("%s is not on your PATH, and this step needs it. On Windows 10 and 11 it comes with\n"
+             "the 'OpenSSH Client' optional feature: Settings, Apps, Optional features." % cmd[0])
 
 
 def ssh_read(netid, key, host, remote, timeout=60, verbose=False):
@@ -104,7 +144,12 @@ def ssh_read(netid, key, host, remote, timeout=60, verbose=False):
     if key:
         cmd += ["-i", os.path.expanduser(key)]
     cmd += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "%s@%s" % (netid, host), remote]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    record("    $ %s" % " ".join(cmd))
+    try:
+        return outcome("ssh", subprocess.run(cmd, capture_output=True, text=True, timeout=timeout))
+    except subprocess.TimeoutExpired:
+        record("    [ssh] timed out after %ss" % timeout)
+        return subprocess.CompletedProcess(cmd, 255, "", "timed out after %ss" % timeout)
 
 
 #: Where ssh looks when nobody tells it which key to use.
@@ -659,10 +704,41 @@ def main():
     say("The guide is docs/PIPELINE_GUIDE.md.")
 
 
+def version():
+    """Which copy of the kit this is, so "did you pull?" is answered by the log and not by memory."""
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs"],
+                           capture_output=True, text=True, timeout=15)
+        return (r.stdout or "").strip() or "not a git checkout"
+    except (OSError, subprocess.SubprocessError):
+        return "git not available"
+
+
 if __name__ == "__main__":
+    record("")
+    record("=" * 72)
+    record("setup.py  %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    record("kit       %s  (%s)" % (version(), ROOT))
+    record("python    %s  %s" % (sys.version.split()[0], sys.executable))
+    record("machine   %s  %s" % (platform.node(), platform.platform()))
+    record("=" * 72)
     try:
         main()
     except KeyboardInterrupt:
         say()
         say("Interrupted. Nothing was left half-done; run `python setup.py` again when you want.")
         sys.exit(130)
+    except SystemExit:
+        raise
+    except BaseException:
+        # The window may close on its own before anyone can read a traceback, so it goes in the file
+        # first and is then printed. Without this, the one run that crashed is the one with no record.
+        import traceback
+        record(traceback.format_exc())
+        say()
+        say("This setup hit a fault of its own, which is a bug in the kit and not something you")
+        say("did. The whole run, the fault included, is in %s" % LOG)
+        say("Send that file to whoever maintains the kit. Nothing was left half-done on the cluster.")
+        say()
+        traceback.print_exc()
+        sys.exit(1)

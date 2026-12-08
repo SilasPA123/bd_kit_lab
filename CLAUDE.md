@@ -677,8 +677,25 @@ portal, that the shipped fingerprints are the right shape, that `ssh-keyscan` is
 check (it is a separate executable from `ssh`), that `known_hosts` is opened `"a"` and never `"w"`,
 and one behavioural test that writes into a home with no `.ssh` directory at all.
 
-The `cluster-ssh-setup` skill had the same gap and gained the same step. Suite after the change:
-561 tests, `skipped 0`.
+The `cluster-ssh-setup` skill had the same gap and gained the same step.
+
+### And then the window closed, twice, taking the diagnosis with it
+"agora depois desse erro ele fecha", and then "quando eu dou enter ele so fecha". Every failing path
+in `Plain Console.bat` ends in `pause`, and `pause` reads ONE key from the console buffer: a key
+typed while the setup was still running is already sitting in it, so pause returns at once and the
+window closes with the error still on screen. Nothing was left to send anyone, which is why two
+reports in a row were a closed window and no text.
+
+So `setup.py` now writes `setup.log` (kit root, git-ignored) and does not depend on the window:
+every line it says, every question with the answer given, the return code and the output tail of
+every local command and every ssh call (`outcome`, logged and not printed, since most of it is noise
+on screen and all of it is what a failure needs), a header per run with the time, the interpreter,
+the machine and **the kit's own commit** so "did you pull?" is answered by the file, and a traceback
+written BEFORE it is printed, because printing first is exactly how it gets lost. A log that cannot
+be written is ignored: it is a diagnostic, and a read-only folder must not be what stops someone
+setting up. The launcher names the file on the way out.
+
+Pinned by `TranscriptTests`, 6 tests. Suite after both changes: 567 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure

@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 cluster_profile.json
 audit.log
+setup.log
 .last_run.json
 outputs/
 runs/

@@ -79,8 +79,17 @@ set /p "ANS=Run the setup now? [Y/n]: "
 if /i "%ANS%"=="n" goto :nosetup
 echo.
 "ui\.venv\Scripts\python.exe" setup.py
+set "RC=%ERRORLEVEL%"
 echo.
 if exist "cluster_profile.json" goto :haveprofile
+echo The setup did not finish (exit code %RC%).
+echo.
+rem `pause` below reads ONE key from the console buffer, and a key typed earlier while the setup was
+rem running is still sitting in it, so pause can return at once and the window closes with the error
+rem still on screen. That is why the setup writes setup.log: it does not depend on this window.
+echo Everything it printed, and what every command answered, is in
+echo     %CD%\setup.log
+echo so nothing is lost when this window closes. Send that file to whoever maintains the kit.
 :nosetup
 echo.
 echo There is no cluster_profile.json, so the console has nothing to show.

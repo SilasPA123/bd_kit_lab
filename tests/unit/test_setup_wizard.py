@@ -165,6 +165,57 @@ class PythonBootstrapTests(unittest.TestCase):
         self.assertIn("import ensurepip", (ROOT / "setup.py").read_text(encoding="utf-8"))
 
 
+class TranscriptTests(unittest.TestCase):
+    """A run that failed has to leave a record, because the window does not keep one.
+
+    Reported 2026-12-08, twice: "agora depois desse erro ele fecha" and then "quando eu dou enter
+    ele so fecha". The launcher ends every failing path with `pause`, which reads ONE key from the
+    console buffer, and a key typed while the setup was still running is already sitting in it. So
+    pause returns at once, the window closes with the diagnosis still on screen, and there is
+    nothing left to send anyone. The file does not depend on the window.
+    """
+
+    def test_everything_said_is_also_written_down(self):
+        body = SRC[SRC.index("def say(msg="):SRC.index("def step(")]
+        self.assertIn("record(msg)", body)
+
+    def test_a_log_that_cannot_be_written_is_not_a_reason_to_fail(self):
+        """It is a diagnostic. A read-only folder must not be what stops someone setting up."""
+        body = SRC[SRC.index("def record(line):"):SRC.index("def say(msg=")]
+        self.assertIn("except OSError:", body)
+        self.assertIn("pass", body)
+
+    def test_the_log_is_appended_and_the_run_is_stamped(self):
+        """Appended, so the failed run before the one that worked is still there to compare; and
+        stamped with the commit, so "did you pull?" is answered by the file and not by memory."""
+        self.assertIn('open(str(LOG), "a"', SRC)
+        self.assertNotIn('open(str(LOG), "w"', SRC)
+        self.assertIn("def version():", SRC)
+        self.assertIn('record("kit', SRC)
+
+    def test_a_fault_of_its_own_is_recorded_before_it_is_printed(self):
+        """Printing first is what loses it: the window can close while the traceback is on screen."""
+        tail = SRC[SRC.index('if __name__ == "__main__":'):]
+        self.assertIn("except SystemExit:", tail)         # stop() must keep its own exit code
+        self.assertIn("record(traceback.format_exc())", tail)
+        self.assertLess(tail.index("record(traceback.format_exc())"),
+                        tail.index("traceback.print_exc()"))
+
+    def test_the_log_of_a_real_run_is_not_committed(self):
+        self.assertIn("setup.log", (ROOT / ".gitignore").read_text(encoding="utf-8"))
+
+    def test_it_writes_what_it_is_given_without_losing_what_was_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = setup.LOG
+            try:
+                setup.LOG = Path(tmp) / "setup.log"
+                setup.record("primeira")
+                setup.record("segunda")
+            finally:
+                setup.LOG = real
+            self.assertEqual((Path(tmp) / "setup.log").read_bytes(), ("primeira" + chr(10) + "segunda" + chr(10)).encode())
+
+
 class HostKeyTests(unittest.TestCase):
     """The server's own key, which is a different thing from yours and failed as if it were yours.
 
