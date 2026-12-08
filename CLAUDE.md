@@ -695,7 +695,31 @@ written BEFORE it is printed, because printing first is exactly how it gets lost
 be written is ignored: it is a diagnostic, and a read-only folder must not be what stops someone
 setting up. The launcher names the file on the way out.
 
-Pinned by `TranscriptTests`, 6 tests. Suite after both changes: 567 tests, `skipped 0`.
+Pinned by `TranscriptTests`, 6 tests.
+
+### What the log then said, and the two things it found
+`ssh-keyscan` came back EMPTY, and the only thing the wizard could say was "connect the Duke VPN".
+That is one of three possible causes and the wrong advice for the other two, so `reach(host)` now
+asks the plain network first, in stdlib: a name that does not resolve is this machine's DNS and
+nothing was even looked up; a name that resolves and a port 22 that does not open is the VPN (or a
+home or guest network that blocks ssh outright); and a port that DOES open while keyscan gets
+nothing is neither, and says so instead of sending someone to a VPN that is already on. Measured
+from this machine the same day: `dcc-login.oit.duke.edu` is 152.3.103.254 and answers on port 22,
+so the cluster was up while the second machine could not reach it. `ReachTests`, 4 tests, with the
+network replaced, because a unit suite must not need one.
+
+The second thing the log gave away was the PATH it was running from:
+`C:/Users/<user>/Downloads/bd_kit_lab-main/bd_kit_lab-main`. That kit came from GitHub's
+"Download ZIP", and the cluster directory is named after the folder (`plain/profile.py:63`), so the
+git BRANCH name would have become the directory `push` writes into, with every document about the
+kit wrong about where its code lives. `profile.py`'s own docstring says why that is not cosmetic:
+two copies that disagree about their directory is how `bd_dualgate` came to run `bd_dualrfd4`'s
+entrypoint. Step 5 now recognises a `-main` or `-master` folder, explains that the suffix is the
+branch and not part of the name, and offers the clean one; a clone is untouched, since its folder
+name is already the answer. It also PRINTS the cluster directory, which it never did.
+`ZipFolderTests`, 4 tests.
+
+Suite after all of this: 575 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure

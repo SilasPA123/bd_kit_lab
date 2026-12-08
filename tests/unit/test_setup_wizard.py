@@ -216,6 +216,94 @@ class TranscriptTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "setup.log").read_bytes(), ("primeira" + chr(10) + "segunda" + chr(10)).encode())
 
 
+class ZipFolderTests(unittest.TestCase):
+    """A kit downloaded as a zip is in a folder called bd_kit_lab-main, and the CLUSTER DIRECTORY
+    is named after the folder (`plain/profile.py:63`), so the suffix would travel to the cluster
+    and every document about the kit would be wrong about where its code is.
+
+    Seen on 2026-12-08, running from Downloads/bd_kit_lab-main/bd_kit_lab-main. `plain/profile.py`
+    says in its own docstring why this is not cosmetic: two copies that disagree about their
+    directory is how bd_dualgate came to run bd_dualrfd4's entrypoint.
+    """
+
+    def _name(self, folder):
+        real = setup.ROOT
+        try:
+            setup.ROOT = Path("C:/anywhere") / folder
+            return setup.repo_dir_name()
+        finally:
+            setup.ROOT = real
+
+    def test_the_branch_suffix_a_zip_adds_is_offered_without_it(self):
+        self.assertEqual(self._name("bd_kit_lab-main"), ("bd_kit_lab-main", "bd_kit_lab"))
+        self.assertEqual(self._name("bd_kit_lab-master"), ("bd_kit_lab-master", "bd_kit_lab"))
+
+    def test_a_clone_is_left_exactly_as_it_is(self):
+        """A clone's folder name is already the answer, which is the whole point of the default."""
+        self.assertEqual(self._name("bd_kit_lab"), ("bd_kit_lab", "bd_kit_lab"))
+        self.assertEqual(self._name("bd_kit"), ("bd_kit", "bd_kit"))
+
+    def test_a_name_that_is_only_the_suffix_is_not_eaten(self):
+        self.assertEqual(self._name("-main"), ("-main", "-main"))
+
+    def test_the_choice_reaches_the_profile_and_is_then_shown(self):
+        """Offering it and not passing it would be worse than not asking: the person would believe
+        the directory was renamed. And the directory is printed, which it was not before."""
+        self.assertIn("write_profile(netid, workdir, key, PROFILE, repo=repo)", SRC)
+        self.assertIn('prof["ssh"]["remote_repo_dir"]', SRC)
+
+
+class ReachTests(unittest.TestCase):
+    """Why the host did not answer. Three causes, three actions, and no network in these tests.
+
+    The second machine reached this on 2026-12-08: the host-key step ran, `ssh-keyscan` came back
+    empty, and the only thing the wizard could say was "connect the Duke VPN". That is one of three
+    possible causes and it is the wrong advice for the other two, so it now checks which.
+    """
+
+    def _reach(self, resolve, connect):
+        """Run reach() with the network replaced, since a unit suite must not depend on one."""
+        real_get, real_conn = setup.socket.gethostbyname, setup.socket.create_connection
+        try:
+            setup.socket.gethostbyname = resolve
+            setup.socket.create_connection = connect
+            return setup.reach("dcc-login.oit.duke.edu")
+        finally:
+            setup.socket.gethostbyname = real_get
+            setup.socket.create_connection = real_conn
+
+    def test_a_name_that_does_not_resolve_is_named_as_dns(self):
+        def resolve(host):
+            raise OSError("getaddrinfo failed")
+        ok, why = self._reach(resolve, None)
+        self.assertFalse(ok)
+        self.assertIn("does not resolve", why)
+        self.assertNotIn("VPN", why)          # the VPN is not the fix for a name that is not looked up
+
+    def test_a_port_that_does_not_open_is_the_one_the_vpn_answers(self):
+        def connect(addr, timeout=None):
+            raise OSError("timed out")
+        ok, why = self._reach(lambda host: "152.3.103.254", connect)
+        self.assertFalse(ok)
+        self.assertIn("VPN", why)
+        self.assertIn("port 22", why)
+
+    def test_a_host_that_answers_says_so_with_the_address(self):
+        class Sock(object):
+            def close(self):
+                pass
+        ok, why = self._reach(lambda host: "152.3.103.254",
+                              lambda addr, timeout=None: Sock())
+        self.assertTrue(ok)
+        self.assertIn("152.3.103.254", why)
+
+    def test_the_empty_scan_asks_the_network_before_it_blames_the_vpn(self):
+        body = SRC[SRC.index("def learn_host_key(host):"):]
+        body = body[:body.index("def ")  if "def " in body[1:] else len(body)]
+        self.assertIn("ok, why = reach(host)", SRC)
+        self.assertLess(SRC.index("ok, why = reach(host)"), SRC.index("ssh_dir.mkdir"))
+
+
 class HostKeyTests(unittest.TestCase):
     """The server's own key, which is a different thing from yours and failed as if it were yours.
 

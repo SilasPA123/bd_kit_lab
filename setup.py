@@ -20,6 +20,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -189,6 +190,26 @@ def host_is_known(host):
     return any(ln.strip() and not ln.startswith("#") for ln in (r.stdout or "").splitlines())
 
 
+def reach(host, port=22):
+    """WHY the host did not answer, because the three causes need three different actions and
+    "did not answer" sends everyone to the VPN, including the person whose DNS is broken."""
+    try:
+        ip = socket.gethostbyname(host)
+    except OSError as e:
+        return False, ("the name %s does not resolve on this computer (%s). That is this\n"
+                       "  machine's network or DNS, not the cluster: nothing was even looked up."
+                       % (host, e))
+    try:
+        s = socket.create_connection((ip, port), timeout=10)
+        s.close()
+    except OSError as e:
+        return False, ("%s is %s, and it did not accept a connection on port %d: %s.\n"
+                       "  Off campus you need the Duke VPN. ssh is port %d, and plenty of home,\n"
+                       "  hotel and guest networks block it outright."
+                       % (host, ip, port, e, port))
+    return True, "%s is %s and it answers on port %d" % (host, ip, port)
+
+
 def scan_host_keys(host):
     """Ask the host for its public keys. Reading only, and it needs no account and no key."""
     r = local(["ssh-keyscan", "-T", "10", host])
@@ -222,8 +243,15 @@ def learn_host_key(host):
     found = scan_host_keys(host)
     if not found:
         say()
-        say("  %s did not answer. If you are off campus, connect the Duke VPN" % host)
-        say("  first. Nothing else in this step can work until it answers.")
+        ok, why = reach(host)
+        say("  %s did not send its keys. Checking the plain network instead:" % host)
+        say("  %s" % why)
+        if ok:
+            say()
+            say("  So the machine IS reachable and ssh-keyscan still got nothing. That is unusual:")
+            say("  something between here and there lets a connection open and does not let ssh")
+            say("  speak. A proxy, an antivirus that inspects traffic, or a firewall that allows")
+            say("  the port and then cuts the session. Show setup.log to the lab.")
         return False
     pinned = HOST_KEYS.get(host, {})
     say()
@@ -499,19 +527,52 @@ def step4_look(netid, key, host):
     return workdir, scratch_dir
 
 
+#: What GitHub's "Download ZIP" adds to the folder name. The branch, not anything about the kit.
+ZIP_SUFFIXES = ("-main", "-master")
+
+
+def repo_dir_name():
+    """(the folder's name, the name the cluster directory should have).
+
+    The cluster directory is named after THIS FOLDER (`plain/profile.py:63`), which is right for a
+    clone and wrong for a zip: GitHub's Download ZIP gives `bd_kit_lab-main`, nested twice, and that
+    name would then be the directory `push` writes into and every document would be wrong about it.
+    Seen on a second machine on 2026-12-08, running from
+    `C:/Users/<user>/Downloads/bd_kit_lab-main/bd_kit_lab-main`.
+    """
+    name = ROOT.name
+    for suffix in ZIP_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name, name[:-len(suffix)]
+    return name, name
+
+
 def step5_profile(netid, key, workdir, scratch_dir):
     step(5, "Your profile (a local file)")
     if PROFILE.exists():
         say("%s already exists." % PROFILE.name)
         if not confirm("Replace it?", False):
             stop("keeping the profile you have. Delete it yourself if you want a fresh one.")
+    folder, clean = repo_dir_name()
+    repo = None
+    if clean != folder:
+        say()
+        say("This folder is called %s, and the cluster directory is named after the" % folder)
+        say("folder, so your code would be pushed to <workdir>/%s. That suffix is the" % folder)
+        say("git BRANCH name, added by GitHub's 'Download ZIP'. The kit is called %s," % clean)
+        say("and so are its repo, its cluster directory and every document about it.")
+        say("Two copies that disagree about their directory is how one pipeline came to run")
+        say("another's entrypoint for weeks, so this is worth one question.")
+        if confirm("Use %s as the cluster directory instead?" % clean, True):
+            repo = clean
     import setup_profile
-    prof = setup_profile.write_profile(netid, workdir, key, PROFILE)
+    prof = setup_profile.write_profile(netid, workdir, key, PROFILE, repo=repo)
     if prof["runs"]["scratch_dir"] != scratch_dir:
         prof["runs"]["scratch_dir"] = scratch_dir
         PROFILE.write_text(json.dumps(prof, indent=2) + "\n", encoding="utf-8")
     say("  wrote %s" % PROFILE)
     say("  user    %s" % prof["ssh"]["user"])
+    say("  code    %s" % prof["ssh"]["remote_repo_dir"])
     say("  runs    %s" % prof["runs"]["base_dir"])
     say("  scratch %s" % prof["runs"]["scratch_dir"])
     say()
