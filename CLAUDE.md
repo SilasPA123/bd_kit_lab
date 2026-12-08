@@ -1184,3 +1184,47 @@ it. There is now a `calls_of(fn)` helper that parses the AST, and purity is aske
 function calls.
 
 625 tests, `skipped 0`.
+
+### The order was the bug, not the checks (2026-12-08)
+
+Fourth review round on the same function, and this one is worth more than the three before it,
+because every check it asks for was already there. They ran in the wrong order.
+
+It was `mkdir`, then `os.chmod(d, 0o700)`, then `lstat` and refuse if it is a symlink. **`os.chmod`
+follows symlinks.** So another user symlinks `/tmp/plain-console-<your uid>` at a group-shared
+directory that YOU own, and the chmod lands on the target and succeeds, because you own it. The
+symlink check then fires and the console refuses to start, having already taken
+`/hpc/group/dhvi/AzoiteiLab/<something>` to `0700` and locked the rest of the lab out of it.
+
+Note what that is and is not. It is not a privilege escalation: `0700` is more restrictive, and the
+attacker gains no access. It is an integrity and availability bug, and on a filesystem where
+group-shared directories are the normal case it is the likelier harm. "The attacker gets nothing
+out of it" is not the same as "nothing happens", and that is the reason this one reads as harmless.
+
+The fix is not another check:
+
+- **`os.mkdir(str(d), 0o700)`**, which cannot follow a symlink and cannot land on a directory that
+  already exists. A successful mkdir leaves NOTHING to verify: we created it, we own it, and the
+  mode is set in the same syscall. `umask` can only narrow it.
+- **`FileExistsError` is the case that gets inspected**, in `_verify_existing_uds_dir`, and nothing
+  is modified before the inspection.
+- The one repair left (a directory already established to be ours, at too open a mode, which is
+  what a leftover from the previous commit's code looks like) acts on a **file descriptor** opened
+  `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, with `os.fstat` and `os.fchmod`. A path can be swapped
+  between the check and the act; a descriptor cannot, and `O_NOFOLLOW` is the atomic form of the
+  lstat above it.
+
+**Windows cannot open a directory as a descriptor at all**, so that open fails with EACCES on every
+existing directory. Found by a test going red, not by thinking about it, and the answer is the one
+the module already uses: the whole question is POSIX-only, which is what `uds_dir_problem(posix=
+False)` says, so the verification returns early there. Nothing reaches a real socket on Windows
+anyway, since `main` refuses one.
+
+**And the text-versus-AST mistake happened a THIRD time in one day**, in the test for this very
+fix: `assertNotIn("os.chmod", src)` failed on the docstring that explains why `os.chmod` is wrong.
+`calls_of` already existed, written that morning for the same reason, and I did not reach for it.
+It now also has `handlers_of`, and it deliberately no longer reports imports, because `import stat`
+put a bare `"stat"` in the result and made "does this call `os.stat`" unanswerable. **If a test
+asserts something about code, ask the AST.** Grepping source text answers a question about prose.
+
+627 tests, `skipped 0`.

@@ -887,6 +887,52 @@ def uds_dir_problem(mode, posix=True, is_link=False, owner=None, me=None):
     return None
 
 
+def _verify_existing_uds_dir(p, d, posix, me):
+    """The socket directory was already there, so it may not be ours. Look before touching it.
+
+    Reached only from `prepare_uds`, when `os.mkdir` says the directory exists. NOTHING here is
+    modified before it has been inspected, and the one modification happens on a FILE DESCRIPTOR
+    rather than on a path: a path can be swapped between the check and the act, a descriptor
+    cannot. `O_NOFOLLOW` refuses a symlink in the open itself, which is the atomic version of the
+    lstat above it.
+    """
+    import stat
+    if not posix:
+        # There is no mode and no uid to check here, which is what `uds_dir_problem(posix=False)`
+        # already says, and Windows cannot open a directory as a descriptor at all: the O_NOFOLLOW
+        # open below fails with EACCES on every existing directory. Measured, by a test that went
+        # red. Nothing reaches a real socket on this platform anyway, since main refuses one.
+        return
+    # lstat first, so a symlink is reported AS a symlink and the message names the cause. The
+    # O_NOFOLLOW open below would also refuse it, with a far worse sentence.
+    st = os.lstat(str(d))
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit("refusing to serve on %s: %s" % (
+            p, uds_dir_problem(0o700, posix=True, is_link=True)))
+
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(d), flags)
+    except OSError as e:
+        raise SystemExit("refusing to serve on %s: cannot open %s without following a link (%s)"
+                         % (p, d, e))
+    try:
+        st = os.fstat(fd)
+        owner = st.st_uid if posix else None
+        bad = uds_dir_problem(stat.S_IMODE(st.st_mode), posix=posix, owner=owner, me=me)
+        if bad and owner is not None and me is not None and owner == me:
+            # Ours, and not a link, both now established. So the mode is ours to correct, and
+            # fchmod acts on the descriptor we already checked. This is the leftover case: a
+            # directory an older version of this code made before it set the mode.
+            os.fchmod(fd, 0o700)
+            bad = uds_dir_problem(stat.S_IMODE(os.fstat(fd).st_mode), posix=posix,
+                                  owner=owner, me=me)
+        if bad:
+            raise SystemExit("refusing to serve on %s: %s" % (p, bad))
+    finally:
+        os.close(fd)
+
+
 def prepare_uds(path):
     """Resolve the socket path and make its directory enterable by nobody else.
 
@@ -899,12 +945,15 @@ def prepare_uds(path):
     (GPFS or NFS, which is what `/hpc/home` is) cannot always host a Unix socket, while `/tmp` is
     node-local, and a socket only ever needs to be reachable from the node that is serving it.
 
-    Refuses rather than fixes: a directory that is a symlink, that belongs to another uid, or that
-    anyone else can enter. And a `chmod` that FAILS is itself a refusal, because the usual reason is
-    that somebody else owns the directory. Repairing a directory this process did not create is the
-    kind of fix that breaks something else.
+    Creates the directory ATOMICALLY at `0o700` and only inspects it when that says it already
+    exists, which is `_verify_existing_uds_dir` below. Order, not the checks themselves, is what
+    makes this safe: an earlier version made the directory, chmod'ed it, and THEN looked for a
+    symlink, and `os.chmod` follows symlinks.
+
+    Refuses rather than fixes a directory that is a symlink or belongs to another uid. The one
+    thing it does repair is the mode of a directory already established to be its own, and it
+    repairs it through a file descriptor rather than a path.
     """
-    import stat
     posix = os.name != "nt"
     me = os.getuid() if hasattr(os, "getuid") else None
     p = Path(path)
@@ -912,23 +961,20 @@ def prepare_uds(path):
         base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
         p = base / ("plain-console-%s" % (me if me is not None else "u")) / p
     d = p.parent
-    d.mkdir(parents=True, exist_ok=True)
-    if posix:
-        # NOT swallowed. A chmod that fails here almost always means somebody else owns the
-        # directory, which is precisely the case this function exists to refuse. Swallowing it is
-        # what made the mode check below approve an attacker's own 0700 directory.
-        try:
-            os.chmod(str(d), 0o700)
-        except OSError as e:
-            raise SystemExit("refusing to serve on %s: cannot set the mode on %s (%s). That "
-                             "usually means another user created it first and owns it." % (p, d, e))
-    # lstat, not stat: a symlink must be seen AS a symlink, or every check below describes whatever
-    # it points at. Then owner, then mode, in that order of severity.
-    st = os.lstat(str(d))
-    bad = uds_dir_problem(stat.S_IMODE(st.st_mode), posix=posix,
-                          is_link=stat.S_ISLNK(st.st_mode), owner=st.st_uid, me=me)
-    if bad:
-        raise SystemExit("refusing to serve on %s: %s" % (p, bad))
+    if d.parent != d:
+        d.parent.mkdir(parents=True, exist_ok=True)
+
+    # CREATE IT ATOMICALLY, and inspect only if that fails. The previous order was mkdir, chmod,
+    # then check for a symlink, and `os.chmod` FOLLOWS SYMLINKS, so the chmod ran before the check
+    # that would have refused it. Symlink /tmp/plain-console-<uid> at a group-shared directory this
+    # user owns, and the chmod SUCCEEDS and takes it to 0700, locking the rest of the lab out of it.
+    # Not a privilege escalation, which is why it is easy to wave off, and on /hpc/group it is the
+    # more likely harm. os.mkdir with a mode cannot follow a link and cannot land on a directory
+    # that already exists, so when it succeeds there is nothing left to verify.
+    try:
+        os.mkdir(str(d), 0o700)
+    except FileExistsError:
+        _verify_existing_uds_dir(p, d, posix, me)
     if p.is_symlink():
         raise SystemExit("refusing to serve on %s: it is a symbolic link" % p)
     if p.exists():

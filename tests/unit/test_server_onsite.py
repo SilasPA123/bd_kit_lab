@@ -105,8 +105,24 @@ def calls_of(fn):
                 names.add(f.id)
             elif isinstance(f, ast.Attribute):
                 names.add(f.attr)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update(a.name for a in node.names)
+    return names
+
+
+# Calls ONLY, and deliberately not imports: `import stat` would otherwise put the bare name
+# "stat" in the result and make "does this follow symlinks with os.stat" unanswerable. An import
+# proves nothing on its own; the call is the behaviour.
+
+
+def handlers_of(fn):
+    """The exception types this function catches, by AST, for the same reason as `calls_of`."""
+    import ast
+    import textwrap
+    names = set()
+    for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))):
+        if isinstance(node, ast.ExceptHandler) and node.type is not None:
+            for sub in ast.walk(node.type):
+                if isinstance(sub, ast.Name):
+                    names.add(sub.id)
     return names
 
 
@@ -455,20 +471,58 @@ class UdsOwnershipTests(unittest.TestCase):
         said = srv.uds_dir_problem(0o777, posix=True, is_link=True, owner=4242, me=1001)
         self.assertIn("symbolic link", said)
 
-    def test_a_failed_chmod_is_a_refusal_and_not_a_pass(self):
-        """The specific line that made the hole: `except OSError: pass`. A chmod that fails here
-        almost always means another user owns the directory."""
-        src = inspect.getsource(srv.prepare_uds)
-        self.assertNotIn("pass", src)
-        self.assertIn("cannot set the mode", src)
-        self.assertIn("owns it", src)
+    def test_nothing_is_modified_before_it_has_been_inspected(self):
+        """The fourth review round, and the order was the bug rather than the checks.
+
+        It was mkdir, then `os.chmod`, then look for a symlink. **`os.chmod` FOLLOWS SYMLINKS.** So
+        another user symlinks `/tmp/plain-console-<your uid>` at a group-shared directory that YOU
+        own, and the chmod succeeds and takes it to 0700, locking the rest of the lab out of it.
+        Not a privilege escalation, which is why it reads as harmless, and on `/hpc/group` the
+        likelier harm.
+
+        So the directory is created ATOMICALLY at the mode it needs, and a directory that already
+        exists is inspected before anything touches it. `os.mkdir` with a mode cannot follow a link
+        and cannot land on an existing directory, so a successful mkdir leaves nothing to verify.
+        """
+        # By AST. A text scan fails on this function's own docstring, which names `os.chmod` while
+        # explaining the hazard, and that is the THIRD time in one day the same mistake caught a
+        # test of mine. `calls_of` exists for this; reach for it.
+        calls = calls_of(srv.prepare_uds)
+        self.assertIn("mkdir", calls)
+        self.assertNotIn("chmod", calls, "a path-based chmod is back in prepare_uds")
+        self.assertIn('os.mkdir(str(d), 0o700)', inspect.getsource(srv.prepare_uds))
+        self.assertIn("FileExistsError", handlers_of(srv.prepare_uds))
+
+    def test_the_one_repair_acts_on_a_descriptor_and_not_on_a_path(self):
+        """A path can be swapped between the check and the act; a descriptor cannot. So the mode of
+        a directory already established to be our own is corrected with `os.fchmod` on the handle
+        that was checked, and `O_NOFOLLOW` refuses a symlink in the open itself, which is the
+        atomic form of the lstat above it."""
+        src = inspect.getsource(srv._verify_existing_uds_dir)
+        calls = calls_of(srv._verify_existing_uds_dir)
+        self.assertIn("fchmod", calls)
+        self.assertNotIn("chmod", calls)
+        self.assertIn("fstat", calls)
+        self.assertIn("O_NOFOLLOW", src)
+        # and the repair happens only after ownership is established
+        self.assertLess(src.index("owner == me"), src.index("os.fchmod"))
 
     def test_it_lstats_rather_than_stats(self):
         """`stat` follows a symlink, which would report the target's owner and mode as if they were
         the directory's own. The distinction is the whole symlink check."""
-        src = inspect.getsource(srv.prepare_uds)
-        self.assertIn("os.lstat(", src)
-        self.assertNotIn("d.stat()", src)
+        calls = calls_of(srv._verify_existing_uds_dir)
+        self.assertIn("lstat", calls)
+        self.assertNotIn("stat", calls, "a symlink-following stat is in the verification")
+
+    def test_the_check_does_not_apply_on_windows_and_says_so(self):
+        """Windows cannot open a directory as a descriptor, so the O_NOFOLLOW open fails with
+        EACCES on every existing directory. Found by a test going red rather than by reasoning,
+        and `uds_dir_problem(posix=False)` already says the question does not apply there."""
+        src = inspect.getsource(srv._verify_existing_uds_dir)
+        self.assertLess(src.index("if not posix:"), src.index("os.lstat("))
+        with TemporaryDirectory() as tmp:          # an existing dir, which used to raise here
+            self.assertIsNone(srv._verify_existing_uds_dir(
+                Path(tmp) / "s.sock", Path(tmp), False, None))
 
     def test_the_socket_path_itself_is_not_followed_either(self):
         with TemporaryDirectory() as tmp:
