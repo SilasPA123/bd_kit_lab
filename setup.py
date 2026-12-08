@@ -192,7 +192,9 @@ def host_is_known(host):
 
 def reach(host, port=22):
     """WHY the host did not answer, because the three causes need three different actions and
-    "did not answer" sends everyone to the VPN, including the person whose DNS is broken."""
+    "did not answer" sent everyone to the Duke VPN, including the person whose DNS is broken and
+    the person whose own network blocks port 22. The VPN was never required: this machine reaches
+    the login node from a home Wi-Fi at 192.168.1.185 with no VPN adapter at all (2026-12-08)."""
     try:
         ip = socket.gethostbyname(host)
     except OSError as e:
@@ -204,8 +206,13 @@ def reach(host, port=22):
         s.close()
     except OSError as e:
         return False, ("%s is %s, and it did not accept a connection on port %d: %s.\n"
-                       "  Off campus you need the Duke VPN. ssh is port %d, and plenty of home,\n"
-                       "  hotel and guest networks block it outright."
+                       "  The login node takes ssh from the open internet: measured 2026-12-08\n"
+                       "  from an ordinary home Wi-Fi with no VPN of any kind. So this is almost\n"
+                       "  certainly THIS machine or THIS network, not Duke. The usual causes are\n"
+                       "  a firewall or an antivirus blocking outbound port %d, and a guest,\n"
+                       "  hotel or company network that blocks it for everyone. A phone hotspot\n"
+                       "  is the quickest way to tell which. The Duke VPN also gets past it, but\n"
+                       "  it is a way around the block and not something the cluster requires."
                        % (host, ip, port, e, port))
     return True, "%s is %s and it answers on port %d" % (host, ip, port)
 
@@ -434,8 +441,11 @@ def step3_ssh(netid, host):
                      "Run `ssh-keygen -R %s` to forget what is stored for it, then run\n"
                      "setup again, which will fetch the key and check it for you." % host)
             if "denied" not in (r.stderr or "").lower() and "Connection" in (r.stderr or ""):
-                stop("the cluster did not answer at all. If you are off campus, connect the Duke VPN "
-                     "and run setup again. Do not keep retrying.")
+                stop("the cluster did not answer at all, which is this machine or this network "
+                     "and not your key:\nthe login node answers ssh from the open internet. Try "
+                     "another network or a phone hotspot (the\nDuke VPN works too, as a way around "
+                     "a block rather than a requirement), then run setup\nagain. Do not keep "
+                     "retrying on this one.")
         if attempt == 3:
             stop("ssh still does not work with the key you chose. Ask someone in the lab to look at "
                  "it with you.")

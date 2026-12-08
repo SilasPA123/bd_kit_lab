@@ -312,6 +312,13 @@ class ReachTests(unittest.TestCase):
         self.assertIn("VPN", why)
         self.assertIn("port 22", why)
 
+    def test_it_never_claims_the_vpn_is_required(self):
+        """It is not. Measured 2026-12-08: this machine reaches dcc-login on port 22 from a home
+        Wi-Fi with no VPN adapter active, and the whole session's cluster work goes through it. A
+        closed port 22 is this machine or this network, and the VPN is one way around it."""
+        self.assertNotIn("you need the Duke VPN", SRC)
+        self.assertNotIn("If you are off campus, connect the Duke VPN", SRC)
+
     def test_a_host_that_answers_says_so_with_the_address(self):
         class Sock(object):
             def close(self):

@@ -742,7 +742,27 @@ came:
   because the launcher rebuilds it, and the wizard says the same at the end when `version()` reports
   no git checkout.
 
-Suite after all of this: 578 tests, `skipped 0`.
+### The Duke VPN was never required, and the installer said it was
+"porque preciso do vpn de duke?" Nothing measured said he did. Checked on this machine the same
+day: the only active adapter is Wi-Fi at 192.168.1.185, a private home network with **no VPN
+adapter at all**, and `dcc-login.oit.duke.edu` (152.3.103.254) answers on port 22 from it, which is
+how every cluster call in these pipelines has been going out. The login node takes ssh from the open
+internet.
+
+So "nothing answered" is almost always the OTHER machine or its network, and the three causes `reach`
+separates want three different answers: a name that does not resolve is DNS and the VPN is irrelevant
+to it; a closed port 22 is a firewall, an antivirus or a guest, hotel or company network, and a phone
+hotspot is the quickest way to tell which; a port that opens while keyscan gets nothing is neither.
+The VPN gets past a block, which is not the same as being a requirement. Both places that claimed it
+were corrected (`reach` and step 3's "did not answer at all"), the skill's troubleshooting entry with
+them, and `test_it_never_claims_the_vpn_is_required` fails if the sentence comes back.
+
+Worth keeping as a habit, since it happened twice in one day: the first fix for the second machine
+was aimed at `setup.py`'s missing `mkdir`, which already existed, and this advice was aimed at a VPN
+that was never needed. Both were plausible and neither was measured. The things that actually broke
+(`BatchMode` with no `known_hosts`, a window that eats its own `pause`) only turned up in output.
+
+Suite after all of this: 579 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
