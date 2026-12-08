@@ -1,0 +1,242 @@
+"""The console, served WITHOUT ssh, because the machine it runs on IS the cluster.
+
+A browser cannot speak ssh (no raw TCP in a web page), so "use the console without installing
+anything on my laptop" means running the console where the cluster is and reaching its port through
+something that does speak HTTP: an `ssh -L` tunnel, or Open OnDemand. The seams come from
+`plain/onsite.py`, vendored from bd_core and tested there. What is tested HERE is this kit's own
+wiring of them, which is `ui/server.py` and belongs to this repo.
+
+The load-bearing test is `test_onsite_and_ssh_serve_the_same_run_list`: the same fixture rows, once
+through a real `sacct` executable with no ssh anywhere, once through the ssh-mode double, asserted
+IDENTICAL. Interchangeability is the entire claim of the module, so it is asserted rather than
+described. That needs a `sacct`, so the test puts one on PATH instead of mocking the transport away,
+which would have tested nothing about onsite mode at all.
+
+    ui/.venv/Scripts/python tests/run_tests.py --strict
+"""
+import inspect
+import io
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from plain import onsite                                                       # noqa: E402
+from plain.transport import FakeTransport, ReadOnlyTransport                    # noqa: E402
+from test_api import PROF, SACCT                                               # noqa: E402
+
+TOKEN = "tok"
+
+try:
+    from fastapi.testclient import TestClient
+    sys.path.insert(0, str(ROOT / "ui"))
+    import server as srv
+    HAVE_FASTAPI = True
+except ImportError:                                                 # pragma: no cover
+    HAVE_FASTAPI = False
+
+
+def needs_console(case):
+    """The console's absence is a FAILURE here, never a skip.
+
+    This repo's runner learned that the hard way: without FastAPI it printed `OK (skipped=50)` and
+    those 50 were the whole console. A file about one mode of the console must not be able to report
+    OK without having run.
+    """
+    if not HAVE_FASTAPI:
+        case.fail("fastapi is not installed, so the console's onsite wiring went UNCHECKED. "
+                  "Run this through ui/.venv, which is what tests/run_tests.py does.")
+
+
+class fake_slurm:
+    """Put a real, working `sacct` (plus `squeue` and `sinfo`) on PATH.
+
+    A stub EXECUTABLE and not a patched transport, because the thing under test is that the engine's
+    commands run as commands on this machine. The output is `cat` of a file rather than inlined into
+    the script, so no shell quoting stands between the fixture and the test.
+    """
+
+    def __init__(self, tmp, stdout="", rc=0):
+        self.dir, self.out, self.rc = Path(tmp) / "fakebin", stdout, rc
+
+    def __enter__(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        data = self.dir / "sacct.out"
+        with io.open(str(data), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(self.out + ("\n" if self.out else ""))
+        for name in ("sacct", "squeue", "sinfo"):
+            body = "#!/bin/sh\n"
+            if name == "sacct":
+                body += 'cat "%s"\nexit %d\n' % (str(data).replace("\\", "/"), self.rc)
+            p = self.dir / name
+            with io.open(str(p), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(body)
+            os.chmod(str(p), 0o755)
+        self.saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(self.dir) + os.pathsep + self.saved
+        return self
+
+    def __exit__(self, *exc):
+        os.environ["PATH"] = self.saved
+        return False
+
+
+def onsite_app(prof=None, **kw):
+    reader = ReadOnlyTransport(onsite.LocalTransport(prof or PROF, require_slurm=False))
+    return srv.create_app(prof or PROF, reader, TOKEN, onsite_mode=True, **kw)
+
+
+def get(app, path):
+    # An explicit loopback base_url: TestClient defaults to http://testserver, and the Host guard
+    # correctly answers 403 bad_host for that. Same reason test_server.py passes one.
+    with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        return c.get(path, headers={"x-plain-token": TOKEN})
+
+
+class ParserTests(unittest.TestCase):
+    """What the CLI takes, asked of the parser rather than kept as a second copy in a test."""
+
+    def setUp(self):
+        needs_console(self)
+
+    def test_onsite_is_a_flag_and_defaults_off(self):
+        self.assertFalse(srv.build_parser().parse_args([]).onsite)
+        self.assertTrue(srv.build_parser().parse_args(["--onsite"]).onsite)
+
+    def test_its_help_says_where_it_is_meant_to_run(self):
+        help_text = srv.build_parser().format_help()
+        for word in ("cluster", "ssh", "Slurm"):
+            self.assertIn(word, help_text)
+
+    def test_onsite_and_demo_are_refused_together_with_a_reason(self):
+        """Deliberately not an argparse mutually-exclusive group: that prints "not allowed with
+        argument", and WHY these two cannot combine is worth a sentence to the person who tried."""
+        r = subprocess.run([sys.executable, str(ROOT / "ui" / "server.py"), "--onsite", "--demo"],
+                           capture_output=True, text=True, cwd=str(ROOT))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("opposites", r.stderr)
+
+    def test_onsite_where_there_is_no_slurm_is_a_sentence_and_not_a_traceback(self):
+        """The guard firing is correct. It arriving as a stack trace is not: three attempts on the
+        second machine were spent on a message nobody could read, and that is the whole lesson of
+        2026-12-08."""
+        env = dict(os.environ)
+        env["PATH"] = str(Path(sys.executable).parent)      # nothing slurm-ish left on it
+        r = subprocess.run([sys.executable, str(ROOT / "ui" / "server.py"), "--onsite",
+                            "--no-browser"], capture_output=True, text=True, cwd=str(ROOT), env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("no Slurm", r.stderr)
+        self.assertIn("ssh", r.stderr)
+
+
+class ModeReportedTests(unittest.TestCase):
+    """A console must say which mode it is in, for the same reason `demo` does: one that answers
+    about the wrong machine without saying so is the one way this could mislead somebody."""
+
+    def setUp(self):
+        needs_console(self)
+
+    def _me(self, **kw):
+        return get(srv.create_app(PROF, FakeTransport({}), TOKEN, **kw), "/api/me").json()
+
+    def test_api_me_reports_onsite_and_defaults_to_false(self):
+        self.assertFalse(self._me()["onsite"])
+        self.assertTrue(self._me(onsite_mode=True)["onsite"])
+
+    def test_it_is_a_flag_and_not_guessed_from_the_transport(self):
+        """Guessing would make a console handed onsite seams for a test claim to be on the cluster,
+        and a console on the cluster handed a wrapped transport claim not to be."""
+        src = inspect.getsource(srv.create_app)
+        self.assertIn("onsite_mode", src)
+        self.assertNotIn("isinstance(transport", src)
+
+
+class OnsiteRouteTests(unittest.TestCase):
+    """Real routes, really served, with the engine running real commands and no ssh anywhere."""
+
+    def setUp(self):
+        needs_console(self)
+        if not shutil.which("bash"):
+            self.fail("bash is not on PATH, so onsite mode's only route to a shell went unchecked. "
+                      "Git for Windows ships one at C:/Program Files/Git/usr/bin. Failing rather "
+                      "than skipping is deliberate: a skip would report OK about the one channel "
+                      "this whole file exists to check.")
+
+    def test_onsite_and_ssh_serve_the_same_run_list(self):
+        """The whole claim of `plain/onsite.py`, as one assertion.
+
+        Same fixture rows, two transports, byte-identical JSON. If this ever diverges, every route
+        in the console is suspect in onsite mode, because they all read through this one seam.
+        """
+        with TemporaryDirectory() as tmp:
+            with fake_slurm(tmp, stdout=SACCT):
+                local = get(onsite_app(), "/api/runs").json()
+        over_ssh = get(srv.create_app(PROF, ReadOnlyTransport(FakeTransport({"sacct": SACCT})),
+                                      TOKEN), "/api/runs").json()
+        self.assertEqual(local["runs"], over_ssh["runs"])
+        self.assertEqual(local["total"], over_ssh["total"])
+        self.assertEqual(len(local["runs"]), 6)        # the fixture's six, not an empty agreement
+
+    def test_the_kinds_survive_the_local_transport(self):
+        """`kind` is the column that says what is really on the cluster, and it is derived from
+        WorkDir against the profile's runs dir. Worth naming separately: an empty stdout would make
+        the equality above pass while the console showed nothing."""
+        with TemporaryDirectory() as tmp:
+            with fake_slurm(tmp, stdout=SACCT):
+                runs = get(onsite_app(), "/api/runs").json()["runs"]
+        by_id = {r["run_id"]: r for r in runs}
+        self.assertEqual(by_id["20261109_100000_mpnn"]["kind"], "run")
+        self.assertEqual(by_id["20261109_100000_mpnn"]["state"], "COMPLETED")
+        self.assertEqual(by_id["job_102"]["kind"], "external")        # another pipeline's job
+        self.assertEqual(by_id["job_105"]["kind"], "maintenance")     # plain_* outside the runs dir
+
+    def test_a_failing_command_is_an_api_error_and_not_a_blank_page(self):
+        with TemporaryDirectory() as tmp:
+            with fake_slurm(tmp, stdout="", rc=1):
+                res = get(onsite_app(), "/api/runs")
+        self.assertEqual(res.status_code, 502)
+        self.assertEqual(res.json()["code"], "sacct_failed")
+        # Same code and same status the ssh transport produces for the same refusal
+        # (test_server.py:83), so a failure reads identically in either mode.
+
+    def test_the_read_only_transport_still_refuses_a_write_in_this_mode(self):
+        """The guard is a wrapper, so it does not care what it wraps. Pinned rather than assumed,
+        because this is the mode where a stray write lands on the real filesystem with no scp and
+        no sbatch standing in the way."""
+        ro = ReadOnlyTransport(onsite.LocalTransport(PROF, require_slurm=False))
+        for cmd in ("sbatch job.sbatch", "rm -rf /hpc/group/dhvi", "scancel 1", "echo x > f"):
+            with self.assertRaises(PermissionError, msg=cmd):
+                ro.run(cmd)
+
+
+class NotChangedTests(unittest.TestCase):
+    """What was deliberately left alone, with the reason, so nobody "fixes" it later."""
+
+    def setUp(self):
+        needs_console(self)
+
+    def test_the_bind_is_still_loopback_and_the_guards_are_still_there(self):
+        """`ssh -L 8765:localhost:8765 netid@dcc-login` needs NONE of this relaxed: the browser
+        connects to the laptop's loopback, the tunnel exits on the cluster's loopback, and the Host
+        header is a loopback name either way. Serving the port to the network is a separate decision
+        with its own exposure, and running the console on the cluster does not imply it.
+        """
+        src = inspect.getsource(srv)
+        self.assertIn('host="127.0.0.1"', src)
+        self.assertIn("bad_host", src)
+        self.assertIn("compare_digest", src)        # the per-session token is still required
+
+    def test_onsite_does_not_give_itself_a_staging_directory_when_read_only(self):
+        """--read-only means this console changes nothing, HERE included. The onsite branch has its
+        own copy of that line, so it has its own chance to get it wrong."""
+        src = inspect.getsource(srv.main)
+        onsite_branch = src.split("elif a.onsite:")[1].split("else:")[0]
+        self.assertIn("None if a.read_only else", onsite_branch)

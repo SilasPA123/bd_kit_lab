@@ -196,6 +196,10 @@ the login node.
                          (send a plan by its token), `POST /api/chain` (send a planned chain, in order, each stage
                          waiting for the one before it), `/fetch` (download, which writes only on THIS machine) and
                          `/cancel`. Started with `--read-only` it builds no Writer and those routes answer 403
+- `plain/onsite.py`      the three seams with no ssh in them, for a console running ON the cluster
+                         (`ui/server.py --onsite`). Vendored from bd_core, which has the measurement
+                         and the 27 tests; `docs/ONSITE_CONSOLE.md` is how the port is reached and
+                         what this does NOT remove. Refuses to start where there is no Slurm
 - `plain/demo.py`        demo mode: `ui/server.py --demo` (or `plain-console.sh --demo`, `Plain Console.bat --demo`)
                          swaps the transport for one that answers every read from fixtures, so the whole console
                          works with NO cluster and no setup (it falls back to `site_profile.json` when there is no
@@ -804,7 +808,7 @@ here and are now handled; which one it was is still unknown, so this is not call
 `MacOSTests`, 4 tests, one of them reading the git index so the executable bit that puts the launchers
 in the zip cannot be lost quietly.
 
-Suite after all of this: 585 tests, `skipped 0`.
+Suite after all of this: 585 tests, `skipped 0`. 598 after onsite mode, below.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
@@ -949,3 +953,86 @@ rather than render. That refusal is the point. An empty `env_path` rendered naiv
 exists on the cluster, so the job would run under the wrong interpreter and return plausible nonsense.
 `tests/unit/test_kit_contents.py` pins both halves, and its first test fails if any shipped file ever contains a
 path under another member's directory again.
+
+## Onsite mode: the console served from the cluster (2026-12-08)
+
+"tem alguma forma de eu nao precisar de um instalador, rodar tudo em um navegador?" The honest answer
+in two parts.
+
+**A browser cannot speak ssh.** A web page has no raw TCP, so there is no version of this where the
+browser talks to Slurm directly. Anything that appears to has a server doing the ssh, and that server
+runs somewhere. The one place that needs no ssh at all is the cluster, so `--onsite` runs the console
+there and the laptop needs only `ssh` (built into Windows 10 and later, and into macOS) and a browser.
+
+**It moves installation, it does not remove it,** and the document says so in its first paragraph.
+The kit and a venv still have to exist on the cluster. What goes away is everything that actually
+broke this week: no Python version to find, no venv to build, no `pip`, no Gatekeeper prompt, no
+`.bat` that closes before the error can be read, no `known_hosts` to learn. What stays is registering
+the key at the Duke portal, which needs a NetID password and a Duo approval and which no installer
+can ever do.
+
+### What the wiring is, and what it is not
+
+`ui/server.py` already built all three seams in exactly one `if/else` and handed them to
+`create_app` as arguments, so `--onsite` is a third branch and **not one route changed**. The engine
+side is `plain/onsite.py`, vendored from bd_core; read bd_core's CLAUDE.md for the three-seam
+measurement, the no-Slurm guard and the four details behind it.
+
+Left alone on purpose, and `NotChangedTests` fails if any of it is relaxed:
+
+- `uvicorn.run(..., host="127.0.0.1")`, the `bad_host` middleware, and `compare_digest` on the
+  session token. `ssh -L 8765:localhost:8765` needs **none** of them loosened: the browser connects
+  to the laptop's loopback, the tunnel exits on the cluster's loopback, so the `Host` header is a
+  loopback name at both ends. Serving the port to the network is a separate decision with its own
+  exposure and is not implied by running the code on the cluster.
+- The read-only transport still wraps the local one. The allowlist and the deny-regex do not care
+  what they wrap, so this mode does not get a weaker read path, which matters more here than over
+  ssh: a stray write would land on the real filesystem with no scp and no sbatch in the way.
+- `--read-only` still means no staging directory. The onsite branch has its own copy of that line, so
+  it had its own chance to get it wrong, and a test reads that branch specifically.
+
+`/api/me` reports `onsite`, a flag and not a guess from the transport's type, for the same reason
+`demo` is: a console answering about the wrong machine without saying so is the one way this could
+mislead somebody. `--onsite --demo` is refused in words rather than by an argparse mutually-exclusive
+group, because "not allowed with argument" does not say why.
+
+### Two refusals that are sentences, because of what this week cost
+
+A guard that fires correctly and arrives as a stack trace is a guard nobody reads, and three attempts
+on the second machine went that way. Both onsite refusals now exit through `ap.error`:
+
+    server.py: error: onsite mode found no Slurm on this machine (looked for squeue, sinfo on PATH),
+    so it is almost certainly not running on the cluster. Every read would then answer about THIS
+    computer and be labelled as the cluster's. Drop --onsite to go over ssh instead.
+
+    server.py: error: --onsite and --demo are opposites: one runs the real commands here, the other
+    runs none at all
+
+Both measured on this laptop, which has no Slurm, so the first one is the real path and not a mock.
+
+### The test that carries the weight
+
+`test_onsite_and_ssh_serve_the_same_run_list`: the same `SACCT` fixture the ssh-mode tests use, once
+through a **real `sacct` executable** that the test puts on `PATH` and runs through bash with no ssh
+anywhere, once through `FakeTransport`, asserting the two JSON bodies are identical. A stub
+executable rather than a patched transport, because patching the transport is precisely what would
+have tested nothing about onsite mode. Interchangeability is the entire claim of the module, so it is
+asserted and not described, and the same test pins the row count so an empty agreement cannot pass.
+
+`build_parser()` was split out of `main()` so a test can ask the CLI what it takes instead of keeping
+a copy of the flag list, the same reason `launch.build_parser()` exists. One existing test in
+`test_demo.py` read `main`'s source for `--demo`'s declaration and had to follow it into the parser;
+both halves are still asserted, in their new places.
+
+### What is still open, and is not mine to decide
+
+- **A long-lived Python process on a shared login node.** The commands it runs are the same light
+  ones the ssh transport already sends from a laptop, so rule 2 is not being bent and the work is
+  identical. What is new is the idling uvicorn process, and that is OIT's call. The alternative, in
+  the document, is an interactive job on `common` with a two-hop `ssh -J`, at the cost of the console
+  dying with the walltime.
+- **Open OnDemand.** Duke runs it at `dcc-ondemand-01.oit.duke.edu` and it would be the genuinely
+  zero-install route, but it proxies only an app with an installed app definition, and whether a user
+  may add one under `~/ondemand/dev/` has NOT been checked for Duke. The document says that is
+  unverified rather than implying it works. That route would also need the non-loopback bind, which
+  is the one change that genuinely weakens a guard and should be its own decision.

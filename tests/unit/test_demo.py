@@ -303,10 +303,9 @@ class PageTests(unittest.TestCase):
     def test_the_default_console_is_not_a_demo(self):
         """`--demo` has to be asked for: a console that quietly starts in demo mode would show a
         working-looking job list for a cluster nobody is connected to."""
-        src = server_source("main")
-        self.assertIn('"--demo", action="store_true"', src)
-        self.assertIn("if a.demo:", src)
-        self.assertIn("demo=False)", server_source("create_app").split('"""')[0],
+        self.assertIn('"--demo", action="store_true"', server_source("build_parser"))
+        self.assertIn("if a.demo:", server_source("main"))
+        self.assertIn("demo=False", server_source("create_app").split('"""')[0],
                       "create_app must default to no demo, so only --demo can switch it on")
 
 

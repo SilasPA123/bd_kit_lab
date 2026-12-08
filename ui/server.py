@@ -39,6 +39,7 @@ from plain import (api, brief as brief_mod, chain as chain_mod, configs as confi
                    presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
+from plain import onsite                                                     # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]", "::1")
@@ -108,7 +109,7 @@ class TtlCache(object):
 
 
 def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
-               outputs_dir=None, uploads_dir=None, demo=False):
+               outputs_dir=None, uploads_dir=None, demo=False, onsite_mode=False):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
     and without one this server has no way to submit: the route is still there, and it refuses.
 
@@ -120,6 +121,13 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     (see `plain/demo.py`), so `/api/me` can report it and the page can say so permanently. It is a
     flag and not a guess from the transport's type on purpose: a server that serves fixtures without
     saying so is the one way this feature could mislead somebody.
+
+    `onsite_mode` is the same kind of flag for the opposite situation, and it is reported for the
+    same reason. In onsite mode the commands run on THIS machine because this machine is the
+    cluster, so there is no ssh and nothing to fail to connect: a console started that way by
+    mistake somewhere else would answer every read about the wrong computer and label it the
+    cluster. `plain/onsite.py` refuses to build without Slurm for that reason, and this flag is so
+    the page can say which mode it is in rather than leaving it to be inferred.
     """
     app = FastAPI(title="plain", docs_url=None, redoc_url=None, openapi_url=None)
     cache = TtlCache(ttl)
@@ -193,7 +201,8 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     def me():
         return {"user": prof["ssh"]["user"], "host": prof["ssh"]["host"], "partition": prof["slurm"]["partition"],
                 "runs_dir": prof["runs"]["base_dir"], "read_only": writer is None,
-                "demo": bool(demo), "demo_note": demo_mod.NOTE if demo else ""}
+                "demo": bool(demo), "demo_note": demo_mod.NOTE if demo else "",
+                "onsite": bool(onsite_mode)}
 
     @app.get("/api/tools")
     def tools():
@@ -793,17 +802,34 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     return app
 
 
-def main():
+def build_parser():
+    """The CLI as an object, so a test can ask what it takes instead of starting a server.
+
+    Same reason `launch.build_parser()` exists: the alternative is a test that keeps its own copy of
+    the flag list, which is a copy that goes stale without failing.
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", help="profile JSON (default: cluster_profile.json)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--read-only", action="store_true",
                     help="serve without the ability to submit at all (no writer is created)")
+    ap.add_argument("--onsite", action="store_true",
+                    help="this machine IS the cluster: run every command locally instead of over "
+                         "ssh. For a console served from a cluster node and reached through an ssh "
+                         "tunnel or Open OnDemand. Refuses to start where there is no Slurm")
     ap.add_argument("--demo", action="store_true",
                     help="no cluster at all: every cluster answer is fixture data and nothing can be "
                          "submitted. For trying the interface out before it is pointed at a cluster")
+    return ap
+
+
+def main():
+    ap = build_parser()
     a = ap.parse_args()
+    if a.onsite and a.demo:
+        ap.error("--onsite and --demo are opposites: one runs the real commands here, the other "
+                 "runs none at all")
     import uvicorn
     # A demo must start on a machine that has never been set up: `cluster_profile.json` is written by
     # the setup, and refusing to start without one would shut the door on the person most likely to
@@ -813,7 +839,14 @@ def main():
     # Reading and writing use different objects on purpose: everything the page reads goes through a
     # transport that refuses every write verb, and the one route that writes cannot borrow it.
     # In demo mode no ssh object of either kind is constructed: not a writer, and not even a reader.
-    writer = None if (a.read_only or a.demo) else submitting.SshWriter(prof)
+    # A refusal here is a SENTENCE and not a traceback. `LocalTransport` raising where there is no
+    # Slurm is the guard working, so the one thing that must not happen is it reaching the person as
+    # a stack trace: that is how the second machine's real failure went unread for three attempts.
+    try:
+        writer = None if (a.read_only or a.demo) else (
+            onsite.LocalWriter(prof) if a.onsite else submitting.SshWriter(prof))
+    except RuntimeError as e:
+        ap.error(str(e))
     # Downloading is reading, so a read-only console still gets a fetcher. Staging a picked file
     # is a local WRITE, inside the kit, so a read-only console does not get a staging directory
     # and its file picker refuses: --read-only means this console changes nothing, here included.
@@ -824,17 +857,30 @@ def main():
         # a real tool, sitting among real downloads, is the kind of thing nobody untangles later.
         reader, fetcher = demo_mod.DemoTransport(prof), demo_mod.DemoFetcher()
         up_dir, out_dir = demo_mod.staging_dir(), demo_mod.outputs_dir()
+    elif a.onsite:
+        # The SAME ReadOnlyTransport wraps it, which is the point of the guard living in a wrapper:
+        # the allowlist and the deny-regex do not care what they are wrapping, so onsite mode does
+        # not get a weaker read path. `uploads/` is still this kit's directory, and staging a picked
+        # file is still a local write; it is simply no longer followed by an scp.
+        try:
+            reader = ReadOnlyTransport(onsite.LocalTransport(prof))
+        except RuntimeError as e:
+            ap.error(str(e))
+        fetcher = onsite.LocalFetcher(prof)
+        up_dir, out_dir = (None if a.read_only else ROOT / "uploads"), None
     else:
         reader, fetcher = ReadOnlyTransport(SshTransport(prof)), out_mod.SshFetcher(prof)
         up_dir, out_dir = (None if a.read_only else ROOT / "uploads"), None
     app = create_app(prof, reader, token, writer=writer, fetcher=fetcher,
-                     uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo)
+                     uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo, onsite_mode=a.onsite)
     url = "http://127.0.0.1:%d/" % a.port
     if a.demo:
         print("plain UI in DEMO MODE: %s\n%s" % (demo_mod.NOTE, url))
     else:
-        print("plain UI%s for %s@%s\n%s" % (" (read-only)" if a.read_only else "",
-                                            prof["ssh"]["user"], prof["ssh"]["host"], url))
+        print("plain UI%s for %s@%s%s\n%s" % (" (read-only)" if a.read_only else "",
+                                              prof["ssh"]["user"], prof["ssh"]["host"],
+                                              " (ONSITE: commands run here, not over ssh)"
+                                              if a.onsite else "", url))
     if not a.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
