@@ -246,6 +246,30 @@ class ZipFolderTests(unittest.TestCase):
     def test_a_name_that_is_only_the_suffix_is_not_eaten(self):
         self.assertEqual(self._name("-main"), ("-main", "-main"))
 
+    def test_the_suffix_is_dropped_without_asking(self):
+        """A question whose wrong answer breaks the cluster layout, and whose right answer is always
+        the same, is not a question: `-main` is the git branch and someone who has never heard of a
+        branch cannot judge it. `setup_profile.py --repo-dir` covers the rare copy that wants its
+        own directory."""
+        self.assertIn("repo = clean", SRC)
+        self.assertNotIn("as the cluster directory instead?", SRC)
+
+    def test_the_document_no_longer_tells_anyone_to_avoid_the_zip(self):
+        """It used to say "Clone it, do not download a zip". Nothing in the kit needs git to run,
+        so that sent a lab member away from the route that works for them."""
+        doc = (ROOT / "START_HERE.md").read_text(encoding="utf-8")
+        self.assertNotIn("do not download a zip", doc)
+        self.assertIn("Download ZIP", doc)
+
+    def test_the_one_thing_a_zip_costs_is_written_down_in_both_places(self):
+        """A zip cannot `git pull`, and that is its only real cost, so both the document and the
+        wizard say what to carry across instead of leaving it to be discovered."""
+        doc = (ROOT / "START_HERE.md").read_text(encoding="utf-8")
+        updating = doc[doc.index("## Updating"):]
+        for name in ("cluster_profile.json", "projects/", "outputs/", "uploads/"):
+            self.assertIn(name, updating, name)
+        self.assertIn("not a git checkout", SRC)
+
     def test_the_choice_reaches_the_profile_and_is_then_shown(self):
         """Offering it and not passing it would be worse than not asking: the person would believe
         the directory was renamed. And the directory is printed, which it was not before."""

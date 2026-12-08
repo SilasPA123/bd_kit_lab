@@ -556,15 +556,14 @@ def step5_profile(netid, key, workdir, scratch_dir):
     folder, clean = repo_dir_name()
     repo = None
     if clean != folder:
+        # Not a question: `-main` is the git branch, added by GitHub's Download ZIP, and the only
+        # right answer is the name without it. Someone who has never heard of a branch cannot judge
+        # it, and `setup_profile.py --repo-dir` is there for the rare copy that wants its own
+        # directory. So it is done, and said.
+        repo = clean
         say()
-        say("This folder is called %s, and the cluster directory is named after the" % folder)
-        say("folder, so your code would be pushed to <workdir>/%s. That suffix is the" % folder)
-        say("git BRANCH name, added by GitHub's 'Download ZIP'. The kit is called %s," % clean)
-        say("and so are its repo, its cluster directory and every document about it.")
-        say("Two copies that disagree about their directory is how one pipeline came to run")
-        say("another's entrypoint for weeks, so this is worth one question.")
-        if confirm("Use %s as the cluster directory instead?" % clean, True):
-            repo = clean
+        say("  This folder is called %s. The -main is the git branch, added by GitHub's" % folder)
+        say("  Download ZIP, so your directory on the cluster is called %s, like the kit." % clean)
     import setup_profile
     prof = setup_profile.write_profile(netid, workdir, key, PROFILE, repo=repo)
     if prof["runs"]["scratch_dir"] != scratch_dir:
@@ -763,6 +762,14 @@ def main():
            "plain-console.command (macOS) or plain-console.sh (Linux)"))
     say("What you can and cannot use is in docs/ACCESS_REPORT.md.")
     say("The guide is docs/PIPELINE_GUIDE.md.")
+    # A zip is a perfectly good way to have this kit, and nothing here needs git to run. What a zip
+    # cannot do is `git pull`, so the one thing it costs is said here rather than left to be found.
+    if "not a git checkout" in version():
+        say()
+        say("This copy came without git (a zip, which is fine: nothing here needs git to run).")
+        say("To get a later version you download the zip again and copy cluster_profile.json,")
+        say("projects/, outputs/ and uploads/ across from this folder. START_HERE.md, under")
+        say("Updating, lists exactly those four and says why ui/.venv is not one of them.")
 
 
 def version():

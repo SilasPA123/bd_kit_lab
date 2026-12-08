@@ -18,8 +18,16 @@ a second path below that uses it.
 
 ## 1. Get the folder
 
-The kit lives at **https://github.com/SilasPA123/bd_kit_lab** (private). Clone it, do not download a zip:
-cloning is what lets you get later versions with `git pull`.
+The kit lives at **https://github.com/SilasPA123/bd_kit_lab** (private). Either route works, and the
+zip is fine: nothing in the kit needs git to run, and the setup and the console never call it.
+
+**Download ZIP** (the green Code button, then Download ZIP) is the shortest way in, and it is the right
+one if you do not already have git working. Windows extracts it as `bd_kit_lab-main\bd_kit_lab-main`:
+move the inner folder somewhere permanent and **rename it `bd_kit_lab`** (see below for why the name
+matters; the setup also offers to do the right thing if you leave the `-main` on). Updating later means
+downloading again, which is one more step than a pull: see Updating.
+
+**Clone** gives you `git pull` for later versions, and the folder is already named correctly.
 
     git clone https://github.com/SilasPA123/bd_kit_lab.git
 
@@ -136,8 +144,22 @@ the inputs and run them for you. The console works either way.
 
 ## Updating
 
-`git pull` in this folder. Your `cluster_profile.json`, `projects/`, `outputs/` and `ui/.venv` are yours and are not
-tracked, so a pull never touches them.
+**If you cloned:** `git pull` in this folder. Your `cluster_profile.json`, `projects/`, `outputs/` and `ui/.venv`
+are yours and are not tracked, so a pull never touches them.
+
+**If you downloaded the zip:** download it again and extract it next to the old folder, then copy these
+across from the old one, because a fresh zip does not have them:
+
+| Carry this across | What it is |
+|---|---|
+| `cluster_profile.json` | your profile: NetID, key, your directories. Without it the setup runs again |
+| `projects/` | your own work |
+| `outputs/` | what you downloaded from the cluster |
+| `uploads/` | targets and configs you built or fetched, saved configs included |
+
+Then delete the old folder, or rename it, so you do not open the wrong one. `ui/.venv` is not worth
+copying: the launcher rebuilds it on the first run, in about a minute. `setup.log` and `audit.log` are
+records of what you did on the old copy and are not needed by the new one.
 
 The kit contains no data from anyone's projects, no keys and no personal settings. Two tool paths are deliberately empty
 because they belong to other people's installs; the setup explains what to ask for. Your own profile

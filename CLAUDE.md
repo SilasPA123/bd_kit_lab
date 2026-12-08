@@ -719,7 +719,30 @@ branch and not part of the name, and offers the clean one; a clone is untouched,
 name is already the answer. It also PRINTS the cluster directory, which it never did.
 `ZipFolderTests`, 4 tests.
 
-Suite after all of this: 575 tests, `skipped 0`.
+### The zip is a supported way to have this kit, and the documents said otherwise
+"eu estou rodando como um usuario, o zip deveria funcionar". Correct, and `START_HERE.md:21` said
+**"Clone it, do not download a zip"**, which sends a lab member away from the route that works for
+them. Nothing in the kit needs git to run: the only reference outside a comment is `setup.py`'s
+`version()`, which tolerates its absence. Checked, rather than assumed, in the order the suspicion
+came:
+
+- **Line endings in the zip.** `.gitattributes` has `*.bat text eol=crlf` with a comment saying
+  cmd.exe mis-parses a batch file with LF endings, and what is STORED in git is LF (121 lines), so a
+  zip looked like the explanation for a window that closed. It is not: `git archive` applies the
+  `eol` attribute, and GitHub's own zipball for this repo (fetched and inspected, 193 files) carries
+  `Plain Console.bat` with 121 CRLF and 0 bare LF. The `.sh` and `.command` are LF, which is what
+  they want.
+- **The folder name**, which was real and is handled. A `-main` folder no longer ASKS: `-main` is the
+  git branch, the only right answer is the name without it, and someone who has never heard of a
+  branch cannot judge the question. It is done and said in one line, with `--repo-dir` still there
+  for the rare copy that wants its own directory.
+- **`git pull`**, which a zip genuinely cannot do. That is its one real cost, so `START_HERE.md`
+  Updating now has both routes and a table of the four things to carry across
+  (`cluster_profile.json`, `projects/`, `outputs/`, `uploads/`), says `ui/.venv` is not worth copying
+  because the launcher rebuilds it, and the wizard says the same at the end when `version()` reports
+  no git checkout.
+
+Suite after all of this: 578 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
