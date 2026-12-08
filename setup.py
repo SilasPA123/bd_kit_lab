@@ -190,6 +190,13 @@ def host_is_known(host):
     return any(ln.strip() and not ln.startswith("#") for ln in (r.stdout or "").splitlines())
 
 
+#: Seconds to wait for a connection. The same 20 as the `ConnectTimeout=20` every ssh call here
+#: uses, and not less: on the second machine ssh DID reach the login node (it got far enough to
+#: refuse the host key) while `ssh-keyscan -T 10` reported no answer at all, so a probe that gives
+#: up sooner than ssh does can report a problem ssh does not have.
+WAIT = 20
+
+
 def reach(host, port=22):
     """WHY the host did not answer, because the three causes need three different actions and
     "did not answer" sent everyone to the Duke VPN, including the person whose DNS is broken and
@@ -202,7 +209,7 @@ def reach(host, port=22):
                        "  machine's network or DNS, not the cluster: nothing was even looked up."
                        % (host, e))
     try:
-        s = socket.create_connection((ip, port), timeout=10)
+        s = socket.create_connection((ip, port), timeout=WAIT)
         s.close()
     except OSError as e:
         return False, ("%s is %s, and it did not accept a connection on port %d: %s.\n"
@@ -219,7 +226,7 @@ def reach(host, port=22):
 
 def scan_host_keys(host):
     """Ask the host for its public keys. Reading only, and it needs no account and no key."""
-    r = local(["ssh-keyscan", "-T", "10", host])
+    r = local(["ssh-keyscan", "-T", str(WAIT), host])
     out = []
     for ln in (r.stdout or "").splitlines():
         ln = ln.strip()
