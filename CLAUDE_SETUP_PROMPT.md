@@ -1,4 +1,4 @@
-# Setup prompt for Claude Code: install pipeline_plain on this machine
+# Setup prompt for Claude Code: install bd_kit_lab on this machine
 
 You (Claude Code) are going to set up the "plain" protein-design toolbox for the person sitting at this computer, connect it
 to the Duke DCC cluster, and leave behind the context you will need to operate it in later sessions.
@@ -31,8 +31,15 @@ Then work through the phases below IN ORDER. Do not skip a phase and do not batc
 2. Check Python: `python --version` (3.9 or newer; `python3` on macOS/Linux). The toolbox itself is standard-library only.
    Check `ssh -V` and `scp` exist. If Python or OpenSSH is missing, tell the person how to install it and stop.
 3. Confirm this folder is where the person wants to keep the toolbox permanently. A good place is a normal local folder such as
-   `C:\Users\<you>\bd_kit` or `~/bd_kit`, not a temporary download folder, not a path with spaces. If they want it
-   elsewhere, ask them to move the folder and restart Claude Code inside it. Do not move it yourself.
+   `C:\Users\<you>\bd_kit_lab` or `~/bd_kit_lab`, not a temporary download folder, not a path with spaces. If they want
+   it elsewhere, ask them to move the folder and restart Claude Code inside it. Do not move it yourself.
+   **Keep the folder named `bd_kit_lab`.** That is not cosmetic. `setup.py` calls `write_profile` without
+   `repo=`, and `plain/profile.py` then takes `Path(out).resolve().parent.name`, so THE FOLDER NAME BECOMES
+   the name of this person's own directory on the cluster. A folder called `bd_kit` therefore builds a cluster
+   directory called `bd_kit`, which is the OTHER kit's name, and two kits sharing one directory in one account is
+   the failure this repo was restructured to prevent: neither push uses `--delete`, so the directory becomes the
+   union of both and the last pusher wins on a shared filename, with no error. This line said `bd_kit` until
+   2026-12-08 while `START_HERE.md` said `bd_kit_lab`, so the two front doors contradicted each other.
 4. Ask the person, in ONE message, for: (a) Duke NetID, (b) whether they already have an SSH key for the cluster,
    (c) whether they connect from campus or off campus (off campus may need the Duke VPN; if the connection in Phase 2 times
    out, say so and ask), (d) which lab or group directory they normally use on the cluster.
