@@ -9,6 +9,7 @@ profile-writing call, and both have to keep agreeing with the rest of the toolbo
 import ast
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -268,7 +269,26 @@ class ZipFolderTests(unittest.TestCase):
         updating = doc[doc.index("## Updating"):]
         for name in ("cluster_profile.json", "projects/", "outputs/", "uploads/"):
             self.assertIn(name, updating, name)
-        self.assertIn("not a git checkout", SRC)
+        self.assertIn('"(zip)" in version()', SRC)
+
+    def test_a_zip_can_say_which_version_it_is(self):
+        """A zip has no git in it, so nothing in the folder knows what it is, and two runs of the
+        same transcript were in fact two different copies. `git archive` substitutes $Format:...$
+        in a file marked `export-subst`, which is the only channel a zip has. Checked here against
+        a real archive rather than against the attribute, because the attribute is the easy half."""
+        stamp = ROOT / "KIT_VERSION"
+        self.assertTrue(stamp.is_file())
+        self.assertTrue(stamp.read_text(encoding="utf-8").startswith("$Format:%H %cs$"))
+        attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("KIT_VERSION export-subst", attrs)
+        out = subprocess.run(["git", "-C", str(ROOT), "check-attr", "export-subst", "KIT_VERSION"],
+                             capture_output=True, text=True)
+        self.assertIn("export-subst: set", out.stdout)
+
+    def test_the_version_is_on_the_screen_and_not_only_in_the_log(self):
+        """It was in the log header only, which is the file nobody opens until something breaks."""
+        step1 = SRC[SRC.index("def step1_local_tools():"):SRC.index("def step2_netid():")]
+        self.assertIn("version()", step1)
 
     def test_the_choice_reaches_the_profile_and_is_then_shown(self):
         """Offering it and not passing it would be worse than not asking: the person would believe

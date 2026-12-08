@@ -4,3 +4,6 @@
 # cmd.exe mis-parses a batch file with LF line endings (labels and goto), so this one keeps CRLF
 # even though the rest of the repo is LF.
 *.bat text eol=crlf
+# `git archive` (and so GitHub's Download ZIP) replaces $Format:...$ in this one file with
+# the real commit. A zip has no git in it, so this is the only way it can say what it is.
+KIT_VERSION export-subst

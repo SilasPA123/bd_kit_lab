@@ -343,6 +343,7 @@ def step1_local_tools():
              "Then run the launcher again (Plain Console.bat, plain-console.command or"
              " plain-console.sh), which will use the new one."
              % (sys.version_info[:2] + (how,)))
+    say("  kit         %s" % version())
     say("  Python %d.%d.%d  ok" % sys.version_info[:3])
     say("  %-11s %s" % ("running", sys.executable))
     # The console needs a virtual environment, and on Debian and Ubuntu the machinery for that is a
@@ -781,7 +782,7 @@ def main():
     say("The guide is docs/PIPELINE_GUIDE.md.")
     # A zip is a perfectly good way to have this kit, and nothing here needs git to run. What a zip
     # cannot do is `git pull`, so the one thing it costs is said here rather than left to be found.
-    if "not a git checkout" in version():
+    if "(zip)" in version() or "no stamp" in version():
         say()
         say("This copy came without git (a zip, which is fine: nothing here needs git to run).")
         say("To get a later version you download the zip again and copy cluster_profile.json,")
@@ -790,13 +791,26 @@ def main():
 
 
 def version():
-    """Which copy of the kit this is, so "did you pull?" is answered by the log and not by memory."""
+    """Which copy of the kit this is, so "are you running the fixed one?" is answered by the output
+    and not by memory. A clone has git. A zip has no git at all, and that is what KIT_VERSION is
+    for: `git archive` substitutes the commit into it, so the zip carries its own stamp.
+    """
     try:
         r = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs"],
                            capture_output=True, text=True, timeout=15)
-        return (r.stdout or "").strip() or "not a git checkout"
+        if (r.stdout or "").strip():
+            return "%s (clone)" % r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return "git not available"
+        pass
+    stamp = ROOT / "KIT_VERSION"
+    if stamp.is_file():
+        first = stamp.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        # Still literal means nobody substituted it: a clone without git on PATH, or a folder
+        # copied by hand. Saying which is better than printing $Format:%H$ at someone.
+        if first and not first.startswith("$Format"):
+            return "%s (zip)" % first[:18]
+        return "no stamp: a clone with no git on PATH, or a hand-copied folder"
+    return "unknown: no git and no KIT_VERSION in this folder"
 
 
 if __name__ == "__main__":

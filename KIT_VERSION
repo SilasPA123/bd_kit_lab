@@ -1,0 +1,13 @@
+$Format:%H %cs$
+
+The two words above are the commit this copy was built from and its date.
+
+In a CLONE they stay as you see them, literally, because git fills them in only when it
+builds an archive. `git log -1` is the answer there.
+
+In a ZIP from GitHub they are REPLACED by the real commit, because `.gitattributes` marks
+this file `export-subst`. That is the only way a zip can say which version it is: a zip has
+no git in it, so nothing else in the folder knows.
+
+`setup.py` reads this and prints it at the top of every run, and writes it in setup.log, so
+"are you running the fixed copy?" is answered by the output instead of by memory.
