@@ -7,14 +7,17 @@ profile-writing call, and both have to keep agreeing with the rest of the toolbo
     python -m unittest discover -s tests/unit -v
 """
 import ast
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+import setup                                                           # noqa: E402
 from plain import validate                                             # noqa: E402
 
 SRC = (ROOT / "setup.py").read_text(encoding="utf-8")
@@ -160,6 +163,81 @@ class PythonBootstrapTests(unittest.TestCase):
         self.assertIn("import ensurepip", self.sh)
         self.assertIn("python3-venv", self.sh)
         self.assertIn("import ensurepip", (ROOT / "setup.py").read_text(encoding="utf-8"))
+
+
+class HostKeyTests(unittest.TestCase):
+    """The server's own key, which is a different thing from yours and failed as if it were yours.
+
+    Measured on a second machine, 2026-12-08: the wizard created the key correctly, the person
+    registered it at the Duke portal and got the confirmation mail, and the connection test still
+    said no. The message was `Host key verification failed`, which is ssh refusing to talk to a
+    host it does not recognise: it happens BEFORE any key is offered. Every ssh call in this kit
+    passes BatchMode=yes, and BatchMode cannot ask "are you sure you want to continue connecting",
+    so on a machine with no known_hosts entry there was no way through at all. The first machine
+    never saw it because an interactive ssh had written that entry months earlier, by hand.
+    """
+
+    def test_every_ssh_call_still_runs_in_batch_mode(self):
+        """This is the invariant that makes the rest of this class necessary, not an accident."""
+        self.assertIn("BatchMode=yes", SRC)
+
+    def test_the_host_key_is_learned_before_any_key_is_tested(self):
+        """Order matters: testing a key first produces a failure about the wrong half of the pair."""
+        learn = SRC.index("if not learn_host_key(host):")
+        loop = SRC.index("for attempt in range(1, 4):")
+        self.assertLess(learn, loop)
+
+    def test_a_host_key_failure_does_not_send_anyone_to_the_key_portal(self):
+        """The portal holds YOUR keys. It cannot change the server's, so sending someone there for
+        this message sends them to do the one thing that cannot possibly help, three times."""
+        self.assertIn("host key verification failed", SRC.lower())
+        classify = SRC.index('if "host key verification failed" in low')
+        portal = SRC.index("idms-web-selfservice.oit.duke.edu/advanced")
+        self.assertLess(classify, portal)
+
+    def test_the_shipped_fingerprints_are_fingerprints(self):
+        """They are the trust anchor a fresh machine does not have, so a typo here is not cosmetic:
+        a wrong one refuses the real server, and a missing one accepts whatever answers."""
+        self.assertTrue(setup.HOST_KEYS, "no host keys shipped")
+        for host, keys in setup.HOST_KEYS.items():
+            self.assertTrue(keys, host)
+            for fp, kind in keys.items():
+                self.assertTrue(fp.startswith("SHA256:"), fp)
+                self.assertEqual(len(fp), 50, fp)          # SHA256: + 43 base64 chars
+                self.assertIn(kind, ("ed25519", "rsa", "ecdsa"), kind)
+
+    def test_the_tool_it_needs_is_one_of_the_tools_it_checks_for(self):
+        """ssh-keyscan is a separate executable, and a machine can have ssh without it."""
+        self.assertIn('("ssh-keyscan"', SRC)
+
+    def test_known_hosts_is_appended_and_never_written_over(self):
+        """That file holds every other host this computer trusts, and the wizard owns none of them."""
+        self.assertIn('open(str(known), "a"', SRC)
+        self.assertNotIn('open(str(known), "w"', SRC)
+
+    def test_it_writes_the_keys_it_was_given_into_a_home_that_has_no_ssh_directory(self):
+        """The behaviour, not the source: a virgin machine has no ~/.ssh at all, and `ssh-keygen -f`
+        does not create it either (measured: it fails with "No such file or directory" and names the
+        KEY path, which is why this read as a missing key)."""
+        line = ("dcc-login.oit.duke.edu ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "x" * 20)
+        fp = next(iter(setup.HOST_KEYS["dcc-login.oit.duke.edu"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            real = setup.os.path.expanduser
+            try:
+                setup.os.path.expanduser = lambda s: (
+                    str(home) + str(s)[1:].replace("/", os.sep) if str(s).startswith("~")
+                    else real(s))
+                setup.host_is_known = lambda host: False
+                setup.scan_host_keys = lambda host: [(line, fp)]
+                setup.say = lambda *a, **k: None
+                self.assertTrue(setup.learn_host_key("dcc-login.oit.duke.edu"))
+            finally:
+                setup.os.path.expanduser = real
+            written = home / ".ssh" / "known_hosts"
+            self.assertTrue(written.exists(), "nothing was written")
+            self.assertEqual(written.read_bytes(), (line + chr(10)).encode("utf-8"))
 
 
 class KeyRegistrationTests(unittest.TestCase):

@@ -33,6 +33,21 @@ PATH_OK = re.compile(r"^/[A-Za-z0-9._/@+-]+$")
 WINDOWS = os.name == "nt"
 STEPS = 10
 
+#: The login node's OWN host keys, so a brand new machine has something to trust.
+#: Every ssh call in this kit runs with BatchMode=yes, and BatchMode cannot ask "are you sure you
+#: want to continue connecting (yes/no)?", so on a machine with no known_hosts entry ssh refuses
+#: with "Host key verification failed." BEFORE it ever offers your key. That reads exactly like a
+#: rejected key, which is how a second machine spent an evening re-registering a key that had been
+#: correct the whole time. Taken on 2026-12-08 from three ssh-keyscan calls that agreed with each
+#: other and with a machine that had been connecting since 2026-06-30.
+HOST_KEYS = {
+    "dcc-login.oit.duke.edu": {
+        "SHA256:H6MC2Mr6OyPT31+RiJaHA6cXwq1Bbl+UNQyz/hZmQgA": "ed25519",
+        "SHA256:7RrLpUJew15D1Iij0i9io6XF3RY2LEFxZi67Ep1SlbY": "rsa",
+        "SHA256:A2PYo1Bsm40s6NnaVRO0htdxY2zZiFkPnnQhcL3Fu7g": "ecdsa",
+    },
+}
+
 
 # ----------------------------------------------------------------- talking to the person
 def say(msg=""):
@@ -118,6 +133,96 @@ def accepted_fingerprint(netid, key, host):
     return ""
 
 
+def host_is_known(host):
+    """True when known_hosts already holds a key for this host.
+
+    `ssh-keygen -F` and not a text search: known_hosts may be HASHED, in which case the hostname is
+    not in the file as text and reading it ourselves would answer "unknown" about a host we trust.
+    It exits 0 either way, so the answer is whether it printed a key line.
+    """
+    r = subprocess.run(["ssh-keygen", "-F", host], capture_output=True, text=True)
+    return any(ln.strip() and not ln.startswith("#") for ln in (r.stdout or "").splitlines())
+
+
+def scan_host_keys(host):
+    """Ask the host for its public keys. Reading only, and it needs no account and no key."""
+    r = local(["ssh-keyscan", "-T", "10", host])
+    out = []
+    for ln in (r.stdout or "").splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        f = subprocess.run(["ssh-keygen", "-lf", "-"], input=ln + "\n",
+                           capture_output=True, text=True)
+        fp = next((x for x in (f.stdout or "").split() if x.startswith("SHA256:")), "")
+        out.append((ln, fp))
+    return out
+
+
+def learn_host_key(host):
+    """Put the login node's own key in known_hosts, so a BatchMode ssh can connect at all.
+
+    The fingerprints shipped in HOST_KEYS are the trust anchor: a fresh machine has none of its own,
+    and `StrictHostKeyChecking=accept-new` would trust whatever answers. These came over git, from a
+    machine that had been connecting for months, so what answers can be CHECKED instead of assumed.
+    """
+    if host_is_known(host):
+        say("  host key    already in your known_hosts")
+        return True
+    say()
+    say("This computer has never connected to %s, so it does not know the" % host)
+    say("server's own key yet. The toolbox never answers questions for you (BatchMode), so an")
+    say("unknown server is a refusal and not a prompt: that is the 'Host key verification failed'")
+    say("message, and it happens BEFORE your key is offered. Nothing is wrong with your key.")
+    found = scan_host_keys(host)
+    if not found:
+        say()
+        say("  %s did not answer. If you are off campus, connect the Duke VPN" % host)
+        say("  first. Nothing else in this step can work until it answers.")
+        return False
+    pinned = HOST_KEYS.get(host, {})
+    say()
+    say("  What it answered with:")
+    for _ln, fp in found:
+        if fp in pinned:
+            say("    %s  %s, the key shipped with this kit" % (fp, pinned[fp]))
+        else:
+            say("    %s  NOT one of the keys shipped with this kit" % fp)
+    strange = [fp for _ln, fp in found if fp not in pinned]
+    if pinned and not strange:
+        say()
+        say("  Every key matches, so this is the server this kit was built against.")
+    elif pinned:
+        say()
+        say("  Careful. A key here is not the one this kit knows. Either Duke OIT replaced the")
+        say("  server's key, or something is answering in its place. Do not guess: ask the lab or")
+        say("  check with OIT first. Saying yes now trusts whatever answered.")
+        if not confirm("  Trust what answered anyway?", False):
+            return False
+    else:
+        say()
+        say("  This kit ships no keys for %s, so there is nothing to check them against." % host)
+        if not confirm("  Trust these keys?", False):
+            return False
+    ssh_dir = Path(os.path.expanduser("~/.ssh"))
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(ssh_dir), 0o700)
+    except OSError:
+        pass
+    known = ssh_dir / "known_hosts"
+    # Appended, never written over: this file holds every other host this computer trusts.
+    with open(str(known), "a", encoding="utf-8", newline="\n") as fh:
+        for ln, _fp in found:
+            fh.write(ln + "\n")
+    try:
+        os.chmod(str(known), 0o600)
+    except OSError:
+        pass
+    say("  Added %d keys to %s" % (len(found), known))
+    return True
+
+
 # ----------------------------------------------------------------- the steps
 def python_install_line():
     """The one command that installs a current Python on THIS machine, or "" if we cannot tell.
@@ -162,7 +267,8 @@ def step1_local_tools():
         say("  venv        MISSING. This Python cannot create virtual environments, so the console")
         say("              will not start. On Debian or Ubuntu: sudo apt-get install -y python3-venv")
     for exe, why in (("ssh", "to reach the cluster"), ("scp", "to copy files"),
-                     ("ssh-keygen", "to create your key")):
+                     ("ssh-keygen", "to create your key"),
+                     ("ssh-keyscan", "to learn the cluster's own key")):
         found = shutil.which(exe)
         if not found:
             stop("%s was not found on your PATH, and it is needed %s.\n"
@@ -213,6 +319,11 @@ def step3_ssh(netid, host):
             stop("ssh-keygen failed")
         say("  Created. The private half stays on this computer and is never shown, copied or sent.")
 
+    say()
+    if not learn_host_key(host):
+        stop("this computer cannot recognise the server yet, so no key can be tested here.\n"
+             "Your key is not the problem and registering it again will not help.")
+
     for attempt in range(1, 4):
         say()
         say("Testing the connection (read-only)...")
@@ -241,6 +352,14 @@ def step3_ssh(netid, host):
         else:
             why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no answer"]
             say("  Not yet: %s" % why[0])
+            low = ((r.stderr or "") + (r.stdout or "")).lower()
+            # This one is about the SERVER's key, not yours, and the key portal below cannot touch
+            # it. Saying "register your key" here sends someone to do the one thing that cannot help.
+            if "host key verification failed" in low or "identification has changed" in low:
+                stop("that message is about the SERVER's key, not yours. ssh will not talk to a\n"
+                     "host it cannot recognise, and registering your key again cannot change it.\n"
+                     "Run `ssh-keygen -R %s` to forget what is stored for it, then run\n"
+                     "setup again, which will fetch the key and check it for you." % host)
             if "denied" not in (r.stderr or "").lower() and "Connection" in (r.stderr or ""):
                 stop("the cluster did not answer at all. If you are off campus, connect the Duke VPN "
                      "and run setup again. Do not keep retrying.")

@@ -59,7 +59,9 @@ the login node.
 - `setup.py`             the setup as an interactive terminal wizard, for a colleague with no Claude: local checks,
                          NetID, key-based ssh (it prints the key-install line for them to run, since that needs a Duo
                          approval), a read-only look at what they can write to, the profile, their directories, the
-                         health report, `push`, and one optional tiny job. Every cluster write is described and asked
+                         health report, `push`, and one optional tiny job. It also teaches the machine the SERVER's
+                         key first (`learn_host_key`), because that step was missing and made every fresh machine
+                         impossible: see "The second machine could not connect, and it was not the key" below. Every cluster write is described and asked
                          about first. Stdlib only, and it shares `setup_profile.write_profile` with the documented CLI
                          so the two cannot drift
 - `tests/run_tests.py`   the suite, plus what did NOT run. `--strict` fails on a skip. Measured 2026-12-08 with
@@ -639,6 +641,44 @@ old residues drawn.** The Pipeline tab's half of that (`briefToViewer`) had been
 Configs tab's had not, and the test only ever checked the first handler it found in the file. A
 stale drawing of a residue list is a drawing of the WRONG residues. Both handlers call it now and
 the test checks every handler that writes a brief field.
+
+## The second machine could not connect, and it was not the key (2026-12-08)
+
+The wizard created the key correctly, the person registered it at the Duke portal and got the
+confirmation mail, and the connection test still said no, three times, each time followed by the
+wizard telling them to go register the key again. The message was `Host key verification failed`.
+
+That is ssh refusing to talk to a host it does not RECOGNISE, and it happens before any key is
+offered. Every ssh call in this kit passes `-o BatchMode=yes` (`setup.py:91`, `plain/core.py:28`),
+BatchMode cannot ask *"are you sure you want to continue connecting (yes/no)?"*, and **nothing in
+the kit ever wrote `~/.ssh/known_hosts`**. So a machine that had never ssh'd to the login node by
+hand could not be set up at all. The first machine only worked because an interactive ssh had
+written that entry on 2026-06-30, months before any of this code existed.
+
+Two halves to the fix, and the second one matters as much as the first:
+
+- `learn_host_key(host)` runs BEFORE the key is tested. It asks `ssh-keygen -F` (not a text search:
+  `known_hosts` may be hashed, and `-F` exits 0 either way, so the answer is whether it printed a
+  key line), fetches with `ssh-keyscan` and compares every fingerprint against `HOST_KEYS`, three
+  fingerprints measured on 2026-12-08 from three scans that agreed with each other and with this
+  machine's own `known_hosts`. Appended, never written over. `StrictHostKeyChecking=accept-new`
+  would have been one option instead of fifty lines, and it is deliberately NOT used: a fresh
+  machine has no trust anchor of its own, so `accept-new` trusts whatever answered, while a
+  fingerprint that arrived over git from a machine that had been connecting for months can be
+  CHECKED. A key that does not match asks, defaulting to no, and says that OIT rotating the key and
+  something answering in its place look identical from here.
+- **The failure is classified before the portal instructions are printed.** A host-key failure now
+  stops with what it is and names `ssh-keygen -R`. Sending someone to the key portal for this is
+  sending them to do the one thing that cannot help, and the old code did it three times per run.
+
+Pinned by `tests/unit/test_setup_wizard.py::HostKeyTests`, 7 tests: that BatchMode is still what
+makes this necessary, that the learning happens before the loop and the classification before the
+portal, that the shipped fingerprints are the right shape, that `ssh-keyscan` is in the step-1 tool
+check (it is a separate executable from `ssh`), that `known_hosts` is opened `"a"` and never `"w"`,
+and one behavioural test that writes into a home with no `.ssh` directory at all.
+
+The `cluster-ssh-setup` skill had the same gap and gained the same step. Suite after the change:
+561 tests, `skipped 0`.
 
 ## Standard workflow for a new design problem
 1. Clarify target, goal, what already exists (structure? hotspots? length range?). Fetch the sequence from UniProt, the structure
