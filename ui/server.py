@@ -18,6 +18,7 @@ can neither read the token nor trigger a call. The transport is ReadOnlyTranspor
 submit, cancel or write on the cluster even if a route asked it to.
 """
 import argparse
+import os
 import re
 import secrets
 import sys
@@ -108,12 +109,19 @@ class TtlCache(object):
             self._data.clear()
 
 
-#: The session cookie. One name, so the page, the route and the tests cannot disagree about it.
+#: The session cookie's base name. The real name carries the PORT, because cookies are scoped by
+#: host and NOT by port: two consoles on one machine would otherwise overwrite each other's session.
+#: That is also why the cookie must never hold the API token; see `index`.
 COOKIE = "plain_session"
 
 
+def cookie_name(port=None):
+    return COOKIE if not port else "%s_%d" % (COOKIE, int(port))
+
+
 def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetcher=None,
-               outputs_dir=None, uploads_dir=None, demo=False, onsite_mode=False):
+               outputs_dir=None, uploads_dir=None, demo=False, onsite_mode=False,
+               session_id=None, cookie=None):
     """`transport` is read-only and serves everything. `writer` is the ONLY way anything is written,
     and without one this server has no way to submit: the route is still there, and it refuses.
 
@@ -134,6 +142,14 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     the page can say which mode it is in rather than leaving it to be inferred.
     """
     app = FastAPI(title="plain", docs_url=None, redoc_url=None, openapi_url=None)
+    # Two DIFFERENT secrets, and keeping them different is the whole point. `token` authorises the
+    # API and lives only in the page's own markup. `session_id` is what says "you were given the
+    # link", and it is the only one that ever travels in a URL or a cookie. The first version used
+    # one value for both, so a cookie that reached another loopback port WAS API access.
+    session_id = session_id or secrets.token_urlsafe(24)
+    cookie = cookie or COOKIE
+    app.state.session_id = session_id      # how a test gets it without the server printing it
+    app.state.cookie = cookie
     cache = TtlCache(ttl)
     plans = submitting.PlanStore()
     log_path = audit_log or submitting.audit_path(prof)
@@ -185,23 +201,31 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         token that authorises `POST /api/runs`. They would then submit under this NetID, into this
         person's run directory, and the audit log would say it was them.
 
-        So the token arrives once, in the URL the server itself printed, and is exchanged for an
+        So a SESSION ID arrives once, in the URL the server itself printed, and is exchanged for an
         HttpOnly cookie; the redirect then takes it out of the address bar, out of the history and
         out of any `Referer`. This is Jupyter's flow, which exists for this exact situation.
+
+        **The cookie holds the session id and never the API token,** because cookies are scoped by
+        host and NOT by port, and a URL's port is not part of its "site" either, so `SameSite=Strict`
+        does not stop a top-level navigation to another loopback port. On a shared node another user
+        can listen on 127.0.0.1:9000, and one visit there sends them every cookie this host has set.
+        With the API token in the cookie that was API access; with a session id it is one step less,
+        and it is still a bearer secret, which is why `--uds` exists and is what the document
+        recommends for a shared node. A port on a multi-user machine cannot be made private.
         """
-        have = request.cookies.get(COOKIE, "")
-        if t and secrets.compare_digest(t, token):
+        have = request.cookies.get(cookie, "")
+        if t and secrets.compare_digest(t, session_id):
             # 303 and not 200: the reload, the bookmark and the shared screenshot then carry no
-            # token. Set before the redirect, so the one request that has it also plants the cookie.
+            # secret. Set before the redirect, so the one request that has it also plants the cookie.
             res = RedirectResponse("/", status_code=303)
-            res.set_cookie(COOKIE, token, httponly=True, samesite="strict", path="/")
+            res.set_cookie(cookie, session_id, httponly=True, samesite="strict", path="/")
             return res
-        if not (have and secrets.compare_digest(have, token)):
+        if not (have and secrets.compare_digest(have, session_id)):
             return JSONResponse(
                 api.ApiError("no_session", "this page needs the session link this server printed",
-                             "copy the URL from the terminal that started the console; it carries a "
-                             "one-time token. A console on a shared machine cannot hand the token "
-                             "to anything that merely reaches the port.").to_dict(),
+                             "copy the URL from the terminal that started the console. A console "
+                             "on a shared machine cannot hand its session to anything that merely "
+                             "reaches the port.").to_dict(),
                 status_code=401, headers={"Cache-Control": "no-store"})
         html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__TOKEN__", token)
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
@@ -831,6 +855,61 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     return app
 
 
+def uds_dir_problem(mode, posix=True):
+    """Is this directory mode good enough to hold the console's socket? The pure half of `--uds`.
+
+    Pure on purpose: the mode of the directory IS the guarantee that another user cannot reach the
+    socket, so the rule deserves to be checkable without a filesystem and without the platform
+    being patched. Windows has no such mode, and there `posix=False` says the question does not
+    apply rather than pretending the answer is yes.
+    """
+    if not posix:
+        return None
+    if mode & 0o077:
+        return ("its directory is mode %o, so somebody else can reach the socket. Point --uds "
+                "somewhere only you can enter." % mode)
+    return None
+
+
+def prepare_uds(path):
+    """Resolve the socket path and make its directory enterable by nobody else.
+
+    The DIRECTORY is what carries the guarantee, not the socket file: a socket's own mode is not
+    honoured on every platform, while `0o700` on the directory above it means another user cannot
+    reach the name at all. Kernel-enforced, so unlike a token it cannot leak.
+
+    A relative path or a bare name is put under `$XDG_RUNTIME_DIR`, else `/tmp`, in a per-uid
+    directory. `/tmp` and not the home directory on purpose: a home on a networked filesystem
+    (GPFS or NFS, which is what `/hpc/home` is) cannot always host a Unix socket, while `/tmp` is
+    node-local, and a socket only ever needs to be reachable from the node that is serving it.
+
+    Refuses rather than fixes a directory that somebody else can write to: silently chmod'ing a
+    directory this process did not make is the kind of repair that breaks something else.
+    """
+    p = Path(path)
+    if not p.is_absolute():
+        base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+        uid = getattr(os, "getuid", lambda: 0)()
+        p = base / ("plain-console-%d" % uid) / p
+    d = p.parent
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(d), 0o700)
+    except OSError:
+        pass                                    # Windows has no mode; the refusal below still runs
+    import stat
+    bad = uds_dir_problem(stat.S_IMODE(d.stat().st_mode), posix=(os.name != "nt"))
+    if bad:
+        raise SystemExit("refusing to serve on %s: %s" % (p, bad))
+    if p.exists():
+        # A leftover from a console that was killed. Removing OUR OWN socket only, by path, inside
+        # a directory this function just proved nobody else can write to.
+        if not p.is_socket():
+            raise SystemExit("refusing to serve on %s: it exists and is not a socket" % p)
+        p.unlink()
+    return str(p)
+
+
 def build_parser():
     """The CLI as an object, so a test can ask what it takes instead of starting a server.
 
@@ -847,6 +926,11 @@ def build_parser():
                     help="this machine IS the cluster: run every command locally instead of over "
                          "ssh. For a console served from a cluster node and reached through an ssh "
                          "tunnel or Open OnDemand. Refuses to start where there is no Slurm")
+    ap.add_argument("--uds", metavar="PATH", default=None,
+                    help="serve on a Unix socket instead of a TCP port, in a directory only you can "
+                         "enter. The only way to be private on a shared machine: other users are "
+                         "refused by the kernel rather than by a secret. Reach it with "
+                         "`ssh -L 8765:PATH you@host`. Linux and macOS only")
     ap.add_argument("--demo", action="store_true",
                     help="no cluster at all: every cluster answer is fixture data and nothing can be "
                          "submitted. For trying the interface out before it is pointed at a cluster")
@@ -901,11 +985,12 @@ def main():
         reader, fetcher = ReadOnlyTransport(SshTransport(prof)), out_mod.SshFetcher(prof)
         up_dir, out_dir = (None if a.read_only else ROOT / "uploads"), None
     app = create_app(prof, reader, token, writer=writer, fetcher=fetcher,
-                     uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo, onsite_mode=a.onsite)
+                     uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo, onsite_mode=a.onsite,
+                     cookie=cookie_name(a.port))
     url = "http://127.0.0.1:%d/" % a.port
-    # The one place the token is ever shown. The browser is opened on this, and a person on another
-    # machine pastes it after setting up their tunnel; `/` alone now answers 401 by design.
-    session_url = url + "?t=" + token
+    # The link carries the SESSION ID, never the API token. So the token is in no URL, no cookie,
+    # no shell history, no argv and no redirected log; it exists only in the page's own markup.
+    session_url = url + "?t=" + app.state.session_id
     if a.demo:
         print("plain UI in DEMO MODE: %s\n%s" % (demo_mod.NOTE, url))
     else:
@@ -913,11 +998,34 @@ def main():
                                               prof["ssh"]["user"], prof["ssh"]["host"],
                                               " (ONSITE: commands run here, not over ssh)"
                                               if a.onsite else "", url))
-    print("open this exact link (it carries the session token, which `/` no longer hands out):\n%s"
-          % session_url)
-    if not a.no_browser:
+    print("open this exact link (`/` on its own answers 401 by design):\n%s" % session_url)
+
+    # A browser is never launched in onsite mode. Two reasons and both are plain: a login node has
+    # no desktop browser to launch, and `webbrowser.open` puts the URL in a CHILD PROCESS'S ARGV,
+    # which on a multi-user host every other user can read out of /proc. Printing it leaves it in
+    # this person's own terminal instead.
+    if not (a.no_browser or a.onsite or a.uds):
         threading.Timer(1.0, lambda: webbrowser.open(session_url)).start()
-    uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
+    elif a.onsite:
+        print("no browser is launched in onsite mode: the link would land in a child process's "
+              "argv, which other users of a shared node can read. Copy the line above.")
+
+    if a.uds:
+        sock = prepare_uds(a.uds)
+        print("serving on the Unix socket %s and on NO port.\n"
+              "  other users are refused by the kernel, not by a secret, which is the only way to "
+              "be private on a shared machine.\n"
+              "  reach it from your own machine with:  ssh -L %d:%s %s@%s\n"
+              "  then open the link above."
+              % (sock, a.port, sock, prof["ssh"]["user"], prof["ssh"]["host"]))
+        uvicorn.run(app, uds=sock, log_level="warning")
+    else:
+        if a.onsite:
+            print("NOTE: this is a TCP port on a machine you may be sharing. Every other user on "
+                  "this node can reach it, and the session link and cookie are then the only thing "
+                  "between them and this console. --uds removes the port entirely; see "
+                  "docs/ONSITE_CONSOLE.md.")
+        uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
 
 
 if __name__ == "__main__":

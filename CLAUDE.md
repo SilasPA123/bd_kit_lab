@@ -1075,8 +1075,70 @@ closes the route by which an unauthenticated caller could obtain the thing those
 
 Out of scope, said plainly rather than left implied: anyone who can read this person's home
 directory or `/proc` as them, and anyone who is root, is not defended against by this and never was.
-The threat closed is an ordinary other user on a shared login node.
+
+**And the first version of this section claimed more than that**: it said "the threat closed is an
+ordinary other user on a shared login node". See the next section, which is why that was wrong.
 
 Six tests in `test_server.py`. The one it replaced asserted the old behaviour
 (`test_index_embeds_token_and_never_caches`), which is why a review caught this and the suite did
 not: the suite was pinning it.
+
+### A port on a shared machine is not a boundary, and the token fix did not make it one (2026-12-08)
+
+A second review round, and both of its findings were right. They share a root: **a secret cannot
+substitute for isolation on a multi-user host.**
+
+1. **The API token was the cookie VALUE.** Cookies are scoped by host and not by port, and a URL's
+   port is not part of its "site" either, so `SameSite=Strict` does not stop a top-level navigation
+   to another loopback port. Another user on the node listens on `127.0.0.1:9000`, the person visits
+   it once in the same browser, and every cookie this host set goes with the request. That was the
+   API token, so it was API access.
+2. **The token was in a child process's `argv`,** via `webbrowser.open(session_url)`, and `/proc`
+   makes argv readable to other users on most Linux hosts.
+
+Three changes, and then the honest statement of what is left:
+
+- **Two different secrets.** `session_id` is what the link and the cookie carry; `token` authorises
+  the API and now exists ONLY in the page's markup, so it is in no URL, no cookie, no shell history,
+  no argv and no redirected log. Neither is accepted in the other's place, in either direction, and
+  four tests plus a live check pin that. A leaked cookie is now one step from API access rather than
+  being API access.
+- **The cookie name carries the port** (`plain_session_8765`). That is also a plain bug fixed: two
+  consoles on one machine used to overwrite each other's session, which follows from the same fact.
+- **Onsite mode launches no browser,** which removes the argv route and is sensible anyway, since a
+  login node has no desktop browser. It prints the link.
+
+**What is still true and is now written down instead of glossed:** onsite over a TCP port means
+every other user on that node can reach the port, and the session link and the cookie are the only
+thing between them and this console. They cannot read the page without one and cannot call the API
+without the token only the page carries, but a port on a multi-user machine is not a boundary. The
+TCP branch prints that in one line, naming `--uds`, rather than being silent about it.
+
+#### `--uds`, and why it is not the default
+
+`--uds PATH` serves on a Unix socket in a per-user `0700` directory under `$XDG_RUNTIME_DIR` or
+`/tmp`, where **the kernel refuses other users instead of a secret doing it**. That answers the
+class. `/tmp` rather than the home directory because `/hpc/home` is a networked filesystem that
+cannot always host a socket, and a socket only needs to be reachable from the node serving it. A
+directory somebody else can write to is refused, not `chmod`'ed: repairing a directory this process
+did not create is how something else breaks.
+
+It is **not the default**, for a reason this repo should keep agreeing with: `asyncio` has no
+`create_unix_server` on Windows, so the bind cannot run on the machine this was written on and has
+never run anywhere. TCP is the path that was exercised end to end. Making the unverified path the
+default would be the VPN mistake again, plausible and unmeasured. `UdsTests` therefore tests every
+DECISION (`uds_dir_problem` is pure, so no filesystem and no patched platform) and its docstring
+says in as many words that the bind is not covered. Run it once on the cluster and it should become
+the default for `--onsite`.
+
+One thing worth keeping from writing those tests: the first version of the mode test set
+`os.name = "posix"` to reach the refusal branch, which mutates the real module and made `pathlib`
+try to build a `PosixPath` on Windows. That is exactly the trap `fake_path` was written to avoid in
+bd_core's own tests, walked into one file later. The answer was not a better patch, it was moving
+the decision into a pure function, since a rule that needs the platform faked to be tested is a rule
+in the wrong place.
+
+616 tests, `skipped 0`. Verified live over real HTTP as well, on a running demo console: the
+`Set-Cookie` carries the session id and not the API token, the cookie name carries the port, the
+session id is refused as an API header, the API token is refused as a session, and bare `/` leaks
+neither.

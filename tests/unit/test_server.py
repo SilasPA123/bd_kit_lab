@@ -54,36 +54,74 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 401)
         self.assertNotIn(TOKEN, r.text)
 
-    def test_the_printed_link_works_once_and_then_the_url_is_clean(self):
-        """The token arrives in the URL, is exchanged for an HttpOnly cookie, and the redirect takes
-        it out of the address bar, the history and any Referer. Jupyter's flow, same situation."""
-        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
-                           base_url="http://127.0.0.1:8765")
-        r = fresh.get("/?t=" + TOKEN)                       # TestClient follows the 303 and keeps the cookie
+    def _app(self):
+        app = server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN)
+        return app, TestClient(app, base_url="http://127.0.0.1:8765")
+
+    def test_the_printed_link_works_and_then_the_url_is_clean(self):
+        """The session id arrives in the URL, is exchanged for an HttpOnly cookie, and the redirect
+        takes it out of the address bar, the history and any Referer. Jupyter's flow."""
+        app, fresh = self._app()
+        sid = app.state.session_id
+        r = fresh.get("/?t=" + sid)                  # TestClient follows the 303 and keeps the cookie
         self.assertEqual(r.status_code, 200)
-        self.assertIn(TOKEN, r.text)                        # the page still needs it for the api header
+        self.assertIn(TOKEN, r.text)                 # the page still needs the API token in its markup
         self.assertNotIn("__TOKEN__", r.text)
         self.assertEqual(r.headers["cache-control"], "no-store")
-        self.assertNotIn("t=", str(r.url))                  # the landed URL carries no token
-        self.assertEqual(fresh.cookies.get(server.COOKIE), TOKEN)
+        self.assertNotIn("t=", str(r.url))           # the landed URL carries no secret
+        self.assertEqual(fresh.cookies.get(server.COOKIE), sid)
         # and a plain reload now works, which is the whole point of the cookie
         self.assertEqual(fresh.get("/").status_code, 200)
 
-    def test_the_cookie_is_httponly_and_samesite_strict(self):
-        fresh = TestClient(server.create_app(PROF, ReadOnlyTransport(self.t), TOKEN),
-                           base_url="http://127.0.0.1:8765")
-        r = fresh.get("/?t=" + TOKEN, follow_redirects=False)
-        setc = r.headers["set-cookie"].lower()
-        self.assertIn("httponly", setc)                     # no script can read it
-        self.assertIn("samesite=strict", setc)              # no cross-site request carries it
+    def test_the_cookie_never_holds_the_api_token(self):
+        """Found by review, and it was the sharper of the two findings.
 
-    def test_the_only_place_the_token_is_printed_is_the_session_link(self):
-        """A token printed loosely into a shared terminal, log or scrollback is the same leak by
-        another route. `main` prints exactly one thing containing it."""
+        Cookies are scoped by HOST and not by port, and a URL's port is not part of its "site"
+        either, so SameSite=Strict does not stop a top-level navigation to another loopback port.
+        On a shared node another user can listen on 127.0.0.1:9000, and one visit there sends them
+        every cookie this host has set. With the API token as the cookie value, that WAS API access.
+        """
+        app, fresh = self._app()
+        sid = app.state.session_id
+        self.assertNotEqual(sid, TOKEN)                      # two secrets, not one used twice
+        r = fresh.get("/?t=" + sid, follow_redirects=False)
+        setc = r.headers["set-cookie"]
+        self.assertIn(sid, setc)
+        self.assertNotIn(TOKEN, setc)                        # the one that matters
+        # and the session id is NOT accepted as the API credential, so the two cannot be confused
+        self.assertEqual(fresh.get("/api/runs", headers={"X-Plain-Token": sid}).status_code, 401)
+
+    def test_the_api_token_is_not_accepted_as_a_session(self):
+        """The mirror of the test above: the two secrets do not substitute for each other in either
+        direction, so neither one being leaked is quietly equivalent to the other."""
+        app, fresh = self._app()
+        self.assertEqual(fresh.get("/?t=" + TOKEN).status_code, 401)
+
+    def test_the_cookie_is_httponly_and_samesite_strict(self):
+        app, fresh = self._app()
+        r = fresh.get("/?t=" + app.state.session_id, follow_redirects=False)
+        setc = r.headers["set-cookie"].lower()
+        self.assertIn("httponly", setc)                      # no script can read it
+        self.assertIn("samesite=strict", setc)               # no cross-site request carries it
+
+    def test_the_cookie_name_carries_the_port(self):
+        """Cookies are not isolated by port, so two consoles on one machine would overwrite each
+        other's session. This is the plain-bug half of the same fact."""
+        self.assertEqual(server.cookie_name(8765), "plain_session_8765")
+        self.assertNotEqual(server.cookie_name(8765), server.cookie_name(8766))
+        import inspect
+        self.assertIn("cookie=cookie_name(a.port)", inspect.getsource(server.main))
+
+    def test_the_api_token_never_reaches_a_url_or_argv(self):
+        """A secret in a URL is a secret in the history, the Referer and a child process's argv,
+        and on a shared node /proc makes argv readable by everyone. `main` puts only the session id
+        there, and launches no browser at all in onsite mode."""
         import inspect
         src = inspect.getsource(server.main)
-        self.assertIn('session_url = url + "?t=" + token', src)
-        self.assertNotIn('webbrowser.open(url)', src)       # the plain url would land on the 401
+        self.assertIn('session_url = url + "?t=" + app.state.session_id', src)
+        self.assertNotIn('"?t=" + token', src)
+        self.assertNotIn('webbrowser.open(url)', src)        # the plain url lands on the 401
+        self.assertIn("a.no_browser or a.onsite or a.uds", src)
 
     def test_api_requires_token(self):
         self.assertEqual(self.c.get("/api/runs").status_code, 401)

@@ -274,3 +274,99 @@ class KnownGapTests(unittest.TestCase):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("launch.py", text)
             self.assertIn("not covered" if "docs" in rel else "CLI is not", text)
+
+
+class UdsTests(unittest.TestCase):
+    """A port on a multi-user machine cannot be made private, which is what the second review round
+    made unavoidable: cookies are not isolated by port, and a token in a URL is a token in argv.
+    `--uds` answers the class instead of the instances, by not having a port.
+
+    **What these tests do NOT prove.** `asyncio` has no `create_unix_server` on Windows, so the
+    actual bind cannot run on this machine, and no test here claims it does. What is checked is
+    every DECISION `prepare_uds` makes, which is where the guarantee is: the directory mode. Serving
+    on a socket has to be exercised on the cluster, and `docs/ONSITE_CONSOLE.md` says so rather than
+    presenting it as tested. A test that pretended otherwise would be worse than this paragraph.
+    """
+
+    def setUp(self):
+        needs_console(self)
+
+    def test_a_bare_name_lands_in_a_per_user_directory_and_not_in_the_cwd(self):
+        with TemporaryDirectory() as tmp:
+            os.environ["XDG_RUNTIME_DIR"] = tmp
+            try:
+                got = Path(srv.prepare_uds("console.sock"))
+            finally:
+                del os.environ["XDG_RUNTIME_DIR"]
+            self.assertEqual(got.name, "console.sock")
+            self.assertTrue(got.parent.name.startswith("plain-console-"))
+            self.assertTrue(got.parent.is_dir())            # made, so uvicorn does not have to
+            self.assertEqual(got.parent.parent, Path(tmp))
+
+    def test_it_prefers_the_runtime_dir_and_falls_back_to_tmp_not_to_the_home(self):
+        """`/tmp` and not `$HOME` deliberately: `/hpc/home` is a networked filesystem, which cannot
+        always host a Unix socket, and a socket only needs to be reachable from the node serving
+        it. Node-local is the correct scope, not merely the convenient one."""
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertIn("XDG_RUNTIME_DIR", src)
+        self.assertIn('"/tmp"', src)
+        self.assertNotIn("expanduser", src)
+        self.assertNotIn("Path.home", src)
+
+    def test_an_absolute_path_is_taken_as_given(self):
+        with TemporaryDirectory() as tmp:
+            want = Path(tmp) / "deep" / "s.sock"
+            got = srv.prepare_uds(str(want))
+            self.assertEqual(Path(got), want)
+            self.assertTrue(want.parent.is_dir())
+
+    def test_a_directory_others_can_write_to_is_refused_and_not_repaired(self):
+        """The directory mode IS the guarantee, so a wrong one must stop the server rather than be
+        chmod'ed: silently changing a directory this process did not create is the kind of repair
+        that breaks something else.
+
+        Asked of the pure function, with no platform patched. The first version of this test set
+        `os.name = "posix"`, which mutates the real module and made `pathlib` try to build a
+        PosixPath on Windows. A decision that needs the platform faked to be tested belongs
+        somewhere else, so it was moved.
+        """
+        for mode in (0o777, 0o770, 0o750, 0o701):
+            said = srv.uds_dir_problem(mode, posix=True)
+            self.assertIsNotNone(said, "mode %o was accepted" % mode)
+            self.assertIn("somebody else", said)
+            self.assertIn("--uds", said)
+        self.assertIsNone(srv.uds_dir_problem(0o700, posix=True))
+        # Windows has no such mode, and the honest answer there is "this question does not apply",
+        # not "yes it is fine": the socket cannot be bound on Windows at all.
+        self.assertIsNone(srv.uds_dir_problem(0o777, posix=False))
+
+    def test_the_mode_rule_is_pure_so_it_needs_no_filesystem(self):
+        src = inspect.getsource(srv.uds_dir_problem)
+        for forbidden in ("open(", "stat(", "Path", "chmod", "mkdir"):
+            self.assertNotIn(forbidden, src, forbidden)
+
+    def test_something_that_is_not_a_socket_in_the_way_is_refused(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "s.sock"
+            p.write_text("i am a file", encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                srv.prepare_uds(str(p))
+            self.assertIn("not a socket", str(caught.exception))
+            self.assertTrue(p.exists())                     # and it was not deleted
+
+    def test_a_tcp_onsite_console_says_what_it_is_exposing(self):
+        """Running onsite over a port is allowed, because it is the path that has actually been
+        verified. It must not be silent about what it costs, and `--uds` must be named where
+        somebody reading the output can act on it."""
+        src = inspect.getsource(srv.main)
+        tcp_branch = src.split("if a.uds:")[1].split("else:")[1]
+        self.assertIn("sharing", tcp_branch)
+        self.assertIn("--uds", tcp_branch)
+
+    def test_uds_is_not_the_default_because_it_has_not_been_run_yet(self):
+        """Safest-by-default would be to always use a socket. It would also mean shipping a default
+        that cannot be bound on this machine and so has never run anywhere. TCP stays the verified
+        default until somebody measures the socket on the cluster; the document says which is which.
+        """
+        self.assertIsNone(srv.build_parser().parse_args([]).uds)
+        self.assertIsNone(srv.build_parser().parse_args(["--onsite"]).uds)

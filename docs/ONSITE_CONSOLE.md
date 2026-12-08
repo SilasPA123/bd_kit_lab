@@ -127,14 +127,63 @@ with `ss -tlnp`. If that page handed out the token, they could call `POST /api/r
 under YOUR NetID, into YOUR run directory, against YOUR allocation, and the audit log would record
 it as yours.
 
-So `GET /` now requires the token (in the link once, then in an `HttpOnly`, `SameSite=Strict`
-cookie) in every mode, not only onsite, so there is no security property that depends on a flag.
-This is Jupyter's flow, which exists because Jupyter has this exact problem on this exact kind of
-machine.
+So `GET /` now requires a **session id** (in the link once, then in an `HttpOnly`,
+`SameSite=Strict` cookie) in every mode, not only onsite, so there is no security property that
+depends on a flag. The **API token is a second, different secret** and lives only in the page's own
+markup: it is in no URL, no cookie, no shell history, no `argv` and no redirected log. That split
+matters for a reason worth knowing, below.
 
-What this does NOT defend against, stated plainly: anyone who can read your home directory or
-`/proc` as you, or who is root, is not in scope for any of this. The threat here is an ordinary
-other user on the same login node, and that one is now closed.
+### A TCP port on a shared machine cannot be made private, and the first version of this said it could
+
+The paragraph here used to end "the threat here is an ordinary other user on the same login node,
+and that one is now closed". **That was too strong**, and a second review round was right to say so.
+Two facts make it too strong, and neither is fixable with a better secret:
+
+- **Cookies are not isolated by port, and a URL's port is not part of its "site".** A cookie set by
+  `127.0.0.1:8765` is sent to `127.0.0.1:9999`, and `SameSite=Strict` does not stop a top-level
+  navigation there, because both are the same site. So another user on the node can listen on their
+  own loopback port, and one visit to it in the same browser hands them every cookie this host has
+  set. With the API token AS the cookie value, that was API access outright; it is now a session id,
+  which is one step less and still a bearer secret.
+- **A secret in a URL is a secret in a child process's `argv`**, which `/proc` makes readable to
+  other users on most Linux hosts. Onsite mode therefore **never launches a browser**, which also
+  happens to be plain sense: a login node has no desktop browser. It prints the link instead.
+
+So the residual risk of **onsite over a TCP port** is honest to state: every other user on that node
+can reach the port, and the session link and cookie are then the only thing between them and this
+console. They cannot read the page without one, and they cannot call the API without the token that
+only the page carries. But a port on a multi-user machine is not a boundary, and no amount of token
+design makes it one.
+
+### `--uds`: the fix for the class rather than for the instances
+
+    ui/.venv/bin/python ui/server.py --onsite --no-browser --uds console.sock
+
+No port at all. The socket goes in a per-user directory at mode `0700` under `$XDG_RUNTIME_DIR` or
+`/tmp`, so **other users are refused by the kernel instead of by a secret**, and a secret that
+cannot leak is the only kind worth relying on. `/tmp` and not your home directory on purpose: a home
+on a networked filesystem (`/hpc/home` is one) cannot always host a Unix socket, and a socket only
+ever needs to be reachable from the node that is serving it. A directory somebody else can write to
+is refused rather than quietly `chmod`'ed.
+
+Reach it the same way, with the socket path in place of the port:
+
+```bash
+ssh -L 8765:/tmp/plain-console-<uid>/console.sock <netid>@dcc-login.oit.duke.edu
+```
+
+(OpenSSH has forwarded a local port to a remote Unix socket since 6.7; the Windows 10 and macOS
+built-in clients are both far newer.) The console prints the exact command when it starts.
+
+**It is not the default, and here is the honest reason.** `asyncio` has no `create_unix_server` on
+Windows, so the socket cannot be bound on the machine this was developed on, and the bind has never
+actually run anywhere. The TCP path is the one that has been exercised end to end. Shipping an
+unverified default would be the same mistake as the VPN advice: plausible and unmeasured. Run
+`--uds` once on the cluster, and if it works it should become the default for `--onsite`; the
+decisions it makes about paths and modes are unit-tested, the bind is not.
+
+What is out of scope for all of this, stated plainly: anyone who can read your home directory or
+`/proc` as you, and anyone who is root, was never defended against here and is not now.
 
 ### One thing to decide, not to assume
 
