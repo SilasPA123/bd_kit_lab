@@ -121,7 +121,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn('session_url = url + "?t=" + app.state.session_id', src)
         self.assertNotIn('"?t=" + token', src)
         self.assertNotIn('webbrowser.open(url)', src)        # the plain url lands on the 401
-        self.assertIn("a.no_browser or a.onsite or a.uds", src)
+        self.assertIn("a.no_browser or a.onsite or uds", src)
 
     def test_api_requires_token(self):
         self.assertEqual(self.c.get("/api/runs").status_code, 401)

@@ -88,6 +88,28 @@ class fake_slurm:
         return False
 
 
+def calls_of(fn):
+    """Every name this function actually calls, by AST. Its prose is not evidence either way.
+
+    Written after two tests in one day failed on words inside a docstring: a function that
+    EXPLAINS `mkdir` is not a function that calls it.
+    """
+    import ast
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name):
+                names.add(f.id)
+            elif isinstance(f, ast.Attribute):
+                names.add(f.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(a.name for a in node.names)
+    return names
+
+
 def onsite_app(prof=None, **kw):
     reader = ReadOnlyTransport(onsite.LocalTransport(prof or PROF, require_slurm=False))
     return srv.create_app(prof or PROF, reader, TOKEN, onsite_mode=True, **kw)
@@ -341,9 +363,11 @@ class UdsTests(unittest.TestCase):
         self.assertIsNone(srv.uds_dir_problem(0o777, posix=False))
 
     def test_the_mode_rule_is_pure_so_it_needs_no_filesystem(self):
-        src = inspect.getsource(srv.uds_dir_problem)
-        for forbidden in ("open(", "stat(", "Path", "chmod", "mkdir"):
-            self.assertNotIn(forbidden, src, forbidden)
+        """By AST: the function's docstring NAMES mkdir while explaining the symlink hazard, so a
+        text scan fails on the function's own prose. It did, twice, before this was written."""
+        touches = calls_of(srv.uds_dir_problem) & {
+            "open", "stat", "lstat", "chmod", "mkdir", "unlink", "Path", "os", "exists"}
+        self.assertEqual(touches, set(), "the pure rule reaches the filesystem: %s" % touches)
 
     def test_something_that_is_not_a_socket_in_the_way_is_refused(self):
         with TemporaryDirectory() as tmp:
@@ -355,18 +379,104 @@ class UdsTests(unittest.TestCase):
             self.assertTrue(p.exists())                     # and it was not deleted
 
     def test_a_tcp_onsite_console_says_what_it_is_exposing(self):
-        """Running onsite over a port is allowed, because it is the path that has actually been
-        verified. It must not be silent about what it costs, and `--uds` must be named where
-        somebody reading the output can act on it."""
+        """Opting out of the socket is allowed, because the OnDemand route would need a real port.
+        It must not be SILENT about what that costs, and the way back must be named where somebody
+        reading the output can act on it."""
         src = inspect.getsource(srv.main)
-        tcp_branch = src.split("if a.uds:")[1].split("else:")[1]
+        tcp_branch = src.split("if uds:")[1].split("    else:")[1]
         self.assertIn("sharing", tcp_branch)
-        self.assertIn("--uds", tcp_branch)
+        self.assertIn("--onsite-tcp", tcp_branch)
+        self.assertIn("cannot reach", tcp_branch)      # says what the socket would have given
 
-    def test_uds_is_not_the_default_because_it_has_not_been_run_yet(self):
-        """Safest-by-default would be to always use a socket. It would also mean shipping a default
-        that cannot be bound on this machine and so has never run anywhere. TCP stays the verified
-        default until somebody measures the socket on the cluster; the document says which is which.
+    def test_the_socket_is_the_default_for_onsite_and_the_port_is_opt_in(self):
+        """This was the other way round for one commit, and the reason given was that the bind
+        cannot be verified on Windows. Onsite mode REFUSES TO START WITHOUT SLURM, so it never runs
+        on Windows, and that reason never applied to it. A port on a shared node is reachable by
+        every user of that node, so the safe thing has to be what you get without asking.
         """
-        self.assertIsNone(srv.build_parser().parse_args([]).uds)
-        self.assertIsNone(srv.build_parser().parse_args(["--onsite"]).uds)
+        src = inspect.getsource(srv.main)
+        self.assertIn('if a.onsite and not uds and not a.onsite_tcp:', src)
+        self.assertIn('uds = "console.sock"', src)
+        # and the opt-out exists, because the OnDemand route would need a real port
+        self.assertTrue(srv.build_parser().parse_args(["--onsite", "--onsite-tcp"]).onsite_tcp)
+        self.assertIsNone(srv.build_parser().parse_args([]).uds)   # a laptop still gets a port
+
+    def test_the_socket_decision_comes_after_the_slurm_guard(self):
+        """Ordering, because the first version got it wrong: on a laptop `--onsite` answered "this
+        machine has no Unix sockets", which is true and is not the reason. The reason is that it is
+        not the cluster. Measured live the same day: the Slurm sentence is what comes out now.
+        """
+        src = inspect.getsource(srv.main)
+        self.assertLess(src.index("onsite.LocalTransport(prof)"), src.index("uds = a.uds"))
+
+    def test_onsite_tcp_alone_is_refused_because_it_would_do_nothing(self):
+        import subprocess
+        r = subprocess.run([sys.executable, str(ROOT / "ui" / "server.py"), "--onsite-tcp"],
+                           capture_output=True, text=True, cwd=str(ROOT))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("only means anything with --onsite", r.stderr)
+
+
+class UdsOwnershipTests(unittest.TestCase):
+    """The third review round, and this one was a real hole rather than a sharpening.
+
+    `/tmp` is world-writable and a uid is public (`id <netid>`), so another user can create
+    `/tmp/plain-console-<your uid>` FIRST, owned by them, at mode 0700. The first version chmod'ed
+    and **swallowed the failure** (`except OSError: pass`), then checked only the mode, saw 0700 and
+    approved. The socket would then be bound inside a directory that user controls: they unlink it,
+    bind their own at the same path, and the `ssh -L` on the other end forwards into their socket.
+    That is a full MITM of the console, session id and API token included.
+
+    So the rule is owner, symlink and mode, and a chmod that fails is itself a refusal.
+    """
+
+    def setUp(self):
+        needs_console(self)
+
+    def test_a_directory_owned_by_somebody_else_is_refused(self):
+        said = srv.uds_dir_problem(0o700, posix=True, owner=4242, me=1001)
+        self.assertIsNotNone(said, "an attacker's own 0700 directory was accepted")
+        self.assertIn("4242", said)
+        self.assertIn("1001", said)
+        self.assertIn("before this console did", said)
+        # the mode being right is exactly the case that used to slip through
+        self.assertIsNone(srv.uds_dir_problem(0o700, posix=True, owner=1001, me=1001))
+
+    def test_a_symlinked_directory_is_refused_outright(self):
+        """`mkdir(parents=True, exist_ok=True)` SUCCEEDS on a symlink that points at an existing
+        directory, so without this every later check describes somebody else's directory."""
+        said = srv.uds_dir_problem(0o700, posix=True, is_link=True, owner=1001, me=1001)
+        self.assertIsNotNone(said)
+        self.assertIn("symbolic link", said)
+
+    def test_the_checks_are_ordered_by_severity(self):
+        """A symlink is reported as a symlink even when the thing it points at is also wrong, so
+        the message names the cause and not a symptom of it."""
+        said = srv.uds_dir_problem(0o777, posix=True, is_link=True, owner=4242, me=1001)
+        self.assertIn("symbolic link", said)
+
+    def test_a_failed_chmod_is_a_refusal_and_not_a_pass(self):
+        """The specific line that made the hole: `except OSError: pass`. A chmod that fails here
+        almost always means another user owns the directory."""
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertNotIn("pass", src)
+        self.assertIn("cannot set the mode", src)
+        self.assertIn("owns it", src)
+
+    def test_it_lstats_rather_than_stats(self):
+        """`stat` follows a symlink, which would report the target's owner and mode as if they were
+        the directory's own. The distinction is the whole symlink check."""
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertIn("os.lstat(", src)
+        self.assertNotIn("d.stat()", src)
+
+    def test_the_socket_path_itself_is_not_followed_either(self):
+        with TemporaryDirectory() as tmp:
+            src = inspect.getsource(srv.prepare_uds)
+            self.assertIn("p.is_symlink()", src)
+            self.assertLess(src.index("p.is_symlink()"), src.index("p.unlink()"))
+
+    def test_the_rule_is_still_pure_so_none_of_this_needed_a_fake_filesystem(self):
+        """Three refusals were added to it and it still takes only values, which is why every one
+        of the tests above is four lines and needs no temporary directory at all."""
+        self.assertEqual(calls_of(srv.uds_dir_problem) - {"print"}, set())

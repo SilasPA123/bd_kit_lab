@@ -155,9 +155,9 @@ console. They cannot read the page without one, and they cannot call the API wit
 only the page carries. But a port on a multi-user machine is not a boundary, and no amount of token
 design makes it one.
 
-### `--uds`: the fix for the class rather than for the instances
+### A Unix socket, which is what `--onsite` now uses by default
 
-    ui/.venv/bin/python ui/server.py --onsite --no-browser --uds console.sock
+    ui/.venv/bin/python ui/server.py --onsite --no-browser
 
 No port at all. The socket goes in a per-user directory at mode `0700` under `$XDG_RUNTIME_DIR` or
 `/tmp`, so **other users are refused by the kernel instead of by a secret**, and a secret that
@@ -175,12 +175,39 @@ ssh -L 8765:/tmp/plain-console-<uid>/console.sock <netid>@dcc-login.oit.duke.edu
 (OpenSSH has forwarded a local port to a remote Unix socket since 6.7; the Windows 10 and macOS
 built-in clients are both far newer.) The console prints the exact command when it starts.
 
-**It is not the default, and here is the honest reason.** `asyncio` has no `create_unix_server` on
-Windows, so the socket cannot be bound on the machine this was developed on, and the bind has never
-actually run anywhere. The TCP path is the one that has been exercised end to end. Shipping an
-unverified default would be the same mistake as the VPN advice: plausible and unmeasured. Run
-`--uds` once on the cluster, and if it works it should become the default for `--onsite`; the
-decisions it makes about paths and modes are unit-tested, the bind is not.
+**It is the default for `--onsite`, and it was not for one commit.** The reason given then was
+that `asyncio` has no `create_unix_server` on Windows, so the bind could not be verified on the
+machine this was written on. That reason never applied to this mode: **onsite refuses to start
+without Slurm, so it never runs on Windows at all.** A port on a shared node is reachable by every
+user of that node, so the safe thing has to be what you get without asking for it.
+
+`--onsite-tcp` opts out, for the OnDemand route or anywhere a port genuinely has to be proxied, and
+it prints what that exposes instead of being quiet about it.
+
+**What is still unverified, and is said rather than hidden:** the bind itself has not run yet,
+because it cannot run on Windows. If it fails on the cluster you get an error from uvicorn and
+`--onsite-tcp` gets you going in the meantime; that is a loud, recoverable failure with the way out
+named, which is the difference between this and the VPN advice. Every DECISION around it (the path,
+the ownership, the symlink, the mode) is unit-tested.
+
+### What the socket directory is checked for, and why the mode alone was not enough
+
+The first version made the directory, `chmod`'ed it to `0700`, **swallowed a failed chmod**, and
+then checked only the mode. That is a hole, and it is worth writing down because it looks safe:
+
+`/tmp` is world-writable and a uid is public (`id <netid>` tells anyone). So another user can create
+`/tmp/plain-console-<your uid>` **first**, owned by them, at mode `0700`. The `chmod` then fails
+because you are not the owner, the failure was ignored, the mode check saw `0700` and approved, and
+the socket was bound inside a directory that user controls. They unlink it, bind their own at the
+same path, and the `ssh -L` on your end forwards into their socket: they see the session, the API
+token and everything the console does, and can drive it.
+
+So the directory is now refused unless all of it holds: it is not a symbolic link (`mkdir` with
+`exist_ok=True` succeeds on a symlink to a directory, and then every other check is describing
+somebody else's directory), it is owned by you, and nobody else can enter it. It is `lstat`ed and
+not `stat`ed, for the same reason. **A `chmod` that fails is itself a refusal**, since the usual
+cause is that somebody else owns the directory. Nothing is repaired: a directory this process did
+not create is not its to fix.
 
 What is out of scope for all of this, stated plainly: anyone who can read your home directory or
 `/proc` as you, and anyone who is root, was never defended against here and is not now.

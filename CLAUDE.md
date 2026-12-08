@@ -1142,3 +1142,45 @@ in the wrong place.
 `Set-Cookie` carries the session id and not the API token, the cookie name carries the port, the
 session id is refused as an API header, the API token is refused as a session, and bare `/` leaks
 neither.
+
+### The socket directory was the real hole, and it changed the default (2026-12-08)
+
+Third review round. One sharpening and one genuine hole, and the hole changed a decision made one
+commit earlier.
+
+**The hole.** `prepare_uds` made the directory, `chmod`'ed it to `0700`, **swallowed a failed
+chmod** (`except OSError: pass`), and then checked only the mode. `/tmp` is world-writable and a uid
+is public (`id <netid>`), so another user creates `/tmp/plain-console-<your uid>` FIRST, owned by
+them, at mode `0700`. The chmod fails because you do not own it, the failure was ignored, the mode
+check saw `0700` and approved, and the socket was bound inside a directory that user controls. They
+unlink it, bind their own at the same path, and the `ssh -L` on the other end forwards into their
+socket: a full MITM of the console, session id and API token included.
+
+Refused now unless all of it holds, in this order of severity: not a symbolic link, owned by this
+uid, and no group or other access. `os.lstat` and not `os.stat`, because `stat` would report the
+TARGET's owner and mode as though they were the directory's own, and `mkdir(exist_ok=True)` succeeds
+on a symlink that points at a directory. **A failed `chmod` is itself a refusal.** Nothing is
+repaired, because a directory this process did not create is not its to fix.
+
+**And it changed the default.** The previous commit kept TCP as the default for `--onsite` and
+argued that the socket bind could not be verified on Windows. That reason never applied: **onsite
+refuses to start without Slurm, so it never runs on Windows at all.** A port on a shared node is
+reachable by every user of that node, so the socket is now what `--onsite` uses without being asked,
+and `--onsite-tcp` is the opt-out for the OnDemand route, printing what it exposes. That also
+answers the cookie-replay finding at its root rather than at the margin: a port another user cannot
+reach cannot be replayed to.
+
+Ordering mattered and the first attempt got it wrong: on a laptop `--onsite` answered "this machine
+has no Unix sockets", which is true and beside the point. The reason is that it is not the cluster.
+The socket decision moved below the transport, which is where the Slurm guard fires, and the Slurm
+sentence is what comes out now. Measured, not reasoned about.
+
+**A habit worth naming, because it happened twice in one day.** Two purity tests scanned the
+function's SOURCE TEXT for `mkdir`, `chmod` and so on, and both failed on the function's own
+docstring, which mentions `mkdir(exist_ok=True)` while explaining the symlink hazard. The identical
+mistake was made this morning in bd_core's `test_this_module_cannot_reach_ssh_or_scp`, which tripped
+over its own prose naming `core.ssh`. A function that EXPLAINS `mkdir` is not a function that calls
+it. There is now a `calls_of(fn)` helper that parses the AST, and purity is asked of what the
+function calls.
+
+625 tests, `skipped 0`.

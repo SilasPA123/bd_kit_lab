@@ -21,6 +21,7 @@ import argparse
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -855,16 +856,31 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     return app
 
 
-def uds_dir_problem(mode, posix=True):
-    """Is this directory mode good enough to hold the console's socket? The pure half of `--uds`.
+def uds_dir_problem(mode, posix=True, is_link=False, owner=None, me=None):
+    """Is this directory fit to hold the console's socket? The pure half of `--uds`.
 
-    Pure on purpose: the mode of the directory IS the guarantee that another user cannot reach the
-    socket, so the rule deserves to be checkable without a filesystem and without the platform
-    being patched. Windows has no such mode, and there `posix=False` says the question does not
-    apply rather than pretending the answer is yes.
+    Pure on purpose: this directory IS the guarantee that another user cannot reach the socket, so
+    the rule deserves to be checkable without a filesystem and without the platform being patched.
+    Windows has no such mode, and there `posix=False` says the question does not apply rather than
+    pretending the answer is yes.
+
+    THE MODE ALONE IS NOT ENOUGH, which is what the third review round caught. `/tmp` is
+    world-writable and a uid is public (`id <netid>`), so another user can create
+    `/tmp/plain-console-<your uid>` FIRST, owned by them, at mode 0700. A mode-only check approves
+    that, and the socket then lives in a directory they control: they unlink it, bind their own, and
+    the `ssh -L` on the other end forwards into their socket instead. So ownership is checked, and a
+    symlink is refused outright, since `mkdir(exist_ok=True)` succeeds on a symlink to a directory
+    and every later check would then be describing somebody else's directory.
     """
     if not posix:
         return None
+    if is_link:
+        return ("its directory is a symbolic link, so what it points at is somebody else's to "
+                "change. Point --uds at a real directory.")
+    if owner is not None and me is not None and owner != me:
+        return ("its directory belongs to uid %d and not to you (uid %d), so that user controls "
+                "the socket. Somebody may have created it before this console did; point --uds "
+                "somewhere only you can write, or remove it." % (owner, me))
     if mode & 0o077:
         return ("its directory is mode %o, so somebody else can reach the socket. Point --uds "
                 "somewhere only you can enter." % mode)
@@ -883,27 +899,41 @@ def prepare_uds(path):
     (GPFS or NFS, which is what `/hpc/home` is) cannot always host a Unix socket, while `/tmp` is
     node-local, and a socket only ever needs to be reachable from the node that is serving it.
 
-    Refuses rather than fixes a directory that somebody else can write to: silently chmod'ing a
-    directory this process did not make is the kind of repair that breaks something else.
+    Refuses rather than fixes: a directory that is a symlink, that belongs to another uid, or that
+    anyone else can enter. And a `chmod` that FAILS is itself a refusal, because the usual reason is
+    that somebody else owns the directory. Repairing a directory this process did not create is the
+    kind of fix that breaks something else.
     """
+    import stat
+    posix = os.name != "nt"
+    me = os.getuid() if hasattr(os, "getuid") else None
     p = Path(path)
     if not p.is_absolute():
         base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
-        uid = getattr(os, "getuid", lambda: 0)()
-        p = base / ("plain-console-%d" % uid) / p
+        p = base / ("plain-console-%s" % (me if me is not None else "u")) / p
     d = p.parent
     d.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(str(d), 0o700)
-    except OSError:
-        pass                                    # Windows has no mode; the refusal below still runs
-    import stat
-    bad = uds_dir_problem(stat.S_IMODE(d.stat().st_mode), posix=(os.name != "nt"))
+    if posix:
+        # NOT swallowed. A chmod that fails here almost always means somebody else owns the
+        # directory, which is precisely the case this function exists to refuse. Swallowing it is
+        # what made the mode check below approve an attacker's own 0700 directory.
+        try:
+            os.chmod(str(d), 0o700)
+        except OSError as e:
+            raise SystemExit("refusing to serve on %s: cannot set the mode on %s (%s). That "
+                             "usually means another user created it first and owns it." % (p, d, e))
+    # lstat, not stat: a symlink must be seen AS a symlink, or every check below describes whatever
+    # it points at. Then owner, then mode, in that order of severity.
+    st = os.lstat(str(d))
+    bad = uds_dir_problem(stat.S_IMODE(st.st_mode), posix=posix,
+                          is_link=stat.S_ISLNK(st.st_mode), owner=st.st_uid, me=me)
     if bad:
         raise SystemExit("refusing to serve on %s: %s" % (p, bad))
+    if p.is_symlink():
+        raise SystemExit("refusing to serve on %s: it is a symbolic link" % p)
     if p.exists():
-        # A leftover from a console that was killed. Removing OUR OWN socket only, by path, inside
-        # a directory this function just proved nobody else can write to.
+        # A leftover from a console that was killed. Our own socket, by path, inside a directory
+        # this function has just proved we own and nobody else can enter.
         if not p.is_socket():
             raise SystemExit("refusing to serve on %s: it exists and is not a socket" % p)
         p.unlink()
@@ -931,6 +961,10 @@ def build_parser():
                          "enter. The only way to be private on a shared machine: other users are "
                          "refused by the kernel rather than by a secret. Reach it with "
                          "`ssh -L 8765:PATH you@host`. Linux and macOS only")
+    ap.add_argument("--onsite-tcp", action="store_true",
+                    help="with --onsite, serve on a TCP port instead of a Unix socket. Every other "
+                         "user of that machine can then reach the port, so only use it where that "
+                         "is acceptable or where something must proxy the port (Open OnDemand)")
     ap.add_argument("--demo", action="store_true",
                     help="no cluster at all: every cluster answer is fixture data and nothing can be "
                          "submitted. For trying the interface out before it is pointed at a cluster")
@@ -943,6 +977,8 @@ def main():
     if a.onsite and a.demo:
         ap.error("--onsite and --demo are opposites: one runs the real commands here, the other "
                  "runs none at all")
+    if a.onsite_tcp and not a.onsite:
+        ap.error("--onsite-tcp only means anything with --onsite")
     import uvicorn
     # A demo must start on a machine that has never been set up: `cluster_profile.json` is written by
     # the setup, and refusing to start without one would shut the door on the person most likely to
@@ -987,6 +1023,24 @@ def main():
     app = create_app(prof, reader, token, writer=writer, fetcher=fetcher,
                      uploads_dir=up_dir, outputs_dir=out_dir, demo=a.demo, onsite_mode=a.onsite,
                      cookie=cookie_name(a.port))
+    # Decided HERE, below the transport, and not at the top of main: the transport is what refuses
+    # a machine with no Slurm, and on a laptop "this is not the cluster" is the useful sentence
+    # while "this machine has no Unix sockets" is true and beside the point.
+    #
+    # Onsite means "this machine is the cluster", so it is shared with everyone else logged into it
+    # and a TCP port there is reachable by all of them. A Unix socket in a directory only this user
+    # can enter is refused to them BY THE KERNEL, so the socket is the default and the port is what
+    # you opt into. This was the other way round for one commit, on the grounds that the bind could
+    # not be verified on Windows; but onsite cannot start without Slurm, so it never runs on
+    # Windows, and that reason never applied to this mode.
+    uds = a.uds
+    if a.onsite and not uds and not a.onsite_tcp:
+        uds = "console.sock"
+    if uds and not hasattr(socket, "AF_UNIX"):
+        ap.error("this machine has no Unix sockets, so a socket cannot be used here. A cluster node "
+                 "has them; if you are testing elsewhere, --onsite-tcp serves a port instead, and "
+                 "says who can reach it.")
+
     url = "http://127.0.0.1:%d/" % a.port
     # The link carries the SESSION ID, never the API token. So the token is in no URL, no cookie,
     # no shell history, no argv and no redirected log; it exists only in the page's own markup.
@@ -1004,14 +1058,14 @@ def main():
     # no desktop browser to launch, and `webbrowser.open` puts the URL in a CHILD PROCESS'S ARGV,
     # which on a multi-user host every other user can read out of /proc. Printing it leaves it in
     # this person's own terminal instead.
-    if not (a.no_browser or a.onsite or a.uds):
+    if not (a.no_browser or a.onsite or uds):
         threading.Timer(1.0, lambda: webbrowser.open(session_url)).start()
     elif a.onsite:
         print("no browser is launched in onsite mode: the link would land in a child process's "
               "argv, which other users of a shared node can read. Copy the line above.")
 
-    if a.uds:
-        sock = prepare_uds(a.uds)
+    if uds:
+        sock = prepare_uds(uds)
         print("serving on the Unix socket %s and on NO port.\n"
               "  other users are refused by the kernel, not by a secret, which is the only way to "
               "be private on a shared machine.\n"
@@ -1021,10 +1075,10 @@ def main():
         uvicorn.run(app, uds=sock, log_level="warning")
     else:
         if a.onsite:
-            print("NOTE: this is a TCP port on a machine you may be sharing. Every other user on "
-                  "this node can reach it, and the session link and cookie are then the only thing "
-                  "between them and this console. --uds removes the port entirely; see "
-                  "docs/ONSITE_CONSOLE.md.")
+            print("NOTE: --onsite-tcp means this is a TCP port on a machine you are sharing. Every "
+                  "other user on this node can reach it, and the session link and the cookie are "
+                  "then the only thing between them and this console. Drop --onsite-tcp to use a "
+                  "Unix socket, which they cannot reach at all. See docs/ONSITE_CONSOLE.md.")
         uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="warning")
 
 
