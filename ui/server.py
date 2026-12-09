@@ -940,8 +940,9 @@ def prepare_uds(path):
     honoured on every platform, while `0o700` on the directory above it means another user cannot
     reach the name at all. Kernel-enforced, so unlike a token it cannot leak.
 
-    A relative path or a bare name is put under `$XDG_RUNTIME_DIR`, else `/tmp`, in a per-uid
-    directory. `/tmp` and not the home directory on purpose: a home on a networked filesystem
+    A bare file name is put under `$XDG_RUNTIME_DIR`, else `/tmp`, in a per-uid directory. A
+    relative name with a directory part is REFUSED, so that the directory holding the socket is
+    always the single one this function creates and checks. `/tmp` and not the home directory on purpose: a home on a networked filesystem
     (GPFS or NFS, which is what `/hpc/home` is) cannot always host a Unix socket, while `/tmp` is
     node-local, and a socket only ever needs to be reachable from the node that is serving it.
 
@@ -958,11 +959,28 @@ def prepare_uds(path):
     me = os.getuid() if hasattr(os, "getuid") else None
     p = Path(path)
     if not p.is_absolute():
+        # A BARE NAME, with no directory part. Otherwise `sub/dir/console.sock` would need
+        # `/tmp/plain-console-<uid>` and `/tmp/plain-console-<uid>/sub` created as PARENTS, which
+        # means created without the checks below and, worse, created through a symlink: the name is
+        # predictable, so another user pre-creates it pointing into a tree they own, `mkdir` with
+        # exist_ok follows it in silence, and the socket's directory lands inside their tree. They
+        # cannot enter our 0700 directory, but they own its parent, so they can replace the whole
+        # entry. That is the same MITM as the chmod one, re-entered through a path separator.
+        #
+        # Refusing the input removes the class. Verifying each component would work too and would
+        # mean a second place to get this right.
+        # `p.name != str(p)` was the first version of this and it is WRONG: pathlib gives
+        # `Path("..").name == ".."`, so `..` passed as a bare name and the socket path became
+        # `<base>/plain-console-<uid>/..`, which is `<base>` itself. A later check happened to
+        # refuse it, by luck rather than by design. Measured in the interpreter, not reasoned about.
+        if len(p.parts) != 1 or p.parts[0] in (".", ".."):
+            raise SystemExit(
+                "refusing to serve on %s: a relative --uds has to be a bare file name with no "
+                "directory part, so that the directory holding the socket is the one this creates "
+                "and checks. Give an absolute path to put it somewhere else." % path)
         base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
         p = base / ("plain-console-%s" % (me if me is not None else "u")) / p
     d = p.parent
-    if d.parent != d:
-        d.parent.mkdir(parents=True, exist_ok=True)
 
     # CREATE IT ATOMICALLY, and inspect only if that fails. The previous order was mkdir, chmod,
     # then check for a symlink, and `os.chmod` FOLLOWS SYMLINKS, so the chmod ran before the check
@@ -975,6 +993,12 @@ def prepare_uds(path):
         os.mkdir(str(d), 0o700)
     except FileExistsError:
         _verify_existing_uds_dir(p, d, posix, me)
+    except FileNotFoundError:
+        # An absolute --uds whose parent does not exist. This creates and checks ONE directory, the
+        # one that holds the socket, and will not build a tree of parents it cannot vouch for.
+        raise SystemExit("refusing to serve on %s: %s does not exist. This creates the directory "
+                         "that holds the socket, and checks it, but it will not build parents it "
+                         "cannot vouch for. Create %s yourself." % (p, d.parent, d.parent))
     if p.is_symlink():
         raise SystemExit("refusing to serve on %s: it is a symbolic link" % p)
     if p.exists():

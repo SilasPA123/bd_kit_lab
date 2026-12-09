@@ -534,3 +534,79 @@ class UdsOwnershipTests(unittest.TestCase):
         """Three refusals were added to it and it still takes only values, which is why every one
         of the tests above is four lines and needs no temporary directory at all."""
         self.assertEqual(calls_of(srv.uds_dir_problem) - {"print"}, set())
+
+
+class UdsPathShapeTests(unittest.TestCase):
+    """Fifth round, and the same symlink MITM re-entered through a path separator.
+
+    `--uds sub/dir/console.sock` needed `/tmp/plain-console-<uid>` and `.../sub` created as
+    PARENTS, so outside the ownership checks. The socket itself stayed unreachable, since its own
+    directory was still 0700 and that blocks traversal, so this was not round 4's severity. The
+    hole was the symlink: the per-uid name is PREDICTABLE, another user pre-creates it pointing
+    into a tree they own, `mkdir(parents=True, exist_ok=True)` follows it without a word, and the
+    socket's directory is created inside their tree. They cannot enter our 0700 directory, but they
+    own its parent, so they can replace the entry whole.
+
+    Refusing the input removes the class. Verifying each component would also work and would mean a
+    second place to get this right.
+    """
+
+    def setUp(self):
+        needs_console(self)
+
+    def test_a_relative_name_with_a_directory_part_is_refused(self):
+        for bad in ("sub/console.sock", "a/b/c.sock", "../console.sock", "..", "."):
+            with self.subTest(bad):
+                with self.assertRaises(SystemExit) as caught:
+                    srv.prepare_uds(bad)
+                self.assertIn("bare file name", str(caught.exception), bad)
+
+    def test_a_leading_dot_slash_is_the_same_bare_name_and_is_allowed(self):
+        """`./console.sock` and `console.sock` name the same file, and pathlib normalises the one
+        into the other, so refusing it would be refusing the bare name spelled differently. Checked
+        rather than assumed, because my first version of the test above expected a refusal here."""
+        self.assertEqual(Path("./console.sock"), Path("console.sock"))
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertIn('len(p.parts) != 1', src)     # which `./x` satisfies, with parts == ("x",)
+
+    def test_dot_dot_is_not_a_bare_name_however_much_it_looks_like_one(self):
+        """pathlib gives `Path("..").name == ".."`, so an earlier version of the check accepted it
+        and the socket path became `<base>/plain-console-<uid>/..`, which IS `<base>`. A later
+        check refused it by luck. Found by this test, which is the reason it exists."""
+        self.assertEqual("..", Path("..").name)                 # the surprising fact itself
+        self.assertEqual(("..",), Path("..").parts)
+        with self.assertRaises(SystemExit) as caught:
+            srv.prepare_uds("..")
+        self.assertIn("bare file name", str(caught.exception))
+
+    def test_a_bare_name_is_still_accepted(self):
+        """The default, and what the console prints, so this is the path that has to keep working.
+        Checked by reaching the next decision rather than by binding anything."""
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertLess(src.index("bare file name"), src.index("os.mkdir"))
+        self.assertIn('len(p.parts) != 1', src)
+
+    def test_no_parent_tree_is_built_any_more(self):
+        """The line that made the hole was `d.parent.mkdir(parents=True, exist_ok=True)`. There is
+        now exactly one directory this function creates, and it is the one it checks."""
+        src = inspect.getsource(srv.prepare_uds)
+        self.assertNotIn("parents=True", src)
+        self.assertEqual(1, src.count("os.mkdir("))
+
+    def test_an_absolute_path_with_a_missing_parent_is_refused_not_built(self):
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "nope" / "deeper" / "console.sock"
+            with self.assertRaises(SystemExit) as caught:
+                srv.prepare_uds(str(target))
+            said = str(caught.exception)
+            self.assertIn("does not exist", said)
+            self.assertIn("cannot vouch for", said)
+            self.assertFalse((Path(tmp) / "nope").exists(), "it built the tree anyway")
+
+    def test_an_absolute_path_whose_parent_exists_is_served(self):
+        """The directory gets created at 0700 by the one verified call, and the socket path comes
+        back untouched. Nothing is bound: that is the part this platform cannot do."""
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "ok" / "console.sock"
+            self.assertEqual(str(target), srv.prepare_uds(str(target)))
+            self.assertTrue((Path(tmp) / "ok").is_dir())

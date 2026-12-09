@@ -1228,3 +1228,34 @@ put a bare `"stat"` in the result and made "does this call `os.stat`" unanswerab
 asserts something about code, ask the AST.** Grepping source text answers a question about prose.
 
 627 tests, `skipped 0`.
+
+### One directory, created and checked in one place (2026-12-08)
+
+Fifth round, same function, and the same symlink MITM re-entered through a path separator.
+
+`--uds sub/dir/console.sock` made `d` = `/tmp/plain-console-<uid>/sub/dir`, and
+`d.parent.mkdir(parents=True, exist_ok=True)` then created `/tmp/plain-console-<uid>` and
+`.../sub` as PARENTS, outside every ownership check. Be precise about the severity: the socket
+itself stayed unreachable, because its own directory was still `0700` and that blocks traversal.
+The hole was the symlink. The per-uid name is **predictable**, so another user pre-creates it
+pointing into a tree they own, `exist_ok=True` follows it without a word, and the socket's
+directory is created inside their tree. They cannot enter our `0700` directory, but they own its
+parent, so they can replace the entry whole.
+
+Two fixes were available: verify every component the code creates, or refuse the input. **Refusing
+the input removes the class**, and verifying each component would have meant a second place to get
+this right, next to a first place that had already been wrong twice. So a relative `--uds` must now
+be a bare file name, and an absolute one whose parent does not exist is refused rather than built,
+because this creates and checks exactly ONE directory and will not vouch for a tree it did not
+make. `mkdir(parents=True)` is gone from the file entirely, and a test pins that there is exactly
+one `os.mkdir` call.
+
+**And the check itself was wrong on the first try, in a way only running it would show.** It read
+`len(p.parts) != 1 or p.name != str(p)`, meaning to catch `..`. But pathlib gives
+`Path("..").name == ".."`, so `..` passed as a bare name, the socket path became
+`<base>/plain-console-<uid>/..`, which IS `<base>`, and a later check refused it by luck rather
+than by design. The fix is `p.parts[0] in (".", "..")`, and the fact got MEASURED in the
+interpreter instead of recalled. `./console.sock` is correctly allowed, since pathlib normalises it
+to the bare name: my first test expected a refusal there and the test was what was wrong.
+
+634 tests, `skipped 0`.
