@@ -157,7 +157,8 @@ REGISTRY = {
                     extra="any other flag from the repo READMEs"),
         outputs="rfd/design_<n>.npz, .pdb (hallucinate) or .pdb/.trb (inpaint), plus .fas for MCMC runs",
         notes="Runs from a copy of the lab repo with both weight files downloaded (BFF_last.pt, BFF_mix_epoch25.pt, over "
-              "https), at spa29/rfdesign/RFDesign, env spa29/rfdesign/SE3-nvidia (python 3.9, torch 1.9+cu111, dgl 0.8.2) "
+              "https), at <your space>/rfdesign/RFDesign, env <your space>/rfdesign/SE3-nvidia (python 3.9, torch "
+              "1.9+cu111, dgl 0.8.2) "
               "built by maintenance/create_rfdesign_env.sbatch. torch 1.9 + cu111 has no sm_89 kernels: a5000/a6000 only, "
               "NOT 5000_ada. Produces backbones and sequences from a 2021-era model: re-predict with AF3/ESMFold2 before "
               "trusting any design. Smoke status: see docs/TOOL_IMPLEMENTATION.md.",
@@ -204,7 +205,8 @@ REGISTRY = {
                     penalizerepeats="true penalises repeats in the PLL", extra="extra raygun-sample-single flags"),
         outputs="raygun/filtered_<noise>_<n>.fasta (kept), raygun/*.fasta (raw), raygun/*.pll.tsv",
         notes="Output goes to make-inputs, then AF3/AlphaFast/ESMFold2 against the target: Raygun never sees it, so a "
-              "high PLL says 'plausible protein', not 'binds'. Own env at spa29/raygun (fair-esm 2.0.0 conflicts with "
+              "high PLL says 'plausible protein', not 'binds'. Own env at <your space>/raygun (fair-esm 2.0.0 "
+              "conflicts with "
               "esmfold2_venv), pinned to commit a74d797; weights live in raygun/torch_home. CC-BY-NC(-SA) 4.0: academic "
               "use is fine, cite Devkota et al. Nature 2026 (doi 10.1038/s41586-026-10842-8). Install job "
               "maintenance/create_raygun_env.sbatch; dry-run verified only until that job and a smoke run pass.",
@@ -364,7 +366,8 @@ REGISTRY = {
                     signalp="skip (default, a no-op stand-in) | real (needs the env's registered signalp6)",
                     extra="extra hydra overrides, e.g. loader_params.MAXCYCLE=10"),
         outputs="rfaa/<job_name>.pdb and <job_name>_aux.pt (confidence), plus the MSA/template files in the run dir",
-        notes="Env at spa29/rfaa/env (built by maintenance/create_rfaa_env.sbatch, verified on an a6000: torch 2.0.1+cu118, "
+        notes="Env at <your space>/rfaa/env (built by maintenance/create_rfaa_env.sbatch, verified on an a6000: torch "
+              "2.0.1+cu118, "
               "dgl 1.1.2, se3_transformer). Code, weights (RFAA_paper_weights.pt) and sequence DBs (UniRef30, bfd, pdb100) "
               "are the WieheLab/programs copy used in place, read-only (the older WieheLab/MMH copy has dangling DB links). MSA generation (make_msa.sh: hhblits + psipred + hhsearch) "
               "dominates the runtime. signalp6 is NOT registered (DTU licence): a no-op stand-in skips signal-peptide "

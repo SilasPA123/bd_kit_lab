@@ -1259,3 +1259,96 @@ interpreter instead of recalled. `./console.sock` is correctly allowed, since pa
 to the bare name: my first test expected a refusal there and the test was what was wrong.
 
 634 tests, `skipped 0`.
+
+## The static generator: the same page, with the engine in the browser (2026-12-09)
+
+"queria focar em uma pagina web, talvez hosteada no github, com a exata mesma interface que temos,
+de geração de run, wireing de ferramentas no cluster e enio de runs com a chave ssh conectada".
+
+The first two thirds of that are now built and measured working. The last third cannot be built, by
+anyone, and the reason is worth stating once rather than apologising for repeatedly: **a browser has
+no raw TCP, so no page speaks ssh**, and **GitHub Pages runs no code**, so it cannot hold a key or
+call `sbatch` even in principle. Having the key already on the machine changes nothing: what is
+missing is not a credential, it is a PROCESS. The key-holder can live in exactly three places, the
+machine (the installer, rejected), the cluster (`--onsite` plus `ssh -L`), or a third party, which
+would mean a Duke credential in somebody else's secret store and is a straight no.
+
+`make_static.py` builds `../bd_console`: the console's own `index.html`, the vendored viewer, and
+the cluster-free half of `plain/` running in **Pyodide**. Dry run by default, `--yes` writes,
+`--audit` lists what publishing it would publish and `--check-cdn` proves the pinned Pyodide exists.
+
+### It is a build artifact, and that is the point
+
+The page comes from this kit and `plain/` comes from bd_core. A third hand-maintained copy of both
+is the duplication those two repos exist to end, so `bd_console` is generated, every file carries a
+header saying so, and the single edit made at build time is **two `<script>` tags**.
+`test_the_static_page_is_the_console_page_plus_two_lines` reconstructs the console's file by
+removing the injection and compares, so any other convenience added later fails the suite.
+
+That the page needed no other change is luck this repo earned twice over: it has exactly **one
+`fetch(` call**, inside `call(path, opts)`, so `bridge.js` patches `window.fetch` and every route
+goes through one seam; and `configs.write` was written against a PATH rather than a request, so
+Pyodide's in-memory filesystem is a staging directory as far as it can tell.
+
+### Proven, not described: the two renders are byte for byte the same
+
+The strongest measurement here, and the one the whole idea rests on. The same `mpnn` parameters,
+rendered in the browser by Pyodide (CPython **3.14**) and locally by this machine's Python, with the
+run id normalised because it is a timestamp:
+
+    1055 bytes, sha256 ea352c65af42505878ea3fe84bcb8e939523170a89f2fbcc39dd92eed4527924   browser
+    1055 bytes, sha256 ea352c65af42505878ea3fe84bcb8e939523170a89f2fbcc39dd92eed4527924   local
+
+Also verified live in the browser, through the UI and not only through the API: the tool catalogue
+renders all 34 tools, picking `mpnn` builds its typed form, filling it and pressing **Show the
+script** produces the real sbatch, `Check the cluster` refuses in a sentence, and a wrong parameter
+name is caught by the real validator (`mpnn takes no parameter called 'pdb_dir'. It would be ignored
+without any error`).
+
+### What it does not do, and what it says instead
+
+12 routes are answered from `plain/webapi.py`; the 17 cluster ones answer **503 `static_mode`** with
+one sentence: build the run here, take the command to a terminal where the key is, or point it at a
+console you have running. `/api/me` reports `static_mode: true`, which the page shows as a
+`generator` pill and an undismissable banner. It is deliberately NOT reported as `demo`: demo means
+every cluster answer is a fixture, static means there are **no** cluster answers, and the generation
+is equally real in both.
+
+**The profile is pasted, never bundled.** A rendered script names a run directory, so the page needs
+`cluster_profile.json`; it carries a NetID, so it goes in `localStorage` via
+`plainStaticSetProfile(...)` in the browser's own console and nowhere else. With no profile the page
+says so and a preview refuses, because a script rendered against a guessed path looks correct.
+
+### Three defects found by running it, none of which reading would have found
+
+1. **The import closure was not closed.** It understood `from plain import x` and not
+   `from .adapters import ADAPTERS`, so `adapters.py` was left out and the page died at import.
+   Fixed by handling `level >= 1`, and `test_the_closure_is_closed` now re-derives the question from
+   the SHIPPED files instead of restating the walk.
+2. **`/api/me` was answered behind the Pyodide boot promise.** When Python failed to start, the page
+   never learned it was in static mode and spent the whole error showing a read-only pill and
+   "Reading runs from the cluster". A page that cannot say what it is is worse than one that cannot
+   work, so `/api/me` is now answered before Python is asked for.
+3. **A failed `/api/health` left every tool chip saying `checking` for ever.** This one is NOT about
+   the static page: it happens in the real console too, whenever a health call fails mid-session,
+   and the page's own comment at the advice branch already said "health can fail". Two halves, both
+   needed: `S.healthFailed` records that the check was asked and not answered (which `S.health ===
+   null` cannot distinguish from "not asked yet"), and `withHealth(render)` renders on failure as
+   well, because three call sites had `.then(render).catch(showError)`, which reports the failure
+   and leaves the previous frame on screen. The chip now reads `not checked`, deliberately not
+   `missing`: this kit's rule is that a check nobody made is unknown and never a verdict.
+
+### Publishing is still not done, and the list is a test now
+
+`make_static.py --audit` reports what a shipped module would publish. It was five lines and is now
+two, neither of them a credential: `dcc-login`, a public DNS name, and `/hpc/home/xyz12/`, already
+an anonymised example. The three that named a NetID were install notes saying `spa29/raygun` where
+they meant `<your space>`, fixed in bd_core and re-synced, which also makes them correct for the
+colleague who reads them. `test_no_shipped_module_names_a_person` fails the day one comes back.
+
+Note what the audit does NOT cover and cannot: `site_profile.json` carries the lab's shared install
+paths, one of which has a NetID in it, and the page reads the venv path from the profile the person
+pastes. That file is not in the bundle. It is in this repo, which is the paused publication decision
+(see the NetID history rewrite), and the two are separate questions.
+
+653 tests, `skipped 0`.

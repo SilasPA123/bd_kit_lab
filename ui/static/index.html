@@ -752,6 +752,16 @@ function doRerun() {
    them once, and the preflight shows the same ones. */
 var ORDER = ["backbone", "sequence", "structure", "optimize", "score", "analysis"];
 function mark(s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>"); }   /* escape FIRST, then mark up */
+/* A tool's access verdict, when health has not supplied one. `not checked` is deliberately NOT
+   `missing`: the kit's rule is that a check nobody made is unknown and never a verdict, and saying
+   `missing` here would be this page inventing one. */
+function toolStatus(wired) {
+  if (!wired) return "unwired";
+  return S.healthFailed ? "not checked" : "checking";
+}
+function statusClass(st) {
+  return st === "ok" ? "s-ok" : st === "blocked" ? "s-bad" : st === "missing" ? "s-pend" : "s-off";
+}
 function adviceHTML(a, st, probs, pick) {
   if (!a) return "";
   var alt = a.instead || [];
@@ -774,8 +784,8 @@ function renderTools() {
     var i = ORDER.indexOf(a), j = ORDER.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || (a < b ? -1 : 1); });
   $("groups").innerHTML = cats.map(function (c) {
     return '<div class="group"><h3>' + esc(c) + '</h3><div class="tgrid">' + groups[c].map(function (t) {
-      var st = h[t.name] ? h[t.name].status : (t.wired ? "checking" : "unwired");
-      var cls = st === "ok" ? "s-ok" : st === "blocked" ? "s-bad" : st === "missing" ? "s-pend" : "s-off";
+      var st = h[t.name] ? h[t.name].status : toolStatus(t.wired);
+      var cls = statusClass(st);
       var open = S.open === t.name;
       var probs = (h[t.name] && h[t.name].problems || []);
       var more = open ? '<div class="more" onclick="event.stopPropagation()">' +
@@ -791,7 +801,14 @@ function renderTools() {
         '<span class="tag">' + (t.gpu ? "GPU" : "CPU") + '</span></div>' + (open ? "" : '<div class="sum">' + esc(t.summary) + '</div>') + more + '</div>';
     }).join("") + '</div></div>';
   }).join("");
-  if (S.health) {
+  if (S.healthFailed) {
+    // The note explains what the chips mean, so when they mean "unknown" it has to say that too.
+    // It is the one place a reader is told the catalogue is still entirely usable: what each tool
+    // does, what it takes and what it would run do not depend on a health call at all.
+    $("toolsnote").textContent =
+      "Access was not tested: " + (S.healthFailed.message || "the health check did not answer") +
+      ". Every tool is still listed with what it does and what it takes; only the access chip is unknown.";
+  } else if (S.health) {
     var n = {ok: 0, blocked: 0, missing: 0};
     Object.keys(h).forEach(function (k) { if (n[h[k].status] !== undefined) n[h[k].status]++; });
     $("toolsnote").textContent = "Tested for " + S.health.user + " on the cluster: " + n.ok + " ready, " + n.blocked + " blocked, " + n.missing +
@@ -810,9 +827,8 @@ function schemaTools() {
 }
 function accessChip(name) {
   var h = S.health && S.health.tools ? S.health.tools[name] : null;
-  var st = h ? h.status : "checking";
-  var cls = st === "ok" ? "s-ok" : st === "blocked" ? "s-bad" : st === "missing" ? "s-pend" : "s-off";
-  return '<span class="chip ' + cls + '">' + esc(st) + '</span>';
+  var st = h ? h.status : toolStatus(true);
+  return '<span class="chip ' + statusClass(st) + '">' + esc(st) + '</span>';
 }
 function renderPick() {
   if (!S.schema) return;
@@ -1426,7 +1442,20 @@ function loadRuns(force) {
 }
 function loadHealth() {
   if (S.health) return Promise.resolve(S.health);
-  return call("/api/health").then(function (h) { S.health = h; return h; });
+  // "not asked yet" and "asked and could not be answered" look identical in `S.health`, and the
+  // difference is the whole content of the chip: without this flag every wired tool says `checking`
+  // for ever, which is a spinner claiming work is in progress when nothing is. It happens over ssh
+  // too, whenever a health call fails mid-session, and it is why the catalogue in a page with no
+  // cluster behind it looked broken rather than unmeasured.
+  return call("/api/health").then(function (h) { S.health = h; return h; })
+    .catch(function (e) { S.healthFailed = e; throw e; });
+}
+/* Render WHETHER OR NOT health answered. Three call sites had `.then(render).catch(showError)`,
+   which renders on success and only reports on failure, so a failed health check left the previous
+   frame on screen: every chip still saying `checking`, for ever. The flag that says the check failed
+   is useless if nothing re-reads it. */
+function withHealth(render) {
+  return loadHealth().then(render).catch(function (e) { render(); showError(e); });
 }
 function setView(v) {
   S.view = v;
@@ -1436,7 +1465,7 @@ function setView(v) {
   });
   if (v === "tools" && !S.tools.length) {
     call("/api/tools").then(function (t) { S.tools = t; renderTools(); });
-    loadHealth().then(renderTools).catch(showError);
+    withHealth(renderTools);
   }
   if (v === "pipeline") loadPipeline();
   if (v === "configs") loadConfigs();
@@ -1444,7 +1473,7 @@ function setView(v) {
     // The two are asked for separately: arriving here from "Re-run" already has the schema, and a
     // tool catalogue whose access chips all say "checking" for ever is what skipping this looked like.
     if (!S.schema) call("/api/schema").then(function (s) { S.schema = s; renderPick(); renderForm(); renderViewer(); }).catch(showError);
-    if (!S.health) loadHealth().then(renderPick).catch(showError);
+    if (!S.health) withHealth(renderPick);
     // The FETCHES are conditional; the render is not, and that distinction is the whole bug this
     // line fixes. The Design tab asks for the same schema, so after visiting it both conditions
     // above were false, nothing drew the picker, and this tab sat on "Loading the tool catalogue"
@@ -1466,7 +1495,7 @@ function setView(v) {
        not comparable with the pipeline it borrowed its name from. */
 function loadPipeline() {
   if (!S.schema) call("/api/schema").then(function (x) { S.schema = x; renderPipeline(); }).catch(showError);
-  if (!S.health) loadHealth().then(renderPipeline).catch(showError);
+  if (!S.health) withHealth(renderPipeline);
   if (!S.d.fields) call("/api/brief").then(function (j) {
     S.d.fields = j.fields; S.d.tools = j.tools; S.d.unsupported = j.unsupported; S.d.staging = j.staging;
     renderPipeline();
@@ -2828,11 +2857,28 @@ call("/api/me").then(function (m) {
   // page that says read-only next to a working Send button teaches people to ignore the pill.
   S.readOnly = !!m.read_only;
   S.demo = !!m.demo;
+  /* Static mode: this page is a GENERATOR, served from a file or a static host, with the pure half
+     of plain/ running in Pyodide and no server behind it. It is deliberately NOT reported as demo.
+     Demo means every cluster answer is a fixture; static means there are no cluster answers at all,
+     and the difference matters to whoever is reading the screen. The generation is equally real in
+     both: the same plain/webapi.py renders the sbatch. */
+  S.staticMode = !!m.static_mode;
   // In demo mode the read-only pill is NOT also shown. Both would be true, and two claims where one
   // is the reason for the other read as hedging; the banner says the whole thing once.
-  $("romode").hidden = !S.readOnly || S.demo;
-  $("demopill").hidden = !S.demo;
-  if (S.demo) {
+  $("romode").hidden = !S.readOnly || S.demo || S.staticMode;
+  $("demopill").hidden = !S.demo && !S.staticMode;
+  if (S.staticMode) {
+    document.title = "plain, generator";
+    $("demopill").textContent = "generator";
+    $("demopill").title = "No cluster and no server: this page builds the run and shows the exact " +
+      "sbatch, and cannot submit it";
+    $("demobar").hidden = false;
+    $("demobar").innerHTML = esc(m.static_note || "") +
+      '<span>The brief, the tool wiring, the config files, the validation and the sbatch script are ' +
+      'produced here by the same code the console uses, so what you see is what would run. What is ' +
+      'missing is everything that needs the cluster: submitting, the queue, logs and downloads. Take ' +
+      'the command this page gives you to a terminal, or point it at a console you have running.</span>';
+  } else if (S.demo) {
     document.title = "plain, DEMO";
     $("demobar").hidden = false;
     $("demobar").innerHTML = esc(m.demo_note) +
