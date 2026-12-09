@@ -40,6 +40,7 @@ from plain import (api, brief as brief_mod, chain as chain_mod, configs as confi
                    demo as demo_mod, metrics, outputs as out_mod, pdbfetch, plan as planning,
                    presets as presets_mod, schema, structure, submit as submitting,
                    uploads as up_mod, validate)
+from plain import webapi                                                      # noqa: E402
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
 from plain import onsite                                                     # noqa: E402
 
@@ -260,48 +261,22 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
 
     @app.get("/api/tools")
     def tools():
-        return api.tool_catalog()
+        """Delegated to `plain/webapi.py`, which the static page answers this route from too."""
+        return webapi.handle("GET", "/api/tools", prof=prof, staging=up_base)
 
     @app.get("/api/schema")
     def schema_all():
-        """Typed parameters for every tool. Static data: no cluster call, so no cache either.
-
-        `slurm_defaults` carries what THIS profile would actually give the job, so the Slurm fold
-        shows the real values as placeholders. A hardcoded example there is read as the value in
-        force, and the schema's `time` example (04:00:00) is not the frozen profile's 12:00:00.
-        """
-        return {"tools": schema.catalogue(), "run_fields": schema.RUN_FIELDS,
-                "drivers": list(schema.DRIVERS),
-                "slurm_defaults": {"gpu": prof.get("slurm", {}),
-                                   "cpu": prof.get("cpu_slurm", prof.get("slurm", {}))}}
+        """Delegated to `plain/webapi.py`. The docstring and the `slurm_defaults` reasoning live
+        there, next to the code, because a static page answers this same route."""
+        return webapi.handle("GET", "/api/schema", prof=prof, staging=up_base)
 
     @app.post("/api/preview")
     async def preview(request: Request):
-        """Validate a parameter set and render the script it would produce. Creates nothing.
-
-        No directory, no upload, no sbatch: `core.prepare_files(..., upload=False)` only rewrites the
-        local paths to the remote ones they would be given, and `render_sbatch` is a pure function.
-        The run id is provisional, because it carries the current time and the real one is taken when
-        the run is actually sent.
-        """
-        body = await request.json()
-        tool, params, overrides, label = _job_request(body)
-        problems = validate.validate(tool, params)
-        if validate.errors(problems):
-            return {"ok": False, "problems": problems}
-        try:
-            run_id = core.new_run_id(tool, label)
-            run_dir = "%s/%s" % (prof["runs"]["base_dir"], run_id)
-            # An adapter may refuse a combination the schema alone cannot express (rfd4's mode,
-            # rfaa's either/or, raygun's template length).
-            remote = core.prepare_files(tool, params, prof, run_dir, upload=False)
-            script = core.render_sbatch(tool, remote, prof, run_dir, overrides)
-        except (SystemExit, KeyError) as exc:
-            return {"ok": False, "problems": problems + [_refusal(exc, tool)]}
-        uploads = [{"param": k, "local": params[k], "remote": remote[k]}
-                   for k in sorted(params) if remote.get(k) != params.get(k)]
-        return {"ok": True, "problems": problems, "run_id": run_id, "run_dir": run_dir,
-                "uploads": uploads, "script": script, "submitted": False}
+        """Delegated to `plain/webapi.py`: validate a parameter set and render the script it would
+        produce, creating nothing. The whole reason that module exists is this route, since it is
+        the one a page with no cluster behind it still has to answer correctly."""
+        return webapi.handle("POST", "/api/preview", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     def _cached_or_none(key, fn, ttl=None):
         """Context a plan can do without. A plan must still answer when sacct or the health check is
@@ -370,25 +345,14 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
 
     @app.get("/api/brief")
     def brief_fields():
-        """The brief's fields, the generators it can drive, and why the others it cannot."""
-        return {"fields": brief_mod.FIELDS, "tools": list(brief_mod.TOOLS),
-                "unsupported": brief_mod.UNSUPPORTED, "staging": up_base is not None}
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("GET", "/api/brief", prof=prof, staging=up_base)
 
     @app.post("/api/brief/apply")
     async def brief_apply(request: Request):
-        """One brief, one tool, that tool's own spelling of it. Writes only into the staging dir.
-
-        The notes are the point of this route as much as the parameters: the same four facts are
-        spelled four different ways by four generators, and a wrong spelling does not fail, it runs
-        and ignores the field.
-        """
-        body = await request.json()
-        try:
-            params, notes, problems = brief_mod.apply(body.get("brief") or {},
-                                                      str(body.get("tool") or ""), staging=up_base)
-        except ValueError as exc:
-            return {"ok": False, "params": {}, "notes": [], "problems": [_no_staging(exc)]}
-        return {"ok": not problems, "params": _staged(params), "notes": notes, "problems": problems}
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/brief/apply", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     # ------------------------------------------------- the configuration section
     # A config file asked as a form instead of handed over as a path. Four routes, all gated on the
@@ -409,40 +373,16 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
 
     @app.get("/api/config/catalogue")
     def config_catalogue(tools: str = ""):
-        """Every config file, with the form it has or the reason it has none, plus the shared
-        settings. `tools` narrows it to the tools in play, comma separated."""
-        picked = tuple(t for t in (tools or "").split(",") if t.strip()) or None
-        return dict(configs_mod.catalogue(picked), staging=up_base is not None,
-                    saved=configs_mod.saved_list(up_base) if up_base else [])
+        """Delegated to `plain/webapi.py`. The query parameter stays declared here, because that is
+        FastAPI's business and not the shared module's."""
+        return webapi.handle("GET", "/api/config/catalogue", query={"tools": tools},
+                             prof=prof, staging=up_base)
 
     @app.post("/api/config/form")
     async def config_form(request: Request):
-        """The form for one config file, filled in: defaults, then the shared settings, then the
-        brief's facts, then anything already typed on the file itself.
-
-        `brief_filled` names the fields the brief answered, so the page can show them as ANSWERED
-        instead of asking the same question in a second spelling. It is read off the brief at the
-        time and never off the declaration, because whether a field is answered can depend on
-        WHICH one it is: a brief describes one target, so it fills row 0 of a multi-target campaign
-        and says nothing about a second row you add by hand.
-        """
-        body = await request.json()
-        tool, param = str(body.get("tool") or ""), str(body.get("param") or "")
-        if not configs_mod.builds(tool, param):
-            why = configs_mod.UNSUPPORTED.get((tool, param))
-            raise api.ApiError("no_form", why or "%s's %s has no form in this kit" % (tool, param),
-                               "give the file's path in the field instead")
-        values = configs_mod.values_for(tool, param, body.get("brief") or None,
-                                        body.get("settings") or {}, body.get("values") or {})
-        fields = configs_mod.fields(tool, param, values)
-        spec = configs_mod.spec(tool, param)
-        return {"tool": tool, "param": param, "mode": "declared" if spec else "derived",
-                "fields": fields or {}, "values": values,
-                "title": spec.title if spec else "%s %s" % (tool, param),
-                "note": spec.note if spec else "",
-                "fmt": configs_mod.fmt_of(tool, param),
-                "repeats": sorted(spec.repeats) if spec else [],
-                "brief_filled": sorted(configs_mod.from_brief(tool, param, body.get("brief") or {}))}
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/config/form", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     @app.post("/api/config/load")
     async def config_load(request: Request):
@@ -472,86 +412,31 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
 
     @app.post("/api/config/build")
     async def config_build(request: Request):
-        """Write the file and answer with its path and its text.
-
-        The text comes back whether or not the file was written, because the rule in this kit is
-        that nothing is used before it has been shown. Nothing here reaches the cluster: the built
-        file is staged exactly like a picked one, and `core.prepare_files` scp's it at submit time
-        from that path, so the submit path is unchanged.
-        """
-        _need_staging("build a config here")
-        body = await request.json()
-        tool, param = str(body.get("tool") or ""), str(body.get("param") or "")
-        if not configs_mod.builds(tool, param):
-            raise api.ApiError("no_form", "%s's %s has no form in this kit" % (tool, param))
-        fields = body.get("fields") or None
-        text, problems = configs_mod.build(tool, param, body.get("values") or {}, fields)
-        out = {"ok": not problems, "text": text, "problems": problems, "path": None}
-        if problems:
-            return out
-        name = str(body.get("name") or "").strip() or "%s_%s" % (tool, param)
-        staged = configs_mod.write(text, name, up_base, configs_mod.fmt_of(tool, param))
-        out["path"] = _staged({param: staged["path"]})[param]
-        out["name"] = staged["name"]
-        # Read back rather than report what was built: `fill_profile_paths` resolves `{runs_base}`
-        # INSIDE the written file, so the text built a moment ago is not the text the job will get.
-        # Showing the earlier one would break the kit's own rule that nothing is used before it has
-        # been shown, in the quietest way possible: by one substitution.
-        out["text"] = Path(out["path"]).read_text(encoding="utf-8")
-        if str(body.get("save", "")).lower() == "true":
-            out["saved"] = configs_mod.saved_save(up_base, name, tool, param,
-                                                  body.get("values") or {}, fields)
-            out["saved_list"] = configs_mod.saved_list(up_base)
-        return out
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/config/build", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     @app.get("/api/config/saved")
     def config_saved(name: str = ""):
-        """The configs kept by name, or one of them back as a form.
-
-        Called saved CONFIGS and not presets on purpose: `plain/presets.py` already exists here and
-        means a whole pipeline. These are one file, built once and reused, which is how an arm
-        starts from the last one and changes two numbers.
-        """
-        _need_staging("save a config here")
-        if not name:
-            return {"saved": configs_mod.saved_list(up_base)}
-        try:
-            return configs_mod.saved_read(up_base, name)
-        except ValueError as exc:
-            raise api.ApiError("not_found", str(exc))
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("GET", "/api/config/saved", query={"name": name},
+                             prof=prof, staging=up_base)
 
     @app.get("/api/chain/links")
     def chain_links():
-        """Which tool can follow which, with the conversion each link performs, and the refusals.
-
-        `why_not` matters more than `followers`: a pair that is not offered and a pair that is
-        offered and quietly does nothing look identical from the form, and only one of them is safe.
-        """
-        return {"followers": {t: chain_mod.followers(t) for t in schema.catalogue()
-                              if chain_mod.followers(t)},
-                "links": [{"from": a, "to": b, "param": l.param, "note": l.note}
-                          for (a, b), l in sorted(chain_mod.LINKS.items())],
-                "why_not": [{"from": a, "to": b, "message": m}
-                            for (a, b), m in sorted(chain_mod.WHY_NOT.items())]}
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("GET", "/api/chain/links", prof=prof, staging=up_base)
 
     @app.get("/api/presets")
     def preset_list():
-        """Named starting points, each carrying what the pipeline it is named after does and this
-        kit does not. An unavailable preset is still listed, with its reason."""
-        return {"presets": presets_mod.catalogue()}
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("GET", "/api/presets", prof=prof, staging=up_base)
 
     @app.post("/api/presets/expand")
     async def preset_expand(request: Request):
-        """A preset plus a brief, as stages ready to be planned. Nothing is planned here."""
-        body = await request.json()
-        try:
-            r = presets_mod.expand(str(body.get("preset") or ""), body.get("brief") or {},
-                                   staging=up_base)
-        except ValueError as exc:
-            return {"ok": False, "stages": [], "notes": [], "problems": [_no_staging(exc)]}
-        for st in r["stages"]:
-            st["params"] = _staged(st["params"])
-        return r
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/presets/expand", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     def _after_of(st):
         """A step's parents, as the page sends them: nothing, one index, or several.
