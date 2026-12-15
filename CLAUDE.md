@@ -1352,3 +1352,38 @@ pastes. That file is not in the bundle. It is in this repo, which is the paused 
 (see the NetID history rewrite), and the two are separate questions.
 
 653 tests, `skipped 0`.
+
+### The last two generation routes followed, and the composer works in the page (2026-12-14)
+
+`POST /api/pipeline/flow` and `POST /api/pipeline/build` were the backlog this file named, and they
+are now answered from `plain/webapi.py`, which is 14 routes. Both handlers here are one line.
+
+What came with them is the part worth knowing: the three request shapers, `_after_of`,
+`_stage_request` and `_step_request`, which turned the page's JSON into steps. `/api/chain/plan`
+still uses the shaping and is a cluster route that stays here, so the shapers moved to bd_core and
+this file CALLS them rather than keeping a copy. A second `after_of` is a dual-target pipeline
+quietly becoming a linear one, which is the failure its own docstring was written about.
+
+Three things went with that and are gone from here: `_staged`, which resolved `{runs_base}` and was a
+closure over `prof` (the reason `build` could not move until the profile became an argument),
+`_no_staging`, whose sentence webapi already had, and the `brief` and `presets` imports, which had
+nothing left reading them.
+
+**Verified in the browser against the built bundle, not only in the suite.** `flow` and `build`
+answer 200 in Pyodide, `pipeline/catalogue` still answers 503, and the Pipeline tab composes anyway:
+the `quick look` preset expanded to `rfd3 -> mpnn -> esmfold2`, each node naming what it reads from
+the step before, the `swap for...` lists populated, and a build against a real brief writing
+`/staging/rfd3_spec_binder.json` into Pyodide's filesystem. So the static page went from generating
+one tool's job to composing a pipeline.
+
+`pipeline/catalogue` is the third of the composer's routes and stays here on purpose: it attaches
+cached health, so it names the transport and the drift guard calls it cluster, which is right. It
+carries the role order and the filter list, the page guards on `S.d.cat` wherever it reads them, and
+so its absence costs the step picker rather than the tab.
+
+`BACKLOG` in `test_server_webapi.py` is now an empty set that is asserted empty, with `WAS_BACKLOG`
+beside it asserting both directions of the move (in `webapi.ROUTES` AND delegated here), because a
+route can be shared and still have a handler here that ignores it. An empty set asserted empty is a
+claim; deleting the test would have been a silence.
+
+653 tests, `skipped 0`, and bd_core 802.

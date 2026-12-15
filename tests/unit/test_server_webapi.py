@@ -34,11 +34,10 @@ SEAMS = {"transport", "writer", "fetcher", "tr", "wr", "submit", "outputs"}
 #:                               only a long-lived server has; `/metrics` reads a run already
 #:                               downloaded to the machine the server is on.
 #:
-#: And two that are neither, and are the honest backlog:
-#:
-#:   /api/pipeline/build, /api/pipeline/flow   real generation routes, and they belong in webapi.
-#:                               They are listed here so the gap is a fact in a test instead of
-#:                               something a reader has to notice.
+#: There is no third bucket. `/api/pipeline/build` and `/api/pipeline/flow` were the honest
+#: backlog named here until 2026-12-14, when they moved into webapi with the request shapers they
+#: use; `BACKLOG` is kept, empty, so finishing it is visible in this file rather than being a
+#: deletion nobody sees in a diff.
 NOT_SHARED = {
     ("GET", "/"),
     ("GET", "/favicon.ico"),
@@ -49,13 +48,14 @@ NOT_SHARED = {
     ("POST", "/api/refresh"),
     ("POST", "/api/target/fetch"),
     ("GET", "/api/runs/{run_id}/metrics"),
-    ("POST", "/api/pipeline/build"),
-    ("POST", "/api/pipeline/flow"),
 }
 
-#: The two above that are backlog rather than by design, named separately so finishing them is a
-#: one-line change here and not a rewrite of the comment above.
-BACKLOG = {("POST", "/api/pipeline/build"), ("POST", "/api/pipeline/flow")}
+#: Routes that are backlog rather than by design. Empty since 2026-12-14. It stays as a named set
+#: because an empty one asserted empty is a claim, while no set at all is a silence.
+BACKLOG = frozenset()
+
+#: What was in it, so the test below asserts the move instead of merely asserting nothing.
+WAS_BACKLOG = {("POST", "/api/pipeline/build"), ("POST", "/api/pipeline/flow")}
 
 
 def route_table():
@@ -119,14 +119,16 @@ class OneImplementationTests(unittest.TestCase):
         pure, _cluster, _delegated = route_table()
         self.assertEqual(NOT_SHARED, pure - set(webapi.ROUTES))
 
-    def test_the_backlog_is_named_and_is_two_routes(self):
-        """`pipeline/build` and `pipeline/flow` generate and belong in webapi. Pinned so that
-        finishing them has to come back here, and so the gap is not something a reader has to
-        notice on their own."""
-        self.assertEqual(2, len(BACKLOG))
-        self.assertTrue(BACKLOG <= NOT_SHARED)
-        pure, _c, _d = route_table()
-        self.assertTrue(BACKLOG <= pure, "the backlog routes stopped being cluster-free")
+    def test_the_backlog_is_empty_and_what_was_in_it_is_delegated(self):
+        """The two generation routes that used to be listed as backlog are now answered from
+        webapi, and the console delegates them. Asserted both ways round on purpose: a route can be
+        in `webapi.ROUTES` and still have a handler here that ignores it, which is the quiet way
+        this would come back."""
+        self.assertEqual(frozenset(), BACKLOG)
+        self.assertEqual(set(), WAS_BACKLOG & NOT_SHARED)
+        self.assertTrue(WAS_BACKLOG <= set(webapi.ROUTES), "webapi stopped answering them")
+        _pure, _cluster, delegated = route_table()
+        self.assertTrue(WAS_BACKLOG <= delegated, "the console stopped delegating them")
 
     def test_a_cluster_route_is_not_in_webapi_even_by_accident(self):
         """The line is the three seams. A route needing one cannot be answered by a page, so it

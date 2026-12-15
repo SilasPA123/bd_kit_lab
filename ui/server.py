@@ -35,10 +35,10 @@ sys.path.insert(0, str(ROOT))
 from fastapi import FastAPI, Request                                    # noqa: E402
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
 
-from plain import (api, brief as brief_mod, chain as chain_mod, configs as configs_mod,  # noqa: E402
+from plain import (api, chain as chain_mod, configs as configs_mod,            # noqa: E402
                    core, pipeline as pipeline_mod,
                    demo as demo_mod, metrics, outputs as out_mod, pdbfetch, plan as planning,
-                   presets as presets_mod, schema, structure, submit as submitting,
+                   schema, structure, submit as submitting,
                    uploads as up_mod, validate)
 from plain import webapi                                                      # noqa: E402
 from plain.transport import ReadOnlyTransport, SshTransport                  # noqa: E402
@@ -334,15 +334,6 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
     # chain. Everything still ends at `/api/chain` or `/api/runs`, both of which refuse anything
     # that was not planned and shown first.
 
-    def _staged(params):
-        """Resolve `{runs_base}` in a generated file, once, where the profile is known."""
-        return brief_mod.fill_profile_paths(params, prof)
-
-    def _no_staging(exc):
-        return {"param": "target", "code": "no_staging", "severity": "error",
-                "message": "%s This console was started without a staging directory, so the file "
-                           "this tool is driven by cannot be written." % exc}
-
     @app.get("/api/brief")
     def brief_fields():
         """Delegated to `plain/webapi.py`."""
@@ -438,39 +429,16 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         return webapi.handle("POST", "/api/presets/expand", body=await request.json(),
                              prof=prof, staging=up_base)
 
-    def _after_of(st):
-        """A step's parents, as the page sends them: nothing, one index, or several.
-
-        Several is not a curiosity, it is the AND-gate: one predictor stage per target, compared by
-        the design they share. Coercing this to a single int is how a dual-target pipeline would
-        quietly become a linear one that answered the first question twice.
-        """
-        a = st.get("after")
-        if a in (None, ""):
-            return None
-        if isinstance(a, (list, tuple)):
-            return [int(x) for x in a if str(x) != ""]
-        return int(a)
-
     def _stage_request(body):
-        """The stages of a chain, as the page sends them. Every value becomes a string, as always."""
-        out = []
-        for st in (body.get("stages") or []):
-            st = st or {}
-            out.append({
-                "tool": str(st.get("tool") or ""),
-                "params": {k: str(v) for k, v in (st.get("params") or {}).items() if str(v) != ""},
-                "overrides": {k: str(v) for k, v in (st.get("slurm") or {}).items() if str(v) != ""},
-                "after": _after_of(st),
-                "root": bool(st.get("root")),
-                "label": str(st.get("label") or ""),
-            })
-        return out
+        """The stages of a chain, as the page sends them. Delegated to `plain/webapi.py`.
 
-    def _step_request(body):
-        """A pipeline as the page sends it: a brief, plus steps in the same shape as a chain's."""
-        return {"brief": body.get("brief") or {},
-                "steps": _stage_request({"stages": body.get("steps") or body.get("stages") or []})}
+        `/api/chain/plan` is a cluster route and stays here, but the SHAPE the page sends is not the
+        cluster's business, so the shaping does not live here. It used to, alongside `_after_of` and
+        `_step_request`, and the two pipeline routes that also used them have moved out: keeping a
+        second copy of `after_of` here is exactly what its own docstring warns about, a dual-target
+        pipeline quietly becoming a linear one.
+        """
+        return webapi.stage_request(body)
 
     # ------------------------------------------------- the pipeline composer (layer E)
     # One list of steps, each with a role, and every answer recomputed from it. There is no
@@ -489,40 +457,15 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
 
     @app.post("/api/pipeline/flow")
     async def pipeline_flow(request: Request):
-        """The pipeline as a graph, with the choices available at every node and gap.
-
-        Everything the editor needs for one redraw, in one call: the nodes and edges, the problems,
-        the notes saying what was filled in from the brief and why, what else could do each step's
-        job, and what could be inserted in each gap. It reaches nothing and writes nothing, so the
-        page may call it on every keystroke.
-        """
-        body = await request.json()
-        req = _step_request(body)
-        try:
-            f = pipeline_mod.flow(req, staging=up_base)
-        except ValueError as exc:
-            return {"nodes": [], "edges": [], "notes": [], "ok": False,
-                    "problems": [_no_staging(exc)]}
-        steps = req["steps"]
-        f["alternatives"] = [pipeline_mod.alternatives(steps, i) for i in range(len(steps))]
-        f["inserts"] = [pipeline_mod.insertable(steps, i) for i in range(len(steps) + 1)]
-        return f
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/pipeline/flow", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     @app.post("/api/pipeline/build")
     async def pipeline_build(request: Request):
-        """A pipeline, as stages ready for `/api/chain/plan`. Nothing is planned or submitted here.
-
-        It is the same object `/api/presets/expand` returns, because a preset IS a pipeline: what
-        the person edits afterwards goes down this path instead, and the two cannot drift.
-        """
-        body = await request.json()
-        try:
-            b = pipeline_mod.build(_step_request(body), staging=up_base)
-        except ValueError as exc:
-            return {"ok": False, "stages": [], "notes": [], "problems": [_no_staging(exc)]}
-        for st in b["stages"]:
-            st["params"] = _staged(st["params"])
-        return b
+        """Delegated to `plain/webapi.py`."""
+        return webapi.handle("POST", "/api/pipeline/build", body=await request.json(),
+                             prof=prof, staging=up_base)
 
     @app.post("/api/chain/plan")
     async def chain_plan(request: Request):

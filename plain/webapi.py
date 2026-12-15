@@ -34,7 +34,7 @@ Two things come from the caller rather than from here, because they are not this
 """
 
 from plain import (api, brief as brief_mod, chain as chain_mod, configs as configs_mod,
-                   core, presets as presets_mod, schema, validate)
+                   core, pipeline as pipeline_mod, presets as presets_mod, schema, validate)
 
 
 #: Every route this module answers, as (method, path). Exported so a test can hold the console's
@@ -52,6 +52,8 @@ ROUTES = (
     ("POST", "/api/config/form"),
     ("POST", "/api/config/build"),
     ("POST", "/api/presets/expand"),
+    ("POST", "/api/pipeline/flow"),
+    ("POST", "/api/pipeline/build"),
 )
 
 
@@ -88,6 +90,49 @@ def job_request(body):
     if str(body.get("cpu", "")).lower() == "true":
         overrides["_force_cpu"] = True
     return tool, params, overrides, str(body.get("label") or "") or None
+
+
+def after_of(st):
+    """A step's parents, as the page sends them: nothing, one index, or several.
+
+    Several is not a curiosity, it is the AND-gate: one predictor stage per target, compared by the
+    design they share. Coercing this to a single int is how a dual-target pipeline would quietly
+    become a linear one that answered the first question twice.
+    """
+    a = st.get("after")
+    if a in (None, ""):
+        return None
+    if isinstance(a, (list, tuple)):
+        return [int(x) for x in a if str(x) != ""]
+    return int(a)
+
+
+def stage_request(body):
+    """The stages of a chain, as the page sends them. Every value becomes a string, as always.
+
+    This lives here rather than in the console even though `/api/chain/plan` is a CLUSTER route and
+    is staying there. The shape a page sends is not the cluster's business: it is the same JSON
+    whether the thing that answers it has a transport or not, and the one piece of real judgement in
+    it is `after_of`, whose own docstring says what a second copy would cost.
+    """
+    out = []
+    for st in (body.get("stages") or []):
+        st = st or {}
+        out.append({
+            "tool": str(st.get("tool") or ""),
+            "params": {k: str(v) for k, v in (st.get("params") or {}).items() if str(v) != ""},
+            "overrides": {k: str(v) for k, v in (st.get("slurm") or {}).items() if str(v) != ""},
+            "after": after_of(st),
+            "root": bool(st.get("root")),
+            "label": str(st.get("label") or ""),
+        })
+    return out
+
+
+def step_request(body):
+    """A pipeline as the page sends it: a brief, plus steps in the same shape as a chain's."""
+    return {"brief": body.get("brief") or {},
+            "steps": stage_request({"stages": body.get("steps") or body.get("stages") or []})}
 
 
 def _need_staging(staging, what):
@@ -283,6 +328,43 @@ def _presets_expand(_q, body, prof, staging):
     return r
 
 
+def _pipeline_flow(_q, body, _prof, staging):
+    """The pipeline as a graph, with the choices available at every node and gap.
+
+    Everything the editor needs for one redraw, in one call: the nodes and edges, the problems, the
+    notes saying what was filled in from the brief and why, what else could do each step's job, and
+    what could be inserted in each gap. It reaches nothing and writes nothing, so the page may call
+    it on every keystroke, which is also the reason it belongs on this side of the line: a route
+    called per keystroke that needed a cluster would be a cluster call per keystroke.
+    """
+    req = step_request(body)
+    try:
+        f = pipeline_mod.flow(req, staging=staging)
+    except ValueError as exc:
+        return {"nodes": [], "edges": [], "notes": [], "ok": False, "problems": [no_staging(exc)]}
+    steps = req["steps"]
+    f["alternatives"] = [pipeline_mod.alternatives(steps, i) for i in range(len(steps))]
+    f["inserts"] = [pipeline_mod.insertable(steps, i) for i in range(len(steps) + 1)]
+    return f
+
+
+def _pipeline_build(_q, body, prof, staging):
+    """A pipeline, as stages ready for `/api/chain/plan`. Nothing is planned or submitted here.
+
+    It is the same object `/api/presets/expand` returns, because a preset IS a pipeline: what the
+    person edits afterwards goes down this path instead, and the two cannot drift. They now also
+    resolve `{runs_base}` through the same call, which they did not when one of them lived in the
+    console and the other here.
+    """
+    try:
+        b = pipeline_mod.build(step_request(body), staging=staging)
+    except ValueError as exc:
+        return {"ok": False, "stages": [], "notes": [], "problems": [no_staging(exc)]}
+    for st in b["stages"]:
+        st["params"] = brief_mod.fill_profile_paths(st["params"], prof)
+    return b
+
+
 def _read_text(path):
     """Read a file this module just wrote. A function so Pyodide's filesystem and the real one are
     reached the same way, and so a test can see that the read-back happens at all."""
@@ -303,6 +385,8 @@ _TABLE = {
     ("POST", "/api/config/form"): _config_form,
     ("POST", "/api/config/build"): _config_build,
     ("POST", "/api/presets/expand"): _presets_expand,
+    ("POST", "/api/pipeline/flow"): _pipeline_flow,
+    ("POST", "/api/pipeline/build"): _pipeline_build,
 }
 
 
