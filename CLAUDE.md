@@ -1387,3 +1387,78 @@ route can be shared and still have a handler here that ignores it. An empty set 
 claim; deleting the test would have been a silence.
 
 653 tests, `skipped 0`, and bd_core 802.
+
+### The run package, the install page, and the hole the package found (2026-12-15)
+
+"pode seguir com o verbo de CLI a estrutura deve funcionar tanto em aparelho apple quanto windows e
+a instalação deve se dar a partir do site, com isntruções claras, lugar para baixar os arquivos e
+troubleshoot".
+
+The generator can build a run and cannot submit one, and that does not change: a browser has no raw
+TCP. What it can do is write a **run package**, a zip holding the steps and every file they name,
+which a machine with the ssh key then plans and submits. Read bd_core's CLAUDE.md for the format,
+the refusals and the end-to-end measurement; this file is the console's half.
+
+- `POST /api/package/build` is delegated like the rest, and the console answers it too. Here it is
+  the less interesting front door, because this console HAS the key and can simply submit; it exists
+  so one form can also hand a run to a machine that is not this one, and so both front ends write
+  the same archive. The pure route count went 23 to 24, pinned with its reason.
+- The Pipeline tab gained **Download the run package** beside **Check the scripts and the cluster**,
+  with its own `packing` flag rather than reusing `planning`, since a page that disabled both would
+  claim the cluster was being checked. `voidChain` discards the package as well as the plan: a
+  package names the steps and files of one moment, and one that survived an edit is a file saying
+  one thing while the screen says another, and it is the FILE that gets handed to somebody.
+- The download is the only half that differs between the two front ends. In the console the route
+  wrote into `uploads/` already, which is better than a download because it is where you can see it;
+  in the browser the file is inside Pyodide, so `bridge.js` defines `window.plainSaveFile` and the
+  page calls it ONLY IF IT EXISTS. One route, one handler, two front ends.
+
+#### What it found, and it was blocking
+
+**A target structure could not be staged in the static page at all.** The picker posts to
+`POST /api/files`; that route is in `NOT_SHARED` on the reasoning that the browser does it natively,
+and the page does not, it posts. So it answered 503, nothing could write into `/staging`, and with
+no file there was no brief, no build and no package. Found by trying to write one in the browser.
+
+The bridge now answers both file routes itself, in Python, through `plain/uploads.py`, so the safe
+naming, the collision handling and the size limit are that module's one implementation here too.
+They do not go through `webapi.handle` because one of them carries a File rather than JSON, and the
+page sends those bytes as the body with the name in a header, a decision taken to avoid
+python-multipart on the server, which is what makes this three lines instead of a parser.
+
+#### `install.html`, generated from `START_HERE.md`
+
+The site asked for clear instructions, somewhere to download the files, and troubleshooting. The
+platform instructions already exist in `START_HERE.md` and were paid for by real failures on real
+machines, so the page is GENERATED from it rather than written: a hand-made second copy on a web
+page is the copy that goes stale while looking authoritative. `md_to_html` is a deliberately small
+markdown subset, stdlib only, no new dependency, the same rule `scripts/rfd4_make_spec.py` follows
+for YAML. It escapes BEFORE it marks up, and it rewrites a relative link to point at the repository,
+because `[README.md](README.md)` is a link between two files in a checkout and the site has none.
+
+The page adds the two things `START_HERE.md` has no reason to carry: the package route, and one
+troubleshooting section per platform. Every entry in it is a measured failure, which is why
+`test_it_carries_the_failures_that_were_paid_for` names them one by one: Gatekeeper on the first
+double-click, the `/usr/bin/python3` stub that answers `command -v` with no Python behind it, the
+executable bit a copy can drop, the `pause` that eats its own keystroke (so `setup.log`), the
+`-main` folder from Download ZIP, `MSYS_NO_PATHCONV` in Git Bash, `Host key verification failed`
+before any key is offered, and that the Duke VPN is **not** required.
+
+The link from the generator to it is added to the DOM by `bridge.js`, not to the markup: the page is
+the console's own file plus two script tags and a test reconstructs it by removing exactly those. A
+third edit there would fail the suite, correctly.
+
+The repository is private, and the page says so in words rather than offering a link that 404s for a
+stranger and reads as a broken site. Publishing is still a separate decision and is not this
+build's to make.
+
+#### One file now ships beside the modules
+
+`plain/CORE_STAMP.json`, reduced to `source_commit` alone. The full stamp carries `source_dir`, an
+absolute path with this machine's user name in it, and the bundle is the thing that gets published.
+It is shipped because `package.core_commit` reads it for a run package's provenance: the first live
+round trip printed `bd_core (not recorded)`, which is how this was noticed. It is listed in the
+manifest under `data` rather than `modules`, since a test asserts `modules` is exactly the import
+closure, and the bridge writes both into the browser's filesystem.
+
+666 tests, `skipped 0`, and bd_core 834.

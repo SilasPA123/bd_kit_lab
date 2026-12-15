@@ -467,6 +467,17 @@ def create_app(prof, transport, token, ttl=30, writer=None, audit_log=None, fetc
         return webapi.handle("POST", "/api/pipeline/build", body=await request.json(),
                              prof=prof, staging=up_base)
 
+    @app.post("/api/package/build")
+    async def package_build(request: Request):
+        """Write a run package. Delegated to `plain/webapi.py`.
+
+        Here it is the less interesting of the two front doors, because this console HAS the ssh
+        key and can simply submit. It exists so the one form can also hand the run to a machine
+        that is not this one, and so both front ends write the same archive.
+        """
+        return webapi.handle("POST", "/api/package/build", body=await request.json(),
+                             prof=prof, staging=up_base)
+
     @app.post("/api/chain/plan")
     async def chain_plan(request: Request):
         """Plan every stage of a chain. One ssh round trip per stage, and nothing is written.

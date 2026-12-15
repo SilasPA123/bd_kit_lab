@@ -1,0 +1,400 @@
+"""The run package: what to run, as one file, for a machine that has the ssh key.
+
+WHY THIS EXISTS. A static page can generate everything a run needs except the one thing that
+requires a cluster: the plan. A `plan_token` is the sha256 of the rendered script, and a plan is the
+answer to questions only an ssh round trip can answer (access, whether the inputs exist, space, your
+own GPU jobs in flight, idle GPUs of the type asked for, reserved GPU-hours). So the page writes a
+PACKAGE and whoever holds the key plans it, shows it, asks, and submits.
+
+A package is therefore **a request, not an authorization**. It says what to run. It does not and
+cannot say that running it is safe. `docs/RUN_PACKAGE.md` is the format and the decisions behind it.
+
+WHAT IT DELIBERATELY IS NOT. There is no `plan_token`, no `run_id` and no `run_dir` in here, and
+`planned: false` says so rather than leaving it to absence. There is no profile either: a package
+identifies nobody, so a colleague can be handed one and run it under their own account, which is the
+point of the lab kit. That is also why `{runs_base}` survives into the archive UNRESOLVED. The
+directory that counts belongs to whoever submits, and a package carrying one machine's run directory
+is a package that is wrong on every other machine.
+
+THE SHAPE IS NOT NEW. `stages` is what `chain.normalise` consumes and what `webapi.stage_request`
+produces, so the AND-gate's several parents survive in it (`after` may be a list). A format with its
+own stage schema would be a second place for that list to be flattened into an int, which is what
+`after_of`'s own docstring was written about. `FILE_PARAMS` names which parameters hold files, per
+adapter, so nothing here keeps a second list of them to go stale.
+
+BOTH ENDS USE A REAL FILESYSTEM, which is why there is no reader seam. In the browser that is
+Pyodide's in-memory one, and `zipfile` works there: measured 2026-12-15 on CPython 3.14.2 in the
+Browser pane, a ZIP_DEFLATED archive written and read back with an identical sha256. It is the same
+luck that made `configs.write` serve two front ends: it was written against a path.
+"""
+
+import hashlib
+import io
+import json
+import os
+import posixpath
+import time
+import zipfile
+
+from plain import api
+from plain.adapters import ADAPTERS
+from plain.uploads import safe_name
+
+FORMAT = "plain-run-package"
+VERSION = 1
+
+#: Mirrors `outputs.fetch`'s ceiling, and for the same reason: a design run's inputs can be
+#: gigabytes, and a tool that silently starts copying all of them is a tool used once.
+MAX_BYTES = 200 * 1024 * 1024
+
+#: A directory parameter (af3's `inputs`, mpnn's `pdb`) can hold thousands of files legitimately, so
+#: this is high. It exists so a malformed or hostile archive cannot be unbounded.
+MAX_MEMBERS = 5000
+
+ROOT = "files/"
+
+
+# --------------------------------------------------------------------------------- shared helpers
+
+def file_params(tool):
+    """Which of a tool's parameters hold a file or a directory, from the adapter's own declaration.
+
+    Read off `FILE_PARAMS` rather than kept here, because a second list is a list that goes stale,
+    and this one decides what travels. An unknown tool has none: the refusal for that belongs to
+    validation, not to packing.
+    """
+    fn = ADAPTERS.get(tool)
+    return list(getattr(fn, "FILE_PARAMS", []) or []) if fn else []
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _member_ok(name):
+    """Is this a zip member name we are willing to touch?
+
+    Lexical, never through `realpath`: a check a symlink can satisfy is not a check, which is the
+    rule `outputs.fetch` and `local.py` already follow. Separators are normalised BY HAND before any
+    path call, because `Path("..\\\\x").name` keeps its backslash when the code runs on POSIX and
+    drops it on Windows, so the answer would depend on which machine opened the archive. That
+    asymmetry is the one `uploads.safe_name` was written about.
+    """
+    n = str(name or "").replace("\\", "/")
+    if not n or n.startswith("/") or n.endswith("/"):
+        return False
+    if ":" in n.split("/")[0]:                      # a drive letter, e.g. C:/x
+        return False
+    if any(p in ("", ".", "..") for p in n.split("/")):
+        return False
+    return n.startswith(ROOT)
+
+
+def core_commit():
+    """The bd_core commit this payload came from, for provenance, or None in bd_core itself.
+
+    Only `source_commit` is read. The stamp also carries `source_dir`, an absolute path on whoever
+    ran the sync, and a package is shareable, so that one must never travel.
+    """
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "CORE_STAMP.json")
+    try:
+        return str(json.loads(io.open(p, encoding="utf-8").read()).get("source_commit") or "") or None
+    except (OSError, ValueError):
+        return None
+
+
+# ----------------------------------------------------------------------------------------- writing
+
+def _walk(path):
+    """(archive-relative suffix, absolute path) for one file, or for every file under a directory.
+
+    A directory parameter is real (`af3.inputs`, and `mpnn.pdb` may be one), so refusing it would
+    leave a hole in the format. Each component goes through `safe_name`, so a name that escapes on
+    one platform cannot be written on the other.
+    """
+    if os.path.isdir(path):
+        out = []
+        for base, _dirs, names in os.walk(path):
+            rel = os.path.relpath(base, path).replace("\\", "/")
+            parts = [] if rel == "." else [safe_name(p) for p in rel.split("/")]
+            for n in sorted(names):
+                out.append(("/".join(parts + [safe_name(n)]), os.path.join(base, n)))
+        return sorted(out)
+    return [("", path)]
+
+
+def write(stages, brief=None, label=None, now=None, origins=None):
+    """Pack stages and every file they name into one zip. Returns the bytes; writes no file.
+
+    The caller gets bytes rather than a path because the two writers want different things with
+    them: a browser hands them to a download, a console or a test writes them somewhere. Returning
+    a path would have meant choosing for both.
+    """
+    stages = [dict(s) for s in (stages or [])]
+    # Where each file came from, as {(stage index, param): "built"|"picked"|"fetched"}. An argument
+    # rather than a key inside the stage, because a stage is `chain.normalise`'s shape and nothing
+    # may be smuggled into it: the shared shape is the whole reason this format has no schema.
+    origins = dict(origins or {})
+    manifest, members, total, seen = [], [], 0, 0
+    for i, st in enumerate(stages):
+        params = dict(st.get("params") or {})
+        for param in file_params(str(st.get("tool") or "")):
+            local = str(params.get(param) or "")
+            if not local:
+                continue
+            if not os.path.exists(local):
+                raise api.ApiError("missing_file",
+                                   "stage %d's %s names %s, which is not on this machine"
+                                   % (i + 1, param, local),
+                                   "pick the file again, or build it, before writing the package")
+            base = "%s%02d_%s" % (ROOT, seen, safe_name(os.path.basename(local.rstrip("/\\"))))
+            seen += 1
+            for suffix, src in _walk(local):
+                name = posixpath.join(base, suffix) if suffix else base
+                with io.open(src, "rb") as fh:
+                    body = fh.read()
+                total += len(body)
+                if total > MAX_BYTES:
+                    raise api.ApiError("too_big", "this package passed %d MB of input files"
+                                                  % (MAX_BYTES // (1024 * 1024)),
+                                       "a package carries the inputs; point the run at a path "
+                                       "already on the cluster instead")
+                if len(members) >= MAX_MEMBERS:
+                    raise api.ApiError("too_many_files",
+                                       "this package passed %d files" % MAX_MEMBERS)
+                members.append((name, body))
+                manifest.append({"path": name, "stage": i, "param": param,
+                                 "bytes": len(body), "sha256": _sha(body),
+                                 "origin": str(origins.get((i, param)) or "picked")})
+            params[param] = base
+        st["params"] = params
+
+    run = {
+        "format": FORMAT, "version": VERSION, "planned": False,
+        "label": str(label or "") or None,
+        "written": {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+                    "by": "plain/package.py", "core": core_commit()},
+        "stages": stages,
+        "files": manifest,
+        "unresolved": ["{runs_base}"],
+        "brief": dict(brief or {}) or None,
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        # run.json first, so a reader can decide before it has seen a single input byte.
+        z.writestr("run.json", json.dumps(run, indent=1, sort_keys=True) + "\n")
+        for name, body in members:
+            z.writestr(name, body)
+    return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------------------- reading
+
+def _read_capped(z, name, budget, chunk=1 << 20):
+    """(sha256, byte count) for one member, read in chunks and stopped at `budget`.
+
+    Streaming rather than `z.read`, so a member that decompresses to far more than it declared is
+    refused while it is being read instead of after it has been held in memory. The hash is computed
+    on the way past, so this costs one pass rather than two.
+    """
+    h, n = hashlib.sha256(), 0
+    with z.open(name) as fh:
+        while True:
+            block = fh.read(chunk)
+            if not block:
+                break
+            n += len(block)
+            if n > budget:
+                raise api.ApiError("too_big", "%s is larger than this package's own size budget"
+                                              % name,
+                                   "it decompresses to more than the archive said it would")
+            h.update(block)
+    return h.hexdigest(), n
+
+
+def verify(data):
+    """Parse a package and refuse anything wrong with it. Writes nothing, extracts nothing.
+
+    Separate from `extract` on purpose: everything that can be checked is checked before a byte is
+    written anywhere, so a refusal leaves no half-unpacked directory for somebody to find later and
+    wonder about.
+    """
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise api.ApiError("not_a_package", "this file is not a zip archive",
+                           "a run package is the .zip the generator page downloads")
+    with z:
+        if "run.json" not in z.namelist():
+            raise api.ApiError("not_a_package", "this zip has no run.json at its root")
+        try:
+            run = json.loads(z.read("run.json").decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise api.ApiError("not_a_package", "this package's run.json is not readable JSON")
+        if run.get("format") != FORMAT:
+            raise api.ApiError("not_a_package", "run.json says format %r, not %r"
+                               % (run.get("format"), FORMAT))
+        if run.get("version") != VERSION:
+            raise api.ApiError("wrong_version",
+                               "this package is version %r and this kit reads version %d"
+                               % (run.get("version"), VERSION),
+                               "update the kit, or re-write the package from the generator page")
+        if run.get("planned"):
+            raise api.ApiError("already_planned",
+                               "this package claims to carry a plan, and a package cannot",
+                               "a plan is this machine's to make: it needs the cluster")
+        if not run.get("stages"):
+            raise api.ApiError("empty", "this package has no stages")
+
+        manifest = {m["path"]: m for m in (run.get("files") or [])}
+        names = [n for n in z.namelist() if n != "run.json" and not n.endswith("/")]
+        if len(names) > MAX_MEMBERS:
+            raise api.ApiError("too_many_files", "this package holds %d files" % len(names))
+        for n in names:
+            if not _member_ok(n):
+                raise api.ApiError("bad_member", "this package holds %r, which is not a plain "
+                                                 "path under %s" % (n, ROOT),
+                                   "nothing in it is extracted: an archive is untrusted input")
+            # A file nobody names is an error, not something to unpack quietly. The kit's rule is
+            # that a check nobody made is unknown and never a pass, and an unnamed member is a
+            # byte nobody asked for.
+            if n not in manifest:
+                raise api.ApiError("unnamed_file",
+                                   "this package holds %s, which its own file list does not name" % n)
+        # The declared sizes first, before a single byte is decompressed. `z.read` allocates the
+        # whole member, so checking the total afterwards is a cap applied one allocation too late:
+        # a one-kilobyte archive can declare a ten-gigabyte member and the refusal would arrive
+        # after trying to hold it. The declared size is the attacker's number too, which is why the
+        # streaming read below stops at it rather than trusting it.
+        declared = sum(z.getinfo(p).file_size for p in sorted(manifest) if p in names)
+        if declared > MAX_BYTES:
+            raise api.ApiError("too_big", "this package declares %d MB of input files"
+                               % (declared // (1024 * 1024)),
+                               "nothing was read: the sizes in the archive are enough to refuse it")
+        total = 0
+        for path, m in sorted(manifest.items()):
+            if path not in names:
+                raise api.ApiError("missing_file",
+                                   "this package's file list names %s, which is not in it" % path)
+            want = m.get("bytes")
+            if z.getinfo(path).file_size != want:
+                raise api.ApiError("changed_file", "%s is %s bytes in the archive and the package "
+                                                   "says %s" % (path, z.getinfo(path).file_size, want))
+            got, n = _read_capped(z, path, MAX_BYTES - total)
+            total += n
+            if n != want:
+                raise api.ApiError("changed_file", "%s is %d bytes and the package says %s"
+                                   % (path, n, want))
+            if got != m.get("sha256"):
+                raise api.ApiError("changed_file", "%s does not match the package's own sha256" % path,
+                                   "the archive was edited after it was written")
+
+        # Every file parameter must name a member, and every member must be named by one. The two
+        # directions are different failures: the first is a run that cannot work, the second is a
+        # byte nobody asked for.
+        #
+        # AND a file parameter must not name a path on THIS machine. That is the third direction and
+        # it is the one with teeth: `extract` rewrites `files/...` to the unpacked path and leaves
+        # everything else alone, and `core.prepare_files` then scp's any LOCAL path a file parameter
+        # holds up to the run directory. So a package carrying `pdb: C:/Users/you/.ssh/id_ed25519`
+        # uploads that key to the cluster, and the script the person reviews shows the REMOTE path it
+        # was rewritten to, so there is nothing on screen to notice.
+        #
+        # An absolute cluster path is legitimate and common (a target already on /hpc/group), so the
+        # rule cannot be "no absolute paths". It is: a file parameter is empty, or names a member of
+        # this package, or names something that does not exist here. A cluster path satisfies the
+        # last one on a laptop; a path that resolves locally is refused by name, including the rare
+        # honest case of a cluster path that also happens to exist here.
+        for i, st in enumerate(run["stages"]):
+            params = st.get("params") or {}
+            for param in sorted(params):
+                v = str(params.get(param) or "")
+                if v.startswith(ROOT):
+                    if not any(n == v or n.startswith(v.rstrip("/") + "/") for n in names):
+                        raise api.ApiError("missing_file",
+                                           "stage %d's %s names %s, which is not in this package"
+                                           % (i + 1, param, v))
+                    continue
+                if v and param in file_params(str(st.get("tool") or "")) and os.path.exists(v):
+                    raise api.ApiError(
+                        "local_path", "stage %d's %s names %s, which is a file on THIS machine"
+                                      % (i + 1, param, v),
+                        "a package may name its own files or a path on the cluster. Naming a local "
+                        "one would upload it into the run directory, so it is refused.")
+        run["total_bytes"] = total
+        run["member_count"] = len(names)
+    return run
+
+
+def extract(data, dest):
+    """Verify, then write the files into `dest`, and return the stages pointing at them.
+
+    The returned stages are what `chain.plan_chain` takes, with every packaged path replaced by the
+    real one it was written to. From there the submit path is unchanged: `core.prepare_files` scp's
+    a local path to its remote destination at plan time exactly as it does for a file the console's
+    own picker staged.
+    """
+    run = verify(data)
+    base = os.path.abspath(str(dest))
+    os.makedirs(base, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for n in sorted(x for x in z.namelist() if x != "run.json" and not x.endswith("/")):
+            out = os.path.join(base, *n.split("/"))
+            # Belt and braces: `_member_ok` already refused anything that could climb, and this
+            # asserts the join actually landed inside. A lexical check on the RESULT catches a case
+            # the check on the input cannot, such as a name that normalises differently here.
+            # `commonpath` RAISES on two different drives on Windows, which is itself the answer,
+            # so the exception is the refusal rather than something to let escape as a traceback.
+            try:
+                inside = os.path.commonpath([base, os.path.abspath(out)]) == base
+            except ValueError:
+                inside = False
+            if not inside:
+                raise api.ApiError("bad_member", "%s would be written outside %s" % (n, base))
+            d = os.path.dirname(out)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with io.open(out, "wb") as fh:
+                fh.write(z.read(n))
+    stages = []
+    for st in run["stages"]:
+        st = dict(st)
+        params = dict(st.get("params") or {})
+        for param, value in list(params.items()):
+            v = str(value or "")
+            if v.startswith(ROOT):
+                params[param] = os.path.join(base, *v.split("/"))
+        st["params"] = params
+        stages.append(st)
+    run["stages"] = stages
+    return run
+
+
+def summary(run):
+    """One readable block about a package, for a CLI to print before it plans anything.
+
+    It deliberately says what is NOT in here as well as what is: somebody handed a file by a
+    colleague should be able to see that it carries no plan and names nobody, without reading this
+    module.
+    """
+    w = run.get("written") or {}
+    lines = ["package      %s v%s, written %s" % (FORMAT, run.get("version"), w.get("at") or "?"),
+             "label        %s" % (run.get("label") or "(none)"),
+             "bd_core      %s" % (w.get("core") or "(not recorded)"),
+             "stages       %d" % len(run.get("stages") or []),
+             "files        %d, %.1f MB" % (run.get("member_count", 0),
+                                           run.get("total_bytes", 0) / 1048576.0),
+             "carries      no plan, no run id, no profile, no NetID"]
+    for i, st in enumerate(run.get("stages") or []):
+        after = st.get("after")
+        # Stages are numbered from 1 for a reader and indexed from 0 in the data. The list branch
+        # added the 1 and the single-int branch did not, so a two-stage chain printed "after stage
+        # 0", which is a stage that does not exist in either numbering.
+        if after is None:
+            who = "root"
+        elif isinstance(after, list):
+            who = "after stages %s" % ", ".join(str(a + 1) for a in after)
+        else:
+            who = "after stage %d" % (after + 1)
+        lines.append("  stage %d    %-16s %s" % (i + 1, st.get("tool"), who))
+    return "\n".join(lines)

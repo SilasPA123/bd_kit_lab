@@ -140,10 +140,14 @@ class OneImplementationTests(unittest.TestCase):
 
     def test_the_split_is_still_roughly_half(self):
         """The measurement the whole static-page idea rests on: most of the console does not need a
-        cluster. Stated as a number so a drift in either direction is visible."""
+        cluster. Stated as a number so a drift in either direction is visible.
+
+        24 and not 23 since 2026-12-15: `POST /api/package/build` writes a run package, which is
+        the handover to a machine that has the ssh key and therefore reaches no cluster itself.
+        """
         pure, cluster, _d = route_table()
-        self.assertEqual(23, len(pure))
-        self.assertEqual(40, len(pure) + len(cluster))
+        self.assertEqual(24, len(pure))
+        self.assertEqual(41, len(pure) + len(cluster))
 
 
 if __name__ == "__main__":

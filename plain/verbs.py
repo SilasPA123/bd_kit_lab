@@ -9,6 +9,7 @@ terminal. Each verb here is the ready function plus the printing:
     runs      -> api.list_runs          read-only
     download  -> outputs.fetch          reads on the cluster, writes only on this machine
     cancel    -> submit.cancel          the only one that writes on the cluster, so it confirms
+    package   -> chain.plan_chain       plans a package a page wrote; submits only with --submit
 
 `add_to(sub)` registers all three, so a launcher gets them in one line and they cannot drift apart
 between launchers. The transports are the kit's own seams, picked per verb rather than per file:
@@ -22,9 +23,12 @@ test of these three had to touch the cluster, and in this lab a parsing test onc
 """
 from __future__ import print_function
 
+import io
+import os
 import sys
+import time
 
-from . import api, outputs, submit
+from . import api, chain as chain_mod, core, outputs, package, submit
 from .transport import ReadOnlyTransport, SshTransport
 
 
@@ -129,6 +133,89 @@ def cmd_cancel(a, prof, transport=None, writer=None, log=None):
     print(out["message"])
 
 
+# ------------------------------------------------------------------ package
+
+
+def cmd_package(a, prof, transport=None, writer=None, log=None):
+    """Plan a run package, show it, and submit only when asked twice.
+
+    This is the other end of `plain/package.py`: a static page generates the run and writes the file,
+    and this plans it where the ssh key is. The division is not a convenience, it is the only one
+    available: a `plan_token` is the sha256 of the rendered script and a plan is the answer to
+    questions only an ssh round trip can answer, so the page cannot produce one and the package does
+    not pretend to carry one.
+
+    The order is deliberate and is the kit's rule applied to a file that arrived from outside:
+    verify everything, extract nothing until it verifies, plan, PRINT the script and the checks, and
+    only then, with `--submit --yes`, send. Approval of one package is not approval of the next, and
+    `--submit` alone still only shows.
+    """
+    try:
+        with io.open(a.file, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        sys.exit("cannot read %s: %s" % (a.file, exc))
+    try:
+        run = package.verify(data)
+    except api.ApiError as exc:
+        _fail(exc)
+    print(package.summary(run))
+
+    stem = os.path.splitext(os.path.basename(a.file))[0]
+    dest = a.dest or str(core.ROOT / "uploads" / "packages" / ("%s_%s" % (stem, _stamp())))
+    try:
+        run = package.extract(data, dest)
+    except api.ApiError as exc:
+        _fail(exc)
+    print("\nunpacked into %s" % dest)
+
+    transport = transport or _read_only(prof)
+    try:
+        c = chain_mod.plan_chain(run["stages"], prof, transport, label=run.get("label") or None)
+    except (SystemExit, KeyError) as exc:
+        # SystemExit is an adapter refusing a combination the schema cannot express, and it is a
+        # BaseException, so leaving it unguarded would end the process with no explanation of what
+        # was being planned when it did.
+        sys.exit("this package cannot be planned: %s" % exc)
+    except api.ApiError as exc:
+        _fail(exc)
+
+    for p in c["stages"]:
+        # 1-based, matching `package.summary` above it. The chain's own `stage` is 0-based, and
+        # printing both in one command's output is how somebody reads "stage 1" twice and thinks
+        # they are looking at the same step.
+        print("\n--- stage %d: %s -> %s"
+              % ((p.get("stage") or 0) + 1, p["tool"], p["run_dir"]))
+        for ch in p["checks"]:
+            print("    %-9s %-22s %s" % (ch["status"], ch["id"], ch.get("detail", "")))
+        print(p["script"])
+    for prob in (c.get("problems") or []):
+        print("%s: %s" % (prob.get("severity"), prob.get("message")))
+
+    if not c.get("ok"):
+        sys.exit("\nthis package did not plan cleanly, so nothing was submitted.")
+    if not a.submit:
+        print("\nnothing was submitted. Re-run with --submit --yes to send it.")
+        return
+    if not a.yes:
+        print("\n--submit needs --yes as well: the scripts above are what would run.")
+        return
+    store = submit.PlanStore()
+    for p in c["stages"]:
+        store.remember(p, p["params"], p.get("overrides") or {})
+    try:
+        out = submit.submit_chain([p["plan_token"] for p in c["stages"]], store, prof,
+                                  writer or submit.SshWriter(prof), confirm=True, log=log)
+    except submit.SubmitError as exc:
+        _fail(exc)
+    for st in (out.get("stages") or []):
+        print("stage %s: %s job %s" % (st.get("stage"), st.get("run_id"), st.get("job_id")))
+
+
+def _stamp():
+    return time.strftime("%Y%m%d_%H%M%S")
+
+
 # ------------------------------------------------------------------ wiring
 def add_to(sub):
     """Register all three on an argparse subparsers object. Returns the parsers, for a launcher
@@ -156,4 +243,11 @@ def add_to(sub):
     p_c.add_argument("--run-id", help="recorded in the audit log; a job's NAME is not a run id")
     p_c.add_argument("--yes", action="store_true", help="actually cancel")
     p_c.set_defaults(fn=cmd_cancel)
-    return {"runs": p_runs, "download": p_dl, "cancel": p_c}
+
+    p_pk = sub.add_parser("package", help="plan a run package a generator page wrote (needs --submit --yes to send)")
+    p_pk.add_argument("file", help="the .zip the generator page downloaded")
+    p_pk.add_argument("--dest", help="where to unpack it (default: uploads/packages/<name>_<time>/)")
+    p_pk.add_argument("--submit", action="store_true", help="send it after showing the scripts")
+    p_pk.add_argument("--yes", action="store_true", help="required alongside --submit")
+    p_pk.set_defaults(fn=cmd_package)
+    return {"runs": p_runs, "download": p_dl, "cancel": p_c, "package": p_pk}

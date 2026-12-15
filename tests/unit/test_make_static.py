@@ -20,6 +20,9 @@ not be discovered in a public repo.
 import ast
 import io
 import sys
+import inspect
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -129,7 +132,11 @@ class BundleTests(unittest.TestCase):
         with the files is a page that 404s halfway through boot, after Pyodide has already started
         and with the error arriving as a Python ImportError about something else."""
         mods = ms.closure()
-        shipped = {n for n in self.plan() if n.startswith("plain/")}
+        # `.py` only: `plain/CORE_STAMP.json` ships under the same prefix and is not a module.
+        # It is listed in the manifest's `data` instead, and the bridge writes both into the
+        # browser's filesystem, because `package.core_commit` reads the stamp for a run package's
+        # provenance.
+        shipped = {n for n in self.plan() if n.startswith("plain/") and n.endswith(".py")}
         self.assertEqual({"plain/%s.py" % m for m in mods} | {"plain/__init__.py"}, shipped)
 
         listed = ["%s.py" % m for m in sorted(mods)] + ["__init__.py"]
@@ -177,3 +184,112 @@ class PublicationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarkdownTests(unittest.TestCase):
+    """The renderer is a subset on purpose, so the tests are mostly about what it does NOT do."""
+
+    def test_it_escapes_before_it_marks_up(self):
+        """In that order, always. Marking up first turns the renderer's own tags into text; never
+        escaping passes the document's `<` straight into the page."""
+        got = ms.md_to_html("a <b>raw</b> tag and **real** bold")
+        self.assertIn("&lt;b&gt;raw&lt;/b&gt;", got)
+        self.assertIn("<b>real</b>", got)
+
+    def test_a_relative_link_points_at_the_repository(self):
+        """`[README.md](README.md)` is a link between two files in a checkout. On the site there is
+        no checkout, so a relative href 404s and says nothing about why."""
+        got = ms.md_to_html("see [README.md](README.md) and [x](https://e.com)")
+        self.assertIn(ms.REPO_URL + "/blob/main/README.md", got)
+        self.assertIn('href="https://e.com"', got)
+
+    def test_a_numbered_list_is_a_list(self):
+        """It collapsed into one paragraph reading `1. ... 2. ... 3. ...` at first, which is what a
+        renderer silently not supporting something looks like. Found by looking at the page."""
+        got = ms.md_to_html("1. first\n2. second\n")
+        self.assertIn("<ol>", got)
+        self.assertEqual(2, got.count("<li>"))
+        self.assertNotIn("1. first", got)
+
+    def test_a_command_under_a_numbered_step_stays_in_that_step(self):
+        """Hoisting it out would end the list and renumber everything after it."""
+        got = ms.md_to_html("1. run this\n\n        python launch.py package x.zip\n\n2. then this\n")
+        self.assertEqual(1, got.count("<ol>"))
+        self.assertIn("<li>run this<pre><code>python launch.py package x.zip</code></pre></li>", got)
+
+    def test_a_table_drops_its_alignment_row(self):
+        got = ms.md_to_html("| a | b |\n|---|---|\n| 1 | 2 |\n")
+        self.assertIn("<th>a</th>", got)
+        self.assertNotIn("---", got)
+
+    def test_the_whole_start_here_renders_with_nothing_left_as_markdown(self):
+        """The real document, not a fixture, because the point is that THIS file renders."""
+        src = (ms.ROOT / "START_HERE.md").read_text(encoding="utf-8")
+        got = ms.md_to_html(src)
+        for leftover in ("](", "|---", "\n- ", "\n## "):
+            self.assertNotIn(leftover, got, "left %r unrendered" % leftover)
+        for want in ("<h1>", "<h2>", "<table>", "<pre><code>", "<ul>"):
+            self.assertIn(want, got)
+
+
+class InstallPageTests(unittest.TestCase):
+
+    def _page(self):
+        return ms.install_page(
+            (ms.ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8"),
+            (ms.ROOT / "START_HERE.md").read_text(encoding="utf-8"))
+
+    def test_it_carries_the_failures_that_were_paid_for(self):
+        """Each of these cost a real machine a real afternoon. A troubleshooting page that lists
+        plausible problems instead of measured ones is a page that helps nobody."""
+        p = self._page()
+        for want in ("unidentified developer",      # Gatekeeper on the first double-click
+                     "xcode-select",                 # the /usr/bin/python3 stub
+                     "chmod +x",                     # the executable bit a copy can drop
+                     "setup.log",                    # the window that eats its own pause
+                     "-main",                        # Download ZIP's branch-named folder
+                     "MSYS_NO_PATHCONV",             # Git Bash rewriting a cluster path
+                     "Host key verification failed", # ssh refusing before the key is offered
+                     "not required"):                # the VPN, which never was
+            self.assertIn(want, p, want)
+
+    def test_it_says_the_repository_is_private(self):
+        """Offering a link that 404s for a stranger reads as a broken site rather than as a
+        permission they do not have. Publishing it is a separate decision."""
+        self.assertIn("private", self._page())
+
+    def test_it_explains_the_package_and_both_halves_of_the_verb(self):
+        p = self._page()
+        self.assertIn("python launch.py package", p)
+        self.assertIn("--submit --yes", p)
+        self.assertIn("request, not an authorization", p)
+
+    def test_it_reuses_the_console_style_rather_than_a_second_one(self):
+        """So a restyle of the console restyles this, and the two pages look like one site."""
+        src = (ms.ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
+        inner = re.search(r"<style>(.*?)</style>", src, re.S).group(1)
+        self.assertIn(inner.strip()[:200], self._page())
+
+    def test_the_generator_links_to_it_from_the_bridge_and_not_from_the_page(self):
+        """The page is the console's own file plus two script tags, and a test reconstructs it by
+        removing exactly those. So the link has to be added to the DOM, not to the markup."""
+        self.assertIn("install.html", ms.bridge_js())
+        page = ms.page(ms.ROOT / "ui" / "static" / "index.html")
+        self.assertNotIn("install.html", page)
+
+
+class ShippedStampTests(unittest.TestCase):
+
+    def test_only_the_commit_travels(self):
+        """The full stamp carries `source_dir`, an absolute path with this machine's user name in
+        it, and this bundle is the thing that gets published."""
+        got = json.loads(ms.core_stamp().decode("utf-8"))
+        self.assertIn("source_commit", got)
+        self.assertNotIn("source_dir", got)
+        self.assertNotIn("files", got)
+
+    def test_it_is_what_a_package_reports_as_its_provenance(self):
+        """Shipped so a run package written in the browser can say which engine rendered it. The
+        first live round trip printed `bd_core (not recorded)`, which is how this was noticed."""
+        from plain import package
+        self.assertIn("CORE_STAMP.json", inspect.getsource(package.core_commit))

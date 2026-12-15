@@ -321,7 +321,7 @@ def build_parser():
     p.set_defaults(fn=cmd_make_inputs)
     p = sub.add_parser("setup-bin", help="copy shared CPU binaries into your own plain_bin/ and chmod them")
     p.add_argument("--yes", action="store_true"); p.set_defaults(fn=cmd_setup_bin)
-    verbs.add_to(sub)          # runs | download | cancel, from bd_core, one line
+    verbs.add_to(sub)          # runs | download | cancel | package, from bd_core, one line
     sub.add_parser("push").set_defaults(fn=cmd_push)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("modal-status").set_defaults(fn=cmd_modal_status)

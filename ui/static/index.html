@@ -403,6 +403,10 @@ var S = {vmemo: {}, runs: [], filter: "ALL", q: "", days: 14, sel: null, tab: "l
              brief: {}, stages: [], notes: [], preset: null, missing: [], problems: [],
              adv: {}, plan: null, voided: false, sent: null, sending: false, planning: false,
              confirmText: "",
+             /* The run package: what the last `Download the run package` wrote, or its refusal.
+                `packing` is its own flag and not `planning`, because the two buttons are different
+                questions and a page that disabled both would say the cluster was being checked. */
+             packing: false, pkg: null,
              /* "<step index>:<param>" for a parameter the brief answers that the person asked to
                 set on the step anyway. Not derived from the value: copying the brief's answer in
                 makes the two equal, which is exactly the state that hides the box. */
@@ -1510,6 +1514,10 @@ function voidChain() {
      describes one exact script per stage, and sending a different one under a reviewed token is the
      one thing the write path must never do. */
   S.d.plan = null; S.d.voided = true; S.d.sent = null; S.d.confirmText = "";
+  /* And the package, for the same reason one step down. A package names the steps and the files of
+     one moment; one that survived an edit is a file saying one thing while the screen says another,
+     and it is the file that gets handed to somebody. */
+  S.d.pkg = null;
 }
 function dprob(param) {
   var hit = (S.d.problems || []).filter(function (p2) { return p2.param === param; })[0];
@@ -1686,8 +1694,61 @@ function planButtonHTML() {
   if (!S.d.stages.length) return "";
   return '<div class="actions"><button class="btn go" id="dplanbtn"' + (S.d.planning ? " disabled" : "") +
     '>' + (S.d.planning ? "Checking..." : "Check the scripts and the cluster") + '</button>' +
-    '<span class="dim">Translates the brief into every step, then checks each one against the ' +
-    'cluster and shows the exact script. Nothing is created, uploaded or submitted.</span></div>';
+    '<button class="btn" id="dpkgbtn"' + (S.d.packing ? " disabled" : "") + '>' +
+    (S.d.packing ? "Writing..." : "Download the run package") + '</button>' +
+    '<span class="dim">' + (S.staticMode
+      ? 'Checking needs the cluster, which this page cannot reach. The package is what it can do: ' +
+        'the steps and every file they name, as one zip, for a machine that has the key.'
+      : 'Translates the brief into every step, then checks each one against the cluster and shows ' +
+        'the exact script. Nothing is created, uploaded or submitted.') + '</span></div>' +
+    packageHTML();
+}
+function packageHTML() {
+  /* The handover, and the sentence under it is the part that matters.
+
+     A package says WHAT to run. It cannot say that running it is safe, because a plan_token is the
+     sha256 of the rendered script and a plan is the answer to questions only an ssh round trip can
+     answer. So it is a request, and the kit on the other side plans it, shows the scripts and asks
+     before anything is sent. Saying that here, rather than only in the docs, is deliberate: this
+     button is the one place somebody is about to hand a run to another machine. */
+  var k = S.d.pkg;
+  if (!k) return "";
+  if (k.error) return '<p class="note bad">' + esc(k.error) + '</p>';
+  return '<div class="card sec" style="margin-top:12px"><h4>' + esc(k.name) + '</h4>' +
+    '<p class="note">' + (k.saved
+      ? 'Saved by the browser, wherever your downloads go.'
+      : 'Written to <code>' + esc(k.path) + '</code> on this machine.') +
+    ' ' + k.bytes + ' bytes, ' + (k.stages || []).length + ' step(s): <code>' +
+    esc((k.stages || []).join(" -> ")) + '</code></p>' +
+    '<p class="note">On the machine that has the ssh key:</p>' +
+    '<pre class="out" data-copy="pkgcmd">python launch.py package ' + esc(k.name) + '</pre>' +
+    '<p class="note">That unpacks it, plans every step against the cluster and prints the exact ' +
+    'scripts. It submits nothing until you add <code>--submit --yes</code>. The package carries no ' +
+    'plan, no run id and nobody\'s NetID, so whoever runs it runs it as themselves.</p></div>';
+}
+function doPackage() {
+  if (S.d.packing) return;
+  S.d.packing = true; S.d.pkg = null; renderPipeline();
+  call("/api/package/build", {method: "POST", body: {
+      brief: S.d.brief, steps: stepsBody(), label: S.d.preset || ""}})
+    .then(function (j) {
+      if (!j.ok) {
+        S.d.problems = j.problems || []; S.d.notes = j.notes || [];
+        S.d.pkg = {error: "The pipeline has to build before it can be packaged. See the problems above."};
+        return null;
+      }
+      S.d.pkg = {name: j.name, path: j.path, bytes: j.bytes, stages: j.stages, saved: false};
+      /* Two front ends, one route, and the difference is only what happens to the bytes.
+         In the browser the file is inside Pyodide, so the bridge hands it to a download. In the
+         console it was written to this machine's own uploads/ already, which is better than a
+         download: it is where you can see it. */
+      if (window.plainSaveFile) return window.plainSaveFile(j.path, j.name).then(function () {
+        S.d.pkg.saved = true;
+      });
+      return null;
+    })
+    .catch(function (e) { S.d.pkg = {error: String((e && e.message) || e)}; })
+    .then(function () { S.d.packing = false; renderPipeline(); });
 }
 function stagesHTML() {
   if (!S.d.stages.length) {
@@ -2784,6 +2845,7 @@ $("view-pipeline").addEventListener("click", function (e) {
     if (tool) { S.d.preset = null; insertStep(S.d.stages.length, tool); }
   }
   if (t.id === "dplanbtn") doChainPlan();
+  if (t.id === "dpkgbtn") doPackage();
   if (t.id === "dsend") doChainSubmit();
 });
 /* The brief's own file picker. Same route and same staging directory as the New run form; the field

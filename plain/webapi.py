@@ -33,8 +33,12 @@ Two things come from the caller rather than from here, because they are not this
              both is the reason `configs.write` was written against a path instead of a request.
 """
 
+import io
+import os
+
 from plain import (api, brief as brief_mod, chain as chain_mod, configs as configs_mod,
-                   core, pipeline as pipeline_mod, presets as presets_mod, schema, validate)
+                   core, package as package_mod, pipeline as pipeline_mod,
+                   presets as presets_mod, schema, uploads as uploads_mod, validate)
 
 
 #: Every route this module answers, as (method, path). Exported so a test can hold the console's
@@ -54,6 +58,7 @@ ROUTES = (
     ("POST", "/api/presets/expand"),
     ("POST", "/api/pipeline/flow"),
     ("POST", "/api/pipeline/build"),
+    ("POST", "/api/package/build"),
 )
 
 
@@ -365,6 +370,65 @@ def _pipeline_build(_q, body, prof, staging):
     return b
 
 
+def _package_build(_q, body, _prof, staging):
+    """Write a run package: the stages, plus every file they name, as one zip in staging.
+
+    This is the handover to a machine that has the ssh key. The package is a REQUEST and not an
+    authorization: there is no plan in it, because a `plan_token` is the sha256 of the rendered
+    script and a plan needs an ssh round trip, so whoever receives it plans, shows, asks and sends.
+
+    **It must not resolve `{runs_base}`, and that is the one way this differs from
+    `/api/pipeline/build`.** That route fills the profile's run directory into a generated config,
+    because the console is about to submit with that profile. A package is handed to somebody else,
+    whose run directory is the one that counts, so the token survives into the archive and the
+    receiving end resolves it. A package carrying one machine's run directory is a package that is
+    wrong on every other machine.
+
+    The bytes go to a file rather than into this answer: a package carries its inputs, so it can be
+    hundreds of megabytes, and base64 inside a JSON body would be a third of that again held in
+    memory twice.
+    """
+    _need_staging(staging, "write a package here")
+    req = step_request(body)
+    try:
+        b = pipeline_mod.build(req, staging=staging)
+    except ValueError as exc:
+        return {"ok": False, "path": None, "problems": [no_staging(exc)]}
+    if not b.get("ok"):
+        return {"ok": False, "path": None, "problems": b.get("problems") or [],
+                "notes": b.get("notes") or []}
+    # Provenance for whoever reads the plan: a file whose path the REQUEST supplied was picked or
+    # fetched, and one whose path only exists because the build invented it was built here.
+    #
+    # Two wrong versions preceded this, and both are worth leaving as a warning. "Is it inside the
+    # staging directory" fails because in the console `uploads/` IS the staging directory, so a
+    # picked file and a generated one sit side by side. "Did the request name the parameter" fails
+    # because a brief names no parameters at all: measured, a one-step rfd3 request names NOTHING
+    # and the build produces `pdb`, `spec` and `n_batches`. The `pdb` came from the brief's target,
+    # which is a file somebody chose, and the `spec` did not exist until this call.
+    supplied = {str(v) for st in req["steps"] for v in (st.get("params") or {}).values()}
+    supplied |= {str(v) for v in (body.get("brief") or {}).values()}
+    origins = {}
+    for i, st in enumerate(b["stages"]):
+        for param in package_mod.file_params(str(st.get("tool") or "")):
+            v = str((st.get("params") or {}).get(param) or "")
+            if v and v not in supplied:
+                origins[(i, param)] = "built"
+    label = str(body.get("label") or "").strip() or None
+    try:
+        raw = package_mod.write(b["stages"], brief=body.get("brief") or None, label=label,
+                                origins=origins)
+    except api.ApiError:
+        raise
+    name = "%s.plainpkg.zip" % (uploads_mod.safe_name(label, fallback="run") if label else "run")
+    out = os.path.join(str(staging), name)
+    with io.open(out, "wb") as fh:
+        fh.write(raw)
+    return {"ok": True, "path": out, "name": name, "bytes": len(raw),
+            "sha256": package_mod._sha(raw), "problems": [], "notes": b.get("notes") or [],
+            "stages": [st["tool"] for st in b["stages"]]}
+
+
 def _read_text(path):
     """Read a file this module just wrote. A function so Pyodide's filesystem and the real one are
     reached the same way, and so a test can see that the read-back happens at all."""
@@ -387,6 +451,7 @@ _TABLE = {
     ("POST", "/api/presets/expand"): _presets_expand,
     ("POST", "/api/pipeline/flow"): _pipeline_flow,
     ("POST", "/api/pipeline/build"): _pipeline_build,
+    ("POST", "/api/package/build"): _package_build,
 }
 
 

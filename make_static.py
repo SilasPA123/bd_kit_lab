@@ -25,12 +25,19 @@ group path in `demo.py`. `demo.py` is NOT in the closure. The three notes are li
 """
 import argparse
 import ast
+import html
 import io
 import json
 import os
 import re
 import shutil
 import sys
+
+#: Where the kit itself lives. The repository is PRIVATE by the owner's explicit choice, so the
+#: install page says that in as many words rather than offering a link that 404s for a stranger and
+#: looks like a broken site. Publishing it is a separate decision and is not this script's to make.
+REPO_URL = "https://github.com/SilasPA123/bd_kit_lab"
+REPO_PRIVATE = True
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -175,19 +182,38 @@ def bridge_js():
     py = await loadPyodide({indexURL: PYODIDE});
     py.FS.mkdirTree("/bundle/plain");
     py.FS.mkdirTree("/staging");
-    var texts = await Promise.all(mani.modules.map(function (m) {
+    var wanted = mani.modules.concat(mani.data || []);
+    var texts = await Promise.all(wanted.map(function (m) {
       return fetch("plain/" + m).then(function (r) {
         if (!r.ok) throw new Error("plain/" + m + " is missing from this bundle");
         return r.text();
       });
     }));
-    mani.modules.forEach(function (m, i) {
+    wanted.forEach(function (m, i) {
       py.FS.writeFile("/bundle/plain/" + m, texts[i], {encoding: "utf8"});
     });
     py.runPython([
       "import sys, json, os",
       "sys.path.insert(0, '/bundle')",
-      "from plain import webapi, api",
+      "from plain import webapi, api, uploads",
+      /* The file picker, which `webapi.handle` cannot carry because its body is BYTES and not JSON.
+         Two functions rather than a route, and in Python rather than in JS, so the naming, the
+         collision handling and the size limit are `plain/uploads.py`'s one implementation here too.
+         This is what the static page was missing: the console's picker posts to `/api/files`, that
+         route answered 503, and with no way to stage a target there was no brief, so no build, so
+         no package. Found by trying to write one in the browser. */
+      "def _stage_file(name, data):",
+      "    try:",
+      "        out = uploads.save([bytes(data)], name, '/staging')",
+      "        return json.dumps({'status': 200, 'body': out})",
+      "    except api.ApiError as e:",
+      "        return json.dumps({'status': getattr(e, 'status', 400), 'body': e.to_dict()})",
+      "    except Exception as e:",
+      "        return json.dumps({'status': 500, 'body': {'code': 'bridge',",
+      "            'message': '%%s: %%s' %% (type(e).__name__, e)}})",
+      "def _staged_files():",
+      "    return json.dumps({'status': 200, 'body': {'enabled': True,",
+      "        'files': uploads.listing('/staging'), 'limit': uploads.LIMIT}})",
       "def _dispatch(method, path, query, body, prof):",
       "    try:",
       "        out = webapi.handle(method, path, query=json.loads(query),",
@@ -241,6 +267,39 @@ def bridge_js():
       hint: CLUSTER_HINT}};
   }
 
+  /* The one thing this page does that the console does not have to: hand a file to a download.
+
+     In the console `/api/package/build` writes into `uploads/`, which is a directory on the
+     person's own machine, so there is nothing to do and the page says where the file is. Here the
+     file is inside Pyodide, so it has to come out. The page calls this only if it EXISTS, which is
+     what keeps one route and one handler serving both front ends. */
+  window.plainSaveFile = function (path, name) {
+    return (ready || boot()).then(function (py) {
+      var bytes = py.FS.readFile(path);
+      var url = URL.createObjectURL(new Blob([bytes], {type: "application/zip"}));
+      var a = document.createElement("a");
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      /* Revoked on a timer rather than immediately: Safari starts the download asynchronously and
+         a URL revoked in the same tick is a download of nothing. */
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+    });
+  };
+
+  /* One link to install.html, added to the DOM rather than to the page's source.
+
+     `index.html` here is the console's own file plus the two script tags above, and a test
+     reconstructs it by removing exactly those, so an edit to the markup would fail the suite. That
+     is the right answer and not an obstacle: the page belongs to the kit, and the fact that this
+     copy has an install page beside it is this build's business. */
+  document.addEventListener("DOMContentLoaded", function () {
+    var a = document.createElement("a");
+    a.href = "install.html";
+    a.textContent = "How to install the kit, and how to submit what you build here";
+    a.style.cssText = "position:fixed;right:12px;bottom:10px;font-size:12px;opacity:.75;z-index:99";
+    document.body.appendChild(a);
+  });
+
   var real = window.fetch.bind(window);
 
   window.fetch = function (input, init) {
@@ -269,6 +328,30 @@ def bridge_js():
     }
 
     ready = ready || boot();
+
+    /* The picker's two routes, answered here rather than through `dispatch`, because one of them
+       carries a File. The page sends the bytes as the body itself with the name in a header (it
+       does that to avoid python-multipart on the server), and that decision, taken for an unrelated
+       reason, is what makes this three lines instead of a parser. */
+    if (path === "/api/files" && method === "POST") {
+      return ready.then(function (py) {
+        return (init.body.arrayBuffer ? init.body.arrayBuffer()
+                                      : Promise.resolve(init.body)).then(function (buf) {
+          var name = (init.headers || {})["X-Plain-Filename"] || "input";
+          var r = JSON.parse(py.globals.get("_stage_file")(name, new Uint8Array(buf)));
+          return new Response(JSON.stringify(r.body),
+            {status: r.status, headers: {"Content-Type": "application/json"}});
+        });
+      });
+    }
+    if (path === "/api/files" && method === "GET") {
+      return ready.then(function (py) {
+        var r = JSON.parse(py.globals.get("_staged_files")());
+        return new Response(JSON.stringify(r.body),
+          {status: r.status, headers: {"Content-Type": "application/json"}});
+      });
+    }
+
     return ready.then(function () {
       var r;
       if (ROUTES[method + " " + path]) {
@@ -365,6 +448,30 @@ structure viewer. Rebuild with `python make_static.py --yes` in `bd_kit_lab`.
 
 # --------------------------------------------------------------------------- the build
 
+def core_stamp():
+    """The bd_core commit, and ONLY that, for a run package's provenance.
+
+    `plain/CORE_STAMP.json` in this repo carries `source_commit`, `source_dir`, `files` and
+    `scripts`. `source_dir` is an absolute path on whoever ran the sync, so it has this machine's
+    user name in it, and this bundle is the thing that gets published. So the shipped stamp is
+    reduced to the one key `package.core_commit` reads.
+
+    Why ship it at all: a run package written here is handed to a machine that has the ssh key, and
+    "which engine rendered this" is exactly what the person planning it wants to know. Without the
+    file, a package written in the browser reports `bd_core (not recorded)`, which is what the first
+    live round trip printed.
+    """
+    stamp = json.loads((ROOT / "plain" / "CORE_STAMP.json").read_text(encoding="utf-8"))
+    out = {"_readme": "Reduced for publication: only the commit. The full stamp carries local "
+                      "paths and is not shipped.",
+           # Read by `sync_core.py --all`, which would otherwise find this bundle, call it a
+           # consumer, and report it permanently behind. It is a build artifact shipping a SUBSET
+           # of plain/ on purpose, so it is not one.
+           "reduced": True,
+           "source_commit": str(stamp.get("source_commit") or "")}
+    return (json.dumps(out, indent=2) + "\n").encode("utf-8")
+
+
 def build(dest, mods, write):
     """Copy and write. Nothing is written unless `write`, which is this repo's convention and the
     reason a first build can be read before it happens."""
@@ -382,7 +489,14 @@ def build(dest, mods, write):
                  "generated_by": GENERATED,
                  "pyodide": PYODIDE,
                  "modules": sorted("%s.py" % m for m in mods) + ["__init__.py"],
+                 # Not a module: `plain/package.py` reads it for a run package's provenance, so it
+                 # has to reach the browser's filesystem like the modules do. Listed apart because
+                 # a test asserts `modules` is exactly the closure.
+                 "data": ["CORE_STAMP.json"],
              }, indent=2) + "\n").encode("utf-8")),
+             ("install.html", install_page(
+                 src_page.read_text(encoding="utf-8"),
+                 (ROOT / "START_HERE.md").read_text(encoding="utf-8")).encode("utf-8")),
              ("README.md", readme(mods).encode("utf-8")),
              # GitHub Pages runs Jekyll otherwise, which drops files starting with an underscore.
              # `plain/__init__.py` is exactly such a file, so without this the bundle is broken on
@@ -391,6 +505,7 @@ def build(dest, mods, write):
              (".gitignore", b"# nothing here is hand-written; see README.md\n")]
     for m in sorted(mods) + ["__init__"]:
         files.append(("plain/%s.py" % m, (ROOT / "plain" / ("%s.py" % m)).read_bytes()))
+    files.append(("plain/CORE_STAMP.json", core_stamp()))
 
     dest = Path(dest).resolve()
     for rel, data in files:
@@ -444,14 +559,293 @@ def main(argv=None):
         total += n
         if not rel.startswith("plain/"):
             print("  %-22s %8d" % (rel, n))
-    print("  %-22s %8d  (%d files)" % ("plain/*.py", sum(n for r, n in plan
-                                                         if r.startswith("plain/")),
-                                       sum(1 for r, _ in plan if r.startswith("plain/"))))
+    # The stamp lives under plain/ and is not a module, so it is counted on its own line rather
+    # than inflating "plain/*.py" to a number that disagrees with the module count above.
+    mod_files = [(r, n) for r, n in plan if r.startswith("plain/") and r.endswith(".py")]
+    print("  %-22s %8d  (%d files)" % ("plain/*.py", sum(n for _, n in mod_files), len(mod_files)))
+    for rel, n in plan:
+        if rel.startswith("plain/") and not rel.endswith(".py"):
+            print("  %-22s %8d" % (rel, n))
     print("  %-22s %8d" % ("TOTAL", total))
     if not a.yes:
         print("\nDRY RUN. Re-run with --yes to write.")
     return 0
 
+
+
+# --------------------------------------------------------------------- the install page
+
+#: A markdown subset, deliberately small. It renders what `START_HERE.md` actually uses and nothing
+#: else, so an unsupported construct shows up as plain text rather than as something that looks
+#: right and is not. No library: this repo adds no dependency for a build step, the same reason
+#: `scripts/rfd4_make_spec.py` emits YAML by hand.
+_MD_INLINE = (
+    (re.compile(r"`([^`]+)`"), r"<code>\1</code>"),
+    (re.compile(r"\*\*([^*]+)\*\*"), r"<b>\1</b>"),
+    (re.compile(r"(?<![*\w])\*([^*]+)\*(?!\w)"), r"<i>\1</i>"),
+)
+
+
+def _md_inline(text):
+    """Escape first, then mark up. In that order, always.
+
+    A renderer that marks up first and escapes after turns its own tags into text; one that never
+    escapes passes the document's `<` straight into the page. `START_HERE.md` is written in this
+    repo, so this is not about untrusted input, it is about the document being rendered correctly.
+    """
+    out = html.escape(text, quote=False)
+    # Links last among the block rules but before the emphasis ones, since a URL can hold an
+    # underscore and a title can hold a backtick.
+    out = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _md_link, out)
+    for pat, rep in _MD_INLINE:
+        out = pat.sub(rep, out)
+    return out
+
+
+def _md_link(m):
+    """A link, with the relative ones pointing back at the repository.
+
+    A `[README.md](README.md)` in `START_HERE.md` is a link between two files in a checkout. On this
+    page there is no checkout, so a relative href would 404 on the site and say nothing about why.
+    It becomes a link to the file on GitHub instead, which is where somebody reading the install page
+    has not got the folder yet and is exactly where they should land.
+    """
+    label, href = m.group(1), m.group(2)
+    if not href.startswith(("http://", "https://", "#")):
+        href = "%s/blob/main/%s" % (REPO_URL.rstrip("/"), href)
+    return '<a href="%s">%s</a>' % (html.escape(href, quote=True), label)
+
+
+def _indented_next(lines, i):
+    """Is the next non-blank line an indented block? Then the blank line is inside the list item.
+
+    Without this a command written under a numbered step ends the list, and the step after it
+    restarts the numbering at 1, which is a document that reads as a different set of instructions.
+    """
+    j = i
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    return j < len(lines) and lines[j].startswith(("    ", "\t"))
+
+
+def _bullet(ln):
+    """The text of a `- ` or `* ` item, or None."""
+    t = ln.lstrip()
+    return t[2:] if t.startswith(("- ", "* ")) else None
+
+
+def _numbered(ln):
+    """The text of a `1. ` item, or None."""
+    m = re.match(r"\s*\d+\.\s+(.*)$", ln)
+    return m.group(1) if m else None
+
+
+def md_to_html(text):
+    """Render the markdown subset `START_HERE.md` uses: headings, paragraphs, lists, tables,
+    indented code blocks, blockquotes and horizontal rules."""
+    out, lines, i = [], text.replace("\r\n", "\n").split("\n"), 0
+    while i < len(lines):
+        ln = lines[i]
+        if not ln.strip():
+            i += 1
+            continue
+        if ln.startswith("#"):
+            n = len(ln) - len(ln.lstrip("#"))
+            out.append("<h%d>%s</h%d>" % (min(n, 6), _md_inline(ln[n:].strip()), min(n, 6)))
+            i += 1
+        elif ln.startswith("    ") or ln.startswith("\t"):
+            block = []
+            while i < len(lines) and (lines[i].startswith(("    ", "\t")) or not lines[i].strip()):
+                block.append(re.sub(r"^(    |\t)", "", lines[i]))
+                i += 1
+            out.append("<pre><code>%s</code></pre>"
+                       % html.escape("\n".join(block).strip("\n"), quote=False))
+        elif _bullet(ln) or _numbered(ln):
+            tag = "ul" if _bullet(ln) else "ol"
+            items, blocks = [], []
+            while True:
+                # Blank lines between items, and between an item and the command written under it,
+                # belong to the list. Consuming them here is what keeps a numbered list ONE list:
+                # letting a blank end it makes the next step restart the numbering at 1, which is a
+                # document that reads as a different set of instructions.
+                j = i
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                if j >= len(lines):
+                    break
+                text = _bullet(lines[j]) if tag == "ul" else _numbered(lines[j])
+                if text is not None:
+                    items.append(text)
+                    blocks.append([])
+                    i = j + 1
+                    continue
+                if not items or not lines[j].startswith("  "):
+                    break
+                # A continuation of the item above: an indented command, or a wrapped line.
+                if lines[j].startswith(("    ", "\t")):
+                    blocks[-1].append(re.sub(r"^(        |    |\t\t|\t)", "", lines[j]))
+                else:
+                    items[-1] += " " + lines[j].strip()
+                i = j + 1
+            out.append("<%s>%s</%s>" % (tag, "".join(
+                "<li>%s%s</li>" % (_md_inline(x), "<pre><code>%s</code></pre>"
+                                   % html.escape("\n".join(b).strip("\n"), quote=False) if b else "")
+                for x, b in zip(items, blocks)), tag))
+        elif ln.startswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append([c.strip() for c in lines[i].strip("|").split("|")])
+                i += 1
+            # Row 2 of a markdown table is the alignment rule and is not data.
+            body = [r for n, r in enumerate(rows) if n != 1]
+            head = body[0] if body else []
+            out.append("<table><thead><tr>%s</tr></thead><tbody>%s</tbody></table>" % (
+                "".join("<th>%s</th>" % _md_inline(c) for c in head),
+                "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % _md_inline(c) for c in r)
+                        for r in body[1:])))
+        elif ln.startswith("> "):
+            para = []
+            while i < len(lines) and lines[i].startswith("> "):
+                para.append(lines[i][2:])
+                i += 1
+            out.append("<blockquote>%s</blockquote>" % _md_inline(" ".join(para)))
+        elif set(ln.strip()) <= {"-", "="} and len(ln.strip()) >= 3:
+            out.append("<hr>")
+            i += 1
+        else:
+            para = []
+            while i < len(lines) and lines[i].strip() and not lines[i].startswith(
+                    ("#", "|", "> ", "    ", "\t")) and not _bullet(lines[i]) \
+                    and not _numbered(lines[i]):
+                para.append(lines[i].strip())
+                i += 1
+            out.append("<p>%s</p>" % _md_inline(" ".join(para)))
+    return "\n".join(out)
+
+
+#: The part of the install page that exists nowhere else, because the run package is new. Written
+#: as markdown and rendered by the same function as `START_HERE.md`, so there is one renderer and
+#: one look, and so this can be read as text in a diff.
+PACKAGE_DOC = """
+## The run package: build here, submit where the key is
+
+This page can do everything except the one thing that needs a cluster. A browser has no raw TCP, so
+no web page speaks ssh, and a static host runs no code, so it cannot hold a key either. The missing
+piece is not a credential, it is a **process**. So the page writes a **run package** and a machine
+that has the key plans it and submits it.
+
+A package is a **request, not an authorization**. It says what to run. It carries no plan, no run
+id, no profile and nobody's NetID, which is why you can hand one to a colleague and they can run it
+as themselves.
+
+1. Build the pipeline on the **Pipeline** tab, then press **Download the run package**. You get one
+   `.zip` holding the steps and every file they name.
+2. Move it to a machine that has the kit and the ssh key set up (your laptop, or the cluster).
+3. Run the verb. It unpacks it, checks every step against the cluster and prints the exact scripts:
+
+        python launch.py package bulk30.plainpkg.zip
+
+4. Nothing is sent until you ask twice:
+
+        python launch.py package bulk30.plainpkg.zip --submit --yes
+
+`--submit` on its own still only shows. On Windows in Git Bash, put `MSYS_NO_PATHCONV=1` in front of
+the command, or use PowerShell, because Git Bash rewrites arguments that look like paths.
+
+### What the verb refuses, and why there is a list
+
+A package is a file somebody was handed, which makes it the one input this toolbox did not produce
+itself. So it is verified whole before a single byte is written anywhere, and nothing is unpacked if
+any of this is wrong: a member that is an absolute path, has a drive letter, contains `..` or is a
+symbolic link; a member outside `files/`; a member the package's own file list does not name; a file
+whose size or sha256 does not match what the package recorded; more than 200 MB of inputs; or a
+format or version this kit does not read. A refusal leaves no half-unpacked directory behind.
+
+## When it does not work
+
+Each of these was a real failure on a real machine, which is why it is listed rather than guessed at.
+
+### macOS
+
+- **The first double-click is refused**, with *"cannot be opened because it is from an unidentified
+  developer"*. That is Gatekeeper, not a fault in the kit: anything downloaded carries a quarantine
+  flag. Right-click the file and choose **Open**, or open Terminal in the folder and run
+  `bash plain-console.sh`, which is not a Gatekeeper event at all. A `git clone` carries no
+  quarantine flag, so none of this applies to one.
+- **"No Python 3.9 or newer was found" on a Mac that clearly has `python3`.** `/usr/bin/python3` is
+  a stub that answers `command -v python3` and then fails until Apple's command line tools are
+  installed. Run `xcode-select --install` (Apple's own, a few minutes, no admin rights), or install
+  Python from python.org. The launcher names this case now; an older copy did not.
+- **"Permission denied" launching the `.command`.** The executable bit is a property of the file
+  system and a USB copy, another unarchiver or a synced share can drop it. `chmod +x
+  plain-console.command plain-console.sh`, or just run `bash plain-console.sh`.
+
+### Windows
+
+- **The window closes before you can read the error.** `pause` reads one key from the console
+  buffer, so a key pressed while the setup was still running closes it immediately. Everything is
+  written to `setup.log` in the kit folder: open that instead, and send it if you are asking for
+  help.
+- **A folder called `bd_kit_lab-main`.** That is GitHub's Download ZIP, and `-main` is the git
+  branch, not part of the name. Rename it to `bd_kit_lab`: the folder's name becomes the name of
+  your directory on the cluster. The setup offers to do this for you.
+- **Git Bash rewrites your arguments.** A cluster path like `/hpc/group/...` arrives as
+  `C:/Program Files/Git/hpc/group/...`. Put `MSYS_NO_PATHCONV=1` in front of the command, or use
+  PowerShell.
+
+### The connection, on either system
+
+- **`Host key verification failed`** means ssh does not recognise the server, which happens before
+  your key is ever offered. Run `python setup.py` again: it teaches the machine the server's key
+  first. Going back to the Duke key portal cannot help with this one.
+- **Nothing answered at all.** Three different causes, and the setup now tells them apart: a name
+  that does not resolve is your DNS; a name that resolves with port 22 closed is a firewall or a
+  guest, hotel or company network (a phone hotspot is the quickest way to tell); and a port that
+  opens while the key scan returns nothing is neither. **The Duke VPN is not required.** It gets
+  past a block, which is not the same thing, and the login node takes ssh from the open internet.
+
+## Getting the kit, if you do not have it yet
+
+The kit is the thing that holds the ssh key, so you need it on one machine. Everything below is from
+its own `START_HERE.md`, which is the full version.
+"""
+
+
+def install_page(src_page, start_here):
+    """The install page: what this generator is, the package route, then the kit's own START_HERE.
+
+    Generated rather than written, for the reason everything in `bd_console` is generated: the
+    platform instructions already exist in `START_HERE.md`, they were paid for by real failures on
+    real machines (Gatekeeper, the `pause` that eats its own keystroke, the `-main` folder), and a
+    hand-written second copy on a web page is the copy that goes stale while looking authoritative.
+
+    The console's own `<style>` block is reused verbatim so the two pages look like one site, and
+    reused rather than rewritten so a restyle of the console restyles this too.
+    """
+    m = re.search(r"<style>(.*?)</style>", src_page, re.S)
+    style = m.group(1) if m else ""
+    note = ("The repository is private: ask Silas for access before the links below will work "
+            "for you.") if REPO_PRIVATE else ""
+    return """<!doctype html>
+<meta charset="utf-8">
+<title>plain, install</title>
+<!-- %s -->
+<style>%s
+  body { max-width: 900px; margin: 0 auto; padding: 24px; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  th, td { border: 1px solid var(--line, #444); padding: 6px 10px; text-align: left; }
+  blockquote { border-left: 3px solid var(--line, #444); margin: 12px 0; padding: 4px 14px; }
+  pre { overflow-x: auto; }
+</style>
+<h1>plain: how to install it, and how to use this page without installing anything</h1>
+<p class="note"><a href="./">&larr; back to the generator</a></p>
+<div class="banner"><b>This page is a generator</b><span>It composes pipelines and renders the exact
+sbatch scripts, in your browser, with no server and no cluster. It cannot submit, because submitting
+needs ssh and a browser cannot speak it. %s</span></div>
+%s
+<hr>
+%s
+""" % (GENERATED, style, note, md_to_html(PACKAGE_DOC), md_to_html(start_here))
 
 if __name__ == "__main__":
     sys.exit(main())
