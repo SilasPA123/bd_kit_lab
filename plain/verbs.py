@@ -211,6 +211,22 @@ def cmd_package(a, prof, transport=None, writer=None, log=None):
         print("    a package may name a path as well as carry a file, and a path that exists here")
         print("    is uploaded. Read that list before you submit.")
 
+    # The free-form parameters, on their own, for the same reason and with the same shape.
+    #
+    # `extra` and `args` are `type: "raw"` in the schema and documented as "appended to the command
+    # line, as written", so the adapters do NOT quote them: quoting would make `--foo bar` one
+    # argument and break every legitimate use. `validate` has always called metacharacters in one a
+    # WARNING, which is the right answer for a value somebody typed into their own form. A package
+    # is the one parameter set nobody here typed, so the warning is printed apart from the scripts
+    # and sending it needs its own yes.
+    shelly = package.shell_warnings(run)
+    if shelly:
+        print("\nthese go into the command line AS WRITTEN, unquoted, and hold shell characters:")
+        for i, param, value in shelly:
+            print("    stage %d  %-12s %s" % (i + 1, param, package._printable(value)))
+        print("    that is what these parameters are for, and it is also how a package could put a")
+        print("    command in the script. Read them in the scripts below before you submit.")
+
     for p in c["stages"]:
         # 1-based, matching `package.summary` above it. The chain's own `stage` is 0-based, and
         # printing both in one command's output is how somebody reads "stage 1" twice and thinks
@@ -233,6 +249,9 @@ def cmd_package(a, prof, transport=None, writer=None, log=None):
     # because that is exactly what a cluster path looks like and on a Mac `/Users/you/.ssh/id_rsa`
     # is one too. A package that merely NAMES a path is therefore legal and uncommon: the generator
     # only ever packs what it has, so every package written by the page has an empty list above.
+    if shelly and not getattr(a, "allow_raw_args", False):
+        sys.exit("this package's %d free-form parameter(s) hold shell characters (listed above). "
+                 "Re-run with --allow-raw-args if that is what you want." % len(shelly))
     if outside and not getattr(a, "allow_local_inputs", False):
         sys.exit("this package names %d file(s) that are not in it and would be copied off this "
                  "machine (listed above). Re-run with --allow-local-inputs if that is what you "
@@ -292,6 +311,9 @@ def add_to(sub):
     p_pk.add_argument("--allow-local-inputs", action="store_true",
                       help="permit submitting a package that NAMES a path on this machine instead "
                            "of carrying the file; the paths are printed either way")
+    p_pk.add_argument("--allow-raw-args", action="store_true",
+                      help="permit submitting a package whose free-form parameters (extra, args) "
+                           "hold shell characters; they are printed either way")
     p_pk.add_argument("--yes", action="store_true", help="required alongside --submit")
     p_pk.set_defaults(fn=cmd_package)
     return {"runs": p_runs, "download": p_dl, "cancel": p_c, "package": p_pk}

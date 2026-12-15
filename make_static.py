@@ -502,7 +502,12 @@ def build(dest, mods, write):
              # `plain/__init__.py` is exactly such a file, so without this the bundle is broken on
              # Pages and works everywhere else, which is the worst way for it to break.
              (".nojekyll", b""),
-             (".gitignore", b"# nothing here is hand-written; see README.md\n")]
+             (".gitignore", b"# nothing here is hand-written; see README.md\n"),
+             # The bundle is written LF and is served as text, so the checkout must not be
+             # CRLF: without this, every rebuild looks like it changed every file, which is
+             # exactly the wolf-crying `bd_kit_lab` already paid for once with its own
+             # vendored copies.
+             (".gitattributes", b"* text=auto eol=lf\n")]
     for m in sorted(mods) + ["__init__"]:
         files.append(("plain/%s.py" % m, (ROOT / "plain" / ("%s.py" % m)).read_bytes()))
     files.append(("plain/CORE_STAMP.json", core_stamp()))
