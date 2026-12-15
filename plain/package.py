@@ -47,6 +47,10 @@ VERSION = 1
 #: gigabytes, and a tool that silently starts copying all of them is a tool used once.
 MAX_BYTES = 200 * 1024 * 1024
 
+#: `run.json` is a description of a run: stages, parameters and one manifest line per file. The
+#: largest plausible one is a few hundred kilobytes, so this is generous and still refuses a bomb.
+MAX_RUN_JSON = 16 * 1024 * 1024
+
 #: A directory parameter (af3's `inputs`, mpnn's `pdb`) can hold thousands of files legitimately, so
 #: this is high. It exists so a malformed or hostile archive cannot be unbounded.
 MAX_MEMBERS = 5000
@@ -105,6 +109,33 @@ def core_commit():
 
 # ----------------------------------------------------------------------------------------- writing
 
+def _clean_brief(brief, moved):
+    """The brief with every machine taken out of it.
+
+    `brief["target"]` is the path somebody picked in a file dialog, so a package built from a real
+    form carried `C:\\Users\\<name>\\...` into `run.json`. That breaks the format's own promise
+    that a package identifies nobody, and my first test of that promise missed it because its
+    fixture brief had no file field in it: the test was right and the fixture was not the real case.
+
+    Three rules, loosest last. A value that IS one of the packed files becomes the name it was
+    packed under. A cluster path is kept, since it names no machine and is worth having. Anything
+    else holding a path separator is cut to its basename, which is a file name and not a location.
+    The brief is documented here as provenance rather than input, so a basename is enough of it.
+    """
+    out = {}
+    for k, v in (brief or {}).items():
+        t = str(v)
+        if t in moved:
+            out[k] = moved[t]
+        elif _cluster_path(t):
+            out[k] = t
+        elif "/" in t or "\\" in t:
+            out[k] = t.replace("\\", "/").rstrip("/").split("/")[-1]
+        else:
+            out[k] = v
+    return out
+
+
 def _walk(path):
     """(archive-relative suffix, absolute path) for one file, or for every file under a directory.
 
@@ -131,6 +162,8 @@ def write(stages, brief=None, label=None, now=None, origins=None):
     a path would have meant choosing for both.
     """
     stages = [dict(s) for s in (stages or [])]
+    #: local path -> the name it was packed under, so the brief can be told what moved.
+    moved = {}
     # Where each file came from, as {(stage index, param): "built"|"picked"|"fetched"}. An argument
     # rather than a key inside the stage, because a stage is `chain.normalise`'s shape and nothing
     # may be smuggled into it: the shared shape is the whole reason this format has no schema.
@@ -166,6 +199,7 @@ def write(stages, brief=None, label=None, now=None, origins=None):
                 manifest.append({"path": name, "stage": i, "param": param,
                                  "bytes": len(body), "sha256": _sha(body),
                                  "origin": str(origins.get((i, param)) or "picked")})
+            moved[local] = base
             params[param] = base
         st["params"] = params
 
@@ -177,7 +211,7 @@ def write(stages, brief=None, label=None, now=None, origins=None):
         "stages": stages,
         "files": manifest,
         "unresolved": ["{runs_base}"],
-        "brief": dict(brief or {}) or None,
+        "brief": _clean_brief(brief, moved) or None,
     }
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -189,6 +223,33 @@ def write(stages, brief=None, label=None, now=None, origins=None):
 
 
 # ----------------------------------------------------------------------------------------- reading
+
+def _cluster_path(v):
+    """Is this an absolute POSIX path, judged WITHOUT touching the filesystem?
+
+    Lexical, and lexical first, because the obvious check is the dangerous one. The first version of
+    this guard asked `os.path.exists(v)` and refused a path that was really here, which on Windows
+    makes `\\\\attacker.example.com\\share\\x` open an SMB connection and hand that host the
+    account's NTLM challenge-response. A guard that leaks a credential while deciding whether to
+    refuse is worse than no guard, and it fires during `verify`, which is the phase that promises to
+    touch nothing.
+
+    So: one leading slash, no second one (`//host/share` is UNC too), no backslash anywhere, and no
+    drive letter. That leaves exactly what a package is allowed to name besides its own files, and
+    it answers the same on every machine, which a filesystem probe does not.
+
+    It deliberately does NOT refuse a path that exists here. On a laptop a cluster path does not
+    exist, so the lexical rule is the whole protection; on the cluster the legitimate path DOES
+    exist, and refusing it would have broken running the verb there. What covers the residue, a
+    `/Users/you/.ssh/id_rsa` on a Mac, is that `cmd_package` now PRINTS every file it would upload
+    from outside the package before asking. The original finding was that the rewritten remote path
+    is all the person sees; the answer to that is to show them the local one.
+    """
+    v = str(v)
+    if "\\" in v or ":" in v.split("/")[0]:
+        return False
+    return v.startswith("/") and not v.startswith("//")
+
 
 def _read_capped(z, name, budget, chunk=1 << 20):
     """(sha256, byte count) for one member, read in chunks and stopped at `budget`.
@@ -227,8 +288,16 @@ def verify(data):
     with z:
         if "run.json" not in z.namelist():
             raise api.ApiError("not_a_package", "this zip has no run.json at its root")
+        # Capped before it is read, like every other member. It is read FIRST, so without this the
+        # one member that gates all the others is the one with no gate of its own: a tiny archive
+        # declaring a ten-gigabyte run.json would be held in memory before anything was checked.
+        if z.getinfo("run.json").file_size > MAX_RUN_JSON:
+            raise api.ApiError("not_a_package", "this package's run.json is %d MB, which is not a "
+                                                "description of a run"
+                               % (z.getinfo("run.json").file_size // (1024 * 1024)))
         try:
-            run = json.loads(z.read("run.json").decode("utf-8"))
+            with z.open("run.json") as fh:
+                run = json.loads(fh.read(MAX_RUN_JSON + 1).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise api.ApiError("not_a_package", "this package's run.json is not readable JSON")
         if run.get("format") != FORMAT:
@@ -315,12 +384,12 @@ def verify(data):
                                            "stage %d's %s names %s, which is not in this package"
                                            % (i + 1, param, v))
                     continue
-                if v and param in file_params(str(st.get("tool") or "")) and os.path.exists(v):
+                if v and param in file_params(str(st.get("tool") or "")) and not _cluster_path(v):
                     raise api.ApiError(
-                        "local_path", "stage %d's %s names %s, which is a file on THIS machine"
-                                      % (i + 1, param, v),
-                        "a package may name its own files or a path on the cluster. Naming a local "
-                        "one would upload it into the run directory, so it is refused.")
+                        "bad_path", "stage %d's %s names %s, which is neither a file in this "
+                                    "package nor an absolute cluster path" % (i + 1, param, v),
+                        "a package may name its own files or a path on the cluster, and nothing "
+                        "else: anything local would be uploaded into the run directory.")
         run["total_bytes"] = total
         run["member_count"] = len(names)
     return run

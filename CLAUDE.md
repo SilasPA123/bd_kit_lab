@@ -1461,4 +1461,16 @@ round trip printed `bd_core (not recorded)`, which is how this was noticed. It i
 manifest under `data` rather than `modules`, since a test asserts `modules` is exactly the import
 closure, and the bridge writes both into the browser's filesystem.
 
-666 tests, `skipped 0`, and bd_core 834.
+#### What the review then found in the format, and it was about the parameters
+
+Three rounds of automated review on `plain/package.py`, four findings, all real, one of them about
+the fix I wrote for the first. bd_core's CLAUDE.md has them; the lesson belongs here too, because it
+is the same lesson this repo keeps learning in other clothes: **the kit's rule that a handed-over
+file is untrusted input was applied to the zip's member names and not to the values inside
+`run.json`, which come from the same file.** One of the four, a parameter naming a local path, would
+have scp'd whatever it named into the run directory while the reviewed script showed only the
+rewritten remote path; another, the brief carrying `C:\Users\<name>\...`, slipped past a test
+written precisely to catch it, because that test's fixture brief had no file field in it. A guard
+nobody exercised, not a guard nobody wrote.
+
+666 tests, `skipped 0`, and bd_core 847.

@@ -180,6 +180,27 @@ def cmd_package(a, prof, transport=None, writer=None, log=None):
     except api.ApiError as exc:
         _fail(exc)
 
+    # What will be COPIED, named by its LOCAL path, before the scripts and before the question.
+    #
+    # The other half of the answer to the review finding that a package can name a file on this
+    # machine. `package.verify`'s lexical gate refuses a Windows path, a UNC path and a relative
+    # one; what it cannot refuse is an absolute POSIX path, because that is what a cluster path
+    # looks like, and on a Mac `/Users/you/.ssh/id_rsa` is one too. Refusing on "does it exist
+    # here" was my first fix and it was wrong twice over: on Windows the probe itself leaks an NTLM
+    # challenge-response to a UNC host, and on the CLUSTER the legitimate path does exist, so it
+    # would have refused the normal case there. The finding's real point was that the person sees
+    # only the REMOTE path the upload was rewritten to, so there is nothing on screen to notice.
+    # So this shows the local one, where a path that should not be there is recognisable.
+    outside = [(st, u) for st in c["stages"] for u in (st.get("uploads") or [])
+               if not str(u.get("local") or "").replace("\\", "/").startswith(
+                   str(dest).replace("\\", "/"))]
+    if outside:
+        print("\nthese will be COPIED to the cluster from THIS machine, and are not in the package:")
+        for st, u in outside:
+            print("    stage %d  %-12s %s" % ((st.get("stage") or 0) + 1, u["param"], u["local"]))
+        print("    a package may name a path as well as carry a file, and a path that exists here")
+        print("    is uploaded. Read that list before you submit.")
+
     for p in c["stages"]:
         # 1-based, matching `package.summary` above it. The chain's own `stage` is 0-based, and
         # printing both in one command's output is how somebody reads "stage 1" twice and thinks
