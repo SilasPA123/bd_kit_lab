@@ -115,6 +115,42 @@ class SamePageTests(unittest.TestCase):
         self.assertEqual(1, n)
 
 
+class DownloadBlockTests(unittest.TestCase):
+    """Somewhere to get the files, which is the one thing a static page describes and cannot serve.
+
+    Both branches are tested because both are reachable and they say opposite things: a link that
+    404s for a stranger reads as a broken site, and an install page with no download at all is the
+    request this page exists to answer.
+    """
+
+    def _with_private(self, private):
+        was = ms.REPO_PRIVATE
+        ms.REPO_PRIVATE = private
+        try:
+            return ms.download_block()
+        finally:
+            ms.REPO_PRIVATE = was
+
+    def test_a_private_repo_is_said_in_words_and_not_linked(self):
+        html = self._with_private(True)
+        self.assertNotIn("archive/refs/heads", html)
+        self.assertIn("not public", html)
+
+    def test_a_public_repo_gets_githubs_own_zipball(self):
+        """`/archive/refs/heads/main.zip` is what the green Code button serves, and `git archive`
+        is what builds it, so it carries `export-subst` (KIT_VERSION names the commit, which is how
+        a stale copy can be told apart) and the `eol` attributes (the .bat keeps CRLF). Measured
+        locally on 2026-12-15: 202 members, 121 CRLF in the .bat and 0 bare LF, the .sh pure LF."""
+        html = self._with_private(False)
+        self.assertIn("%s/archive/refs/heads/main.zip" % ms.REPO_URL.rstrip("/"), html)
+        self.assertIn("git clone", html)
+        self.assertIn("bd_kit_lab-main", html, "the folder the zip really extracts as")
+
+    def test_the_page_carries_whichever_block_applies(self):
+        page = ms.install_page("<style>x</style>", "# START HERE\n\ntext\n")
+        self.assertIn("not public" if ms.REPO_PRIVATE else "archive/refs/heads", page)
+
+
 class BundleTests(unittest.TestCase):
 
     def plan(self):

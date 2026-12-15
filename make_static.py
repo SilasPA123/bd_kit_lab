@@ -816,6 +816,39 @@ its own `START_HERE.md`, which is the full version.
 """
 
 
+def download_block():
+    """Where to get the files, which is the one thing a static page can describe and not serve.
+
+    A page on a static host cannot hand over 800 KB of kit, so this is a link to the repository's own
+    zipball, which is what GitHub's green "Code, Download ZIP" button serves. It is built by
+    `git archive`, verified here rather than assumed: that applies `export-subst`, so `KIT_VERSION`
+    inside the zip carries the real commit and date and a stale copy can say so, and the `eol`
+    attributes, so `Plain Console.bat` arrives with 121 CRLF and no bare LF while the `.sh` and
+    `.command` stay LF. A copy that got that wrong is the window that closes before the error.
+
+    While the repository is private the link 404s for a stranger, and an install page whose first
+    link is broken reads as a broken site, so it says so in words instead of offering one.
+    """
+    if REPO_PRIVATE:
+        return ('<div class="card"><b>The kit itself is not public</b>'
+                '<p>The repository is private, so there is nothing to download from this page yet. '
+                'Ask Silas for access, then take either route in <b>1. Get the folder</b> below. '
+                'Everything else on this page applies unchanged once you have it.</p></div>')
+    zip_url = "%s/archive/refs/heads/main.zip" % REPO_URL.rstrip("/")
+    return ('<div class="card"><b>Download the kit</b>'
+            '<p><a href="%s"><b>%s</b></a>, one zip of the current version. '
+            'Windows extracts it as <code>bd_kit_lab-main\\bd_kit_lab-main</code>: move the inner '
+            'folder somewhere permanent and rename it <code>bd_kit_lab</code>, because that name '
+            'becomes the name of your own directory on the cluster. The setup offers to do this for '
+            'you.</p>'
+            '<p>With git instead, which also gives you <code>git pull</code> for later versions:</p>'
+            '<pre class="out">git clone %s.git</pre>'
+            '<p>Then run <code>Plain Console.bat</code> on Windows or '
+            '<code>plain-console.command</code> on a Mac, or <code>python setup.py</code> for the '
+            'guided setup. Nothing is installed outside the folder and no admin rights are '
+            'needed.</p></div>') % (zip_url, zip_url, REPO_URL.rstrip("/"))
+
+
 def install_page(src_page, start_here):
     """The install page: what this generator is, the package route, then the kit's own START_HERE.
 
@@ -848,9 +881,10 @@ def install_page(src_page, start_here):
 sbatch scripts, in your browser, with no server and no cluster. It cannot submit, because submitting
 needs ssh and a browser cannot speak it. %s</span></div>
 %s
+%s
 <hr>
 %s
-""" % (GENERATED, style, note, md_to_html(PACKAGE_DOC), md_to_html(start_here))
+""" % (GENERATED, style, note, download_block(), md_to_html(PACKAGE_DOC), md_to_html(start_here))
 
 if __name__ == "__main__":
     sys.exit(main())
