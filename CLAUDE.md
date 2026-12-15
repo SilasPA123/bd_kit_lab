@@ -1482,4 +1482,4 @@ round found that `verify` had never asked `plain/validate.py` anything, which is
 line-break error nor its shell-metacharacter warning had ever fired for a package. Read bd_core's
 CLAUDE.md for the measurement and for the one suggestion that was declined.
 
-666 tests, `skipped 0`, and bd_core 869.
+666 tests, `skipped 0`, and bd_core 871.
