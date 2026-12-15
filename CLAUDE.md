@@ -1473,4 +1473,4 @@ rewritten remote path; another, the brief carrying `C:\Users\<name>\...`, slippe
 written precisely to catch it, because that test's fixture brief had no file field in it. A guard
 nobody exercised, not a guard nobody wrote.
 
-666 tests, `skipped 0`, and bd_core 853.
+666 tests, `skipped 0`, and bd_core 855.

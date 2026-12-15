@@ -342,7 +342,33 @@ def verify(data):
         if not run.get("stages"):
             raise api.ApiError("empty", "this package has no stages")
 
-        manifest = {m["path"]: m for m in (run.get("files") or [])}
+        files = list(run.get("files") or [])
+        # The TYPES first, before anything indexes with one of these values. `run.json` is parsed
+        # JSON from a file somebody was handed, so an entry may be a string, a list, or a dict whose
+        # `stage` is `"0"`, and `0 <= "0"` raises TypeError on Python 3: a traceback out of the
+        # function whose whole promise is that it refuses in a sentence. `bool` is excluded because
+        # `True` is an `int` and would index stage 1.
+        for m in files:
+            if not (isinstance(m, dict) and isinstance(m.get("path"), str)
+                    and isinstance(m.get("param"), str)
+                    and isinstance(m.get("stage"), int) and not isinstance(m.get("stage"), bool)):
+                raise api.ApiError("bad_member", "this package's file list has a line that is not "
+                                                 "one file, one stage and one parameter",
+                                   "every line needs a text path, a whole-number stage and a text "
+                                   "parameter name.")
+        manifest = {m["path"]: m for m in files}
+        # A dict keyed by path is a LOSSY view of a list, and `cmd_package` reads the list. Two
+        # entries with one path collapse here, so the second was never checked, while the consumer
+        # built its set of carried files from the raw list and took the unchecked one at its word:
+        # a validator and a consumer looking at the same bytes and seeing different things. The
+        # duplicate is refused, which makes the two views one view again.
+        if len(manifest) != len(files):
+            dup = sorted({m["path"] for m in files if sum(1 for o in files
+                                                          if o.get("path") == m["path"]) > 1})
+            raise api.ApiError("bad_member", "this package's file list names %s more than once"
+                               % _printable(dup[0]),
+                               "one file, one line: a repeated path means two of its lines "
+                               "disagree and only one of them would be checked.")
         names = [n for n in z.namelist() if n != "run.json" and not n.endswith("/")]
         if len(names) > MAX_MEMBERS:
             raise api.ApiError("too_many_files", "this package holds %d files" % len(names))
@@ -371,18 +397,19 @@ def verify(data):
         for path, m in sorted(manifest.items()):
             if path not in names:
                 raise api.ApiError("missing_file",
-                                   "this package's file list names %s, which is not in it" % path)
+                                   "this package's file list names %s, which is not in it"
+                                   % _printable(path))
             want = m.get("bytes")
             if z.getinfo(path).file_size != want:
                 raise api.ApiError("changed_file", "%s is %s bytes in the archive and the package "
-                                                   "says %s" % (path, z.getinfo(path).file_size, want))
+                                                   "says %s" % (_printable(path), z.getinfo(path).file_size, want))
             got, n = _read_capped(z, path, MAX_BYTES - total)
             total += n
             if n != want:
                 raise api.ApiError("changed_file", "%s is %d bytes and the package says %s"
-                                   % (path, n, want))
+                                   % (_printable(path), n, want))
             if got != m.get("sha256"):
-                raise api.ApiError("changed_file", "%s does not match the package's own sha256" % path,
+                raise api.ApiError("changed_file", "%s does not match the package's own sha256" % _printable(path),
                                    "the archive was edited after it was written")
 
         # Every file parameter must name a member, and every member must be named by one. The two
@@ -426,13 +453,14 @@ def verify(data):
         # (0, "pdb") while `params.pdb` names `/Users/you/.ssh/id_rsa` emptied that list and the
         # refusal never fired. The entry is cheap to check against the parameter and the two are
         # then one fact rather than two.
-        for m in manifest.values():
+        for m in files:
             v = str(((run["stages"][m["stage"]].get("params") or {})
                      .get(m["param"]) or "")) if 0 <= m.get("stage", -1) < len(run["stages"]) else ""
             if not (v and (m["path"] == v or m["path"].startswith(v.rstrip("/") + "/"))):
                 raise api.ApiError(
                     "bad_member", "%s says it is stage %s's %s, which does not name it"
-                                  % (m["path"], (m.get("stage") or 0) + 1, m.get("param")),
+                                  % (_printable(m["path"]), (m.get("stage") or 0) + 1,
+                                     _printable(m.get("param"))),
                     "a package's file list and its parameters have to agree; this one labels a "
                     "file as an input that the run does not ask for.")
 
