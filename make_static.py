@@ -37,7 +37,7 @@ import sys
 #: install page says that in as many words rather than offering a link that 404s for a stranger and
 #: looks like a broken site. Publishing it is a separate decision and is not this script's to make.
 REPO_URL = "https://github.com/SilasPA123/bd_kit_lab"
-REPO_PRIVATE = True
+REPO_PRIVATE = False
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
