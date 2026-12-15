@@ -191,13 +191,23 @@ def cmd_package(a, prof, transport=None, writer=None, log=None):
     # would have refused the normal case there. The finding's real point was that the person sees
     # only the REMOTE path the upload was rewritten to, so there is nothing on screen to notice.
     # So this shows the local one, where a path that should not be there is recognisable.
+    # Asked of the PACKAGE, not of the path. The first version compared the upload's local path
+    # against `dest` with `startswith`, which is a string prefix and not a path boundary, so
+    # `/tmp/out-evil/x` counts as inside `/tmp/out`. The package already knows the answer with no
+    # path arithmetic: its own file list names a (stage, param) per file it carries.
+    #
+    # Read from the MANIFEST and not from the parameters, which was the second version and was
+    # wrong: `extract` rewrites a `files/...` parameter to the unpacked path IN PLACE, so by this
+    # point every carried parameter looks like an absolute local path and every one of them would
+    # be reported as coming from outside. The manifest is the half `extract` does not touch.
+    carried = {(m.get("stage"), m.get("param")) for m in (run.get("files") or [])}
     outside = [(st, u) for st in c["stages"] for u in (st.get("uploads") or [])
-               if not str(u.get("local") or "").replace("\\", "/").startswith(
-                   str(dest).replace("\\", "/"))]
+               if ((st.get("stage") or 0), u["param"]) not in carried]
     if outside:
         print("\nthese will be COPIED to the cluster from THIS machine, and are not in the package:")
         for st, u in outside:
-            print("    stage %d  %-12s %s" % ((st.get("stage") or 0) + 1, u["param"], u["local"]))
+            print("    stage %d  %-12s %s" % ((st.get("stage") or 0) + 1, u["param"],
+                                              package._printable(u["local"])))
         print("    a package may name a path as well as carry a file, and a path that exists here")
         print("    is uploaded. Read that list before you submit.")
 
@@ -218,6 +228,16 @@ def cmd_package(a, prof, transport=None, writer=None, log=None):
     if not a.submit:
         print("\nnothing was submitted. Re-run with --submit --yes to send it.")
         return
+    # Showing one is free; SENDING one that pulls a file off this machine is not, so it is a
+    # separate yes. The lexical gate in `package.verify` cannot refuse an absolute POSIX path,
+    # because that is exactly what a cluster path looks like and on a Mac `/Users/you/.ssh/id_rsa`
+    # is one too. A package that merely NAMES a path is therefore legal and uncommon: the generator
+    # only ever packs what it has, so every package written by the page has an empty list above.
+    if outside and not getattr(a, "allow_local_inputs", False):
+        sys.exit("this package names %d file(s) that are not in it and would be copied off this "
+                 "machine (listed above). Re-run with --allow-local-inputs if that is what you "
+                 "want." % len(outside))
+
     if not a.yes:
         print("\n--submit needs --yes as well: the scripts above are what would run.")
         return
@@ -269,6 +289,9 @@ def add_to(sub):
     p_pk.add_argument("file", help="the .zip the generator page downloaded")
     p_pk.add_argument("--dest", help="where to unpack it (default: uploads/packages/<name>_<time>/)")
     p_pk.add_argument("--submit", action="store_true", help="send it after showing the scripts")
+    p_pk.add_argument("--allow-local-inputs", action="store_true",
+                      help="permit submitting a package that NAMES a path on this machine instead "
+                           "of carrying the file; the paths are printed either way")
     p_pk.add_argument("--yes", action="store_true", help="required alongside --submit")
     p_pk.set_defaults(fn=cmd_package)
     return {"runs": p_runs, "download": p_dl, "cancel": p_c, "package": p_pk}

@@ -117,18 +117,22 @@ def _clean_brief(brief, moved):
     that a package identifies nobody, and my first test of that promise missed it because its
     fixture brief had no file field in it: the test was right and the fixture was not the real case.
 
-    Three rules, loosest last. A value that IS one of the packed files becomes the name it was
-    packed under. A cluster path is kept, since it names no machine and is worth having. Anything
-    else holding a path separator is cut to its basename, which is a file name and not a location.
-    The brief is documented here as provenance rather than input, so a basename is enough of it.
+    Two rules. A value that IS one of the packed files becomes the name it was packed under, and
+    anything else holding a path separator is cut to its basename, which is a file name and not a
+    location.
+
+    The first version also kept a path `_cluster_path` approved, on the reasoning that a cluster
+    path names no machine. That was a sanitiser with a hole in it: `/Users/<name>/Desktop/x.pdb` on a
+    Mac satisfies that rule exactly, and so does any Linux home. Deciding by a prefix list instead
+    would put site knowledge in this module for no gain, because the brief is PROVENANCE and the
+    stage parameters carry the real path: a basename loses which machine and keeps which file, which
+    is the whole of what this field is for.
     """
     out = {}
     for k, v in (brief or {}).items():
         t = str(v)
         if t in moved:
             out[k] = moved[t]
-        elif _cluster_path(t):
-            out[k] = t
         elif "/" in t or "\\" in t:
             out[k] = t.replace("\\", "/").rstrip("/").split("/")[-1]
         else:
@@ -248,7 +252,30 @@ def _cluster_path(v):
     v = str(v)
     if "\\" in v or ":" in v.split("/")[0]:
         return False
-    return v.startswith("/") and not v.startswith("//")
+    if not v.isprintable():
+        return False          # see _printable: a path that can rewrite the screen is refused outright
+    if not v.startswith("/") or v.startswith("//"):
+        return False
+    # `.` and `..` for the same reason `_member_ok` refuses them, which this gate had not matched:
+    # `/some/shared/dir/../../home/someone/.ssh/id_rsa` is a cluster path by every other rule in
+    # here, and the receiving shell resolves it. Lexical, so it holds wherever the archive is
+    # opened. (The example is deliberately not written with this lab's own directory in it: the
+    # publication guard in `bd_kit_lab/make_static.py` scans SHIPPED modules for exactly that
+    # string, and it caught this comment, which is the guard working.)
+    return all(part not in (".", "..") for part in v.split("/"))
+
+
+def _printable(v):
+    """`v` with anything that could move the cursor replaced, for printing.
+
+    The consumer PRINTS a file parameter's local path as a warning, and the whole value of that
+    warning is that a person reads it. A path holding a carriage return or an ANSI escape can erase
+    the line it is on or redraw the ones above it, so the data would be deciding what the warning
+    about the data says. `_cluster_path` refuses such a value in `verify`, and this is the second
+    guard, because one guard that a well meaning edit can remove is not a guard. It is the same pair
+    `configs._check_key` already uses for a derived field name reaching an HTML attribute.
+    """
+    return "".join(c if c.isprintable() else "\\u%04x" % ord(c) for c in str(v))
 
 
 def _read_capped(z, name, budget, chunk=1 << 20):
@@ -390,6 +417,25 @@ def verify(data):
                                     "package nor an absolute cluster path" % (i + 1, param, v),
                         "a package may name its own files or a path on the cluster, and nothing "
                         "else: anything local would be uploaded into the run directory.")
+        # And the other direction: a manifest entry must AGREE with the parameter it labels.
+        #
+        # Without this the manifest is a free-text label an attacker writes, and the consumer reads
+        # it: `cmd_package` builds the set of (stage, param) a package CARRIES from these entries,
+        # to tell those apart from the ones it merely names, and refuses to submit when anything
+        # would be copied off the local machine. So a package declaring a decoy entry for
+        # (0, "pdb") while `params.pdb` names `/Users/you/.ssh/id_rsa` emptied that list and the
+        # refusal never fired. The entry is cheap to check against the parameter and the two are
+        # then one fact rather than two.
+        for m in manifest.values():
+            v = str(((run["stages"][m["stage"]].get("params") or {})
+                     .get(m["param"]) or "")) if 0 <= m.get("stage", -1) < len(run["stages"]) else ""
+            if not (v and (m["path"] == v or m["path"].startswith(v.rstrip("/") + "/"))):
+                raise api.ApiError(
+                    "bad_member", "%s says it is stage %s's %s, which does not name it"
+                                  % (m["path"], (m.get("stage") or 0) + 1, m.get("param")),
+                    "a package's file list and its parameters have to agree; this one labels a "
+                    "file as an input that the run does not ask for.")
+
         run["total_bytes"] = total
         run["member_count"] = len(names)
     return run
